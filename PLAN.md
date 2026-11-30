@@ -190,7 +190,8 @@ Proposed approach, smallest change first:
    p9fs's single `pmap_qenter` (`p9fs_vnops.c:2230`) needs the same
    contiguous-or-bounce treatment.
 
-Phase 0 checks this design before anything depends on it.
+Phase 0 checked this design: see [docs/design-kva.md](docs/design-kva.md),
+which supersedes the details above where they differ.
 
 ### 3.4 Tasks, scheduling, preemption
 
@@ -477,4 +478,11 @@ FreeBSD, and the page boots in Chrome and Firefox.
   `makeobjops.awk`), three devsw default tables in `kern_conf.c`, two
   kthread start casts and four SYSINITs on `void (void)` functions.
   `kern_sig.c`'s are user handlers the kernel never calls.
-- **Go/no-go on KVA:** pending (Phase 0.3).
+- **Go/no-go on KVA: go.** [docs/design-kva.md](docs/design-kva.md) has
+  the analysis and the patch plan (about 430 lines in 15 MI files under
+  `VM_KVA_FLAT`). It corrects section 3.3 on three points: exec argument
+  and pipe buffers are pageable kmem submaps and must become wired kmem;
+  tarfs pages in executables through the vnode pager's pbuf mapping, so it
+  must take unmapped buffers; and clustering must refuse mapped buffers
+  (the mount flags do not stop `vfs_bio_awrite`). Multi-page mapped buffers
+  get contiguous pages when created instead of a bounce copy.

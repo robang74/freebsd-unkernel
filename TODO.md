@@ -72,3 +72,9 @@
 
 - [Medium] run the applicable kyua tests from FreeBSD's `tests.txz` (the
   Phase 2 exit's second half); needs the full base root on kwblk.
+
+## kwblk (`sys/wasm/dev/kwblk/kwblk.c`)
+
+- [Low] the host's write-zeroes op has no GEOM bio; unused.
+- [Low] uniprocessor only: with SMP, route requests to CPU 0 as the Linux
+  driver does, and make `wasm_intr_establish` atomic.

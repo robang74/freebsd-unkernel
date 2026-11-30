@@ -10,6 +10,9 @@
 #   KB_NAME    name of the remote tree and object directory (default: main),
 #              so that several worktrees can build side by side
 #   KB_HOST    build host (default: build-host)
+#   KWEMU_LIB  wasm64 libkwemu.a to link (default:
+#              /Volumes/Optaine/fbsd-unkernel/kwemu/libkwemu.a, copied out of
+#              the unkernel-build container; see docs/build.md)
 #   LOGDIR     where the build log goes (default:
 #              /Volumes/Optaine/fbsd-unkernel/logs); it is $LOGDIR/kbuild-$KB_NAME.log
 set -eu
@@ -21,8 +24,10 @@ LOGDIR=${LOGDIR:-/Volumes/Optaine/fbsd-unkernel/logs}
 LOG="$LOGDIR/kbuild-$NAME.log"
 mkdir -p "$LOGDIR"
 $SSH "$HOST" mkdir -p "fbsd-unkernel/$NAME/src" "fbsd-unkernel/$NAME/obj"
+KWEMU_LIB=${KWEMU_LIB:-/Volumes/Optaine/fbsd-unkernel/kwemu/libkwemu.a}
 rsync -a --delete -R -e "$SSH" "$SRC/./sys" "$SRC/./share/mk" \
     "$HOST:fbsd-unkernel/$NAME/src/"
+rsync -a -e "$SSH" "$KWEMU_LIB" "$HOST:fbsd-unkernel/$NAME/libkwemu.a"
 $SSH "$HOST" sh -s -- "$NAME" "$@" > "$LOG" 2>&1 <<'REMOTE'
 set -e
 NAME=$1
@@ -35,5 +40,6 @@ cd $B/obj/UNKERNEL
 make -m $B/src/share/mk -j64 -k MACHINE=wasm MACHINE_ARCH=wasm64 \
     MACHINE_CPUARCH=wasm CC=$L/clang COMPILER_TYPE=clang \
     COMPILER_VERSION=230103 LD=$L/ld.lld WASM_LD=$L/wasm-ld NM=$L/llvm-nm \
-    OBJCOPY=$L/llvm-objcopy SIZE=$L/llvm-size WITHOUT_CTF=1 "$@"
+    OBJCOPY=$L/llvm-objcopy SIZE=$L/llvm-size WITHOUT_CTF=1 \
+    KWEMU_LIB=$B/libkwemu.a "$@"
 REMOTE

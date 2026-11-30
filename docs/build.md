@@ -1,0 +1,25 @@
+# Building
+
+## The FreeBSD wasm kernel
+
+`scripts/kbuild.sh [make args]` builds `freebsd-src` (branch `wasm`) on the
+FreeBSD build host p620: it copies `sys/`, `share/mk` and `libkwemu.a`
+there, runs `config UNKERNEL` and `make -j64` with LLVM 23, and writes the
+log to `/Volumes/Optaine/fbsd-unkernel/logs/kbuild-$KB_NAME.log`. Useful
+make arguments: `WASM_LDFLAGS_EXTRA=--error-limit=0` (list every undefined
+symbol). `KB_SRC` and `KB_NAME` build another worktree side by side.
+
+## kwemu and unkernel
+
+unkernel's `setup.sh` needs Linux. It runs in the colima container
+`unkernel-build` (Ubuntu 24.04, LLVM 22, Zig 0.16, Node 26; unkernel cloned
+on the docker volume `unkernel-work` at `/work/unkernel`, this tree mounted
+read-only at `/host`):
+
+    docker exec unkernel-build bash -c 'cd /work/unkernel && ./setup.sh'
+
+The UP kwemu library is `/work/unkernel/zig-out/lib/libkwemu.a`; copy it out
+for kbuild.sh:
+
+    docker cp unkernel-build:/work/unkernel/zig-out/lib/libkwemu.a \
+        /Volumes/Optaine/fbsd-unkernel/kwemu/libkwemu.a

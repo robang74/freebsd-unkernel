@@ -7,6 +7,7 @@
 # Environment: KB_NAME, KB_HOST, KB_SSH_KEY as for kbuild.sh. The kernel is copied to
 # /Volumes/Optaine/fbsd-unkernel/kernel-$KB_NAME.wasm; the console output
 # goes to stdout. KB_INITRD is the initrd (the root image; default none).
+# KB_FETCH_ONLY=1 only copies the kernel.
 set -eu
 # Host settings (KB_HOST, KB_SSH_KEY) may live in the git-ignored
 # scripts/local.env.
@@ -17,5 +18,6 @@ SSH="ssh -o BatchMode=yes${KB_SSH_KEY:+ -i $KB_SSH_KEY -o IdentitiesOnly=yes}"
 OUT=/Volumes/Optaine/fbsd-unkernel/kernel-$NAME.wasm
 UNKERNEL=$(cd "$(dirname "$0")/../unkernel" && pwd)
 rsync -a -e "$SSH" "$HOST:fbsd-unkernel/$NAME/obj/UNKERNEL/kernel.full" "$OUT"
+[ -z "${KB_FETCH_ONLY:-}" ] || exit 0
 exec node "$UNKERNEL/js/cli.ts" --kernel "$OUT" \
     --initrd "${KB_INITRD:-none}" --no-net "$@"

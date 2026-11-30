@@ -118,6 +118,31 @@ async function boot() {
 	term.write(`\r\n\x1b[2m[kernel exited: ${r.reason}]\x1b[0m\r\n`);
 }
 
+// A deployed site names the exact sources of its kernel (build.json,
+// scripts/deploy-pages.sh); the kernel contains GPL code (kwemu and parts
+// of unkernel), so its source is linked from the page.
+async function showSource() {
+	try {
+		const r = await fetch(new URL("build.json", location.href));
+		if (!r.ok) return;
+		const b = (await r.json()) as { kernel: string; kernelRepo: string; unkernel: string; unkernelRepo: string; site: string };
+		const a = (href: string, text: string) => {
+			const e = document.createElement("a");
+			e.href = href;
+			e.textContent = text;
+			return e;
+		};
+		const el = $("source");
+		el.append(" Source: ",
+			a(`${b.kernelRepo}/tree/${b.kernel}`, `kernel ${b.kernel.slice(0, 12)}`), ", ",
+			a(`${b.unkernelRepo}/tree/${b.unkernel}`, `unkernel ${b.unkernel.slice(0, 12)}`), ", ",
+			a(b.site, "this page"), ".");
+	} catch {
+		/* No build.json: a development server. */
+	}
+}
+void showSource();
+
 rebootButton.addEventListener("click", () => {
 	if (vm) vm.write("reboot\r");
 	else void boot();

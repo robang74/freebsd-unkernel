@@ -32,5 +32,6 @@ xterm.js console. It serves the kernel `kboot.sh` last fetched
 (`/Volumes/Optaine/fbsd-unkernel/kernel-main.wasm`) and the root from
 `mkroot.sh`, boots single-user and answers init's shell prompt. `npx vite
 build` in `web/` makes a static site in `web/dist/` with both images
-copied in; serve it with the cross-origin isolation headers that
-`vite.config.ts` sets (`vite preview` does).
+copied in (the kernel stripped of DWARF, about 4 MB). The site is
+relative, so it works under any path, and needs no special headers: any
+static host serving `.wasm` as `application/wasm` (GitHub Pages does).

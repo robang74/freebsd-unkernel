@@ -6,12 +6,16 @@
 // image are build output, not part of the repository: the dev server
 // answers /kernel.wasm and /root.tar from the scratch volume
 // (FBSD_KERNEL and FBSD_ROOT override the paths); a build copies them into
-// dist/.
+// dist/, the kernel without its DWARF (llvm-strip --strip-debug keeps the
+// name section, so traces still name functions). The site is relative
+// (base "./"), so it can be served under any path, e.g. GitHub Pages.
+import { execFileSync } from "node:child_process";
 import { createReadStream, copyFileSync, existsSync, mkdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { defineConfig, type Plugin } from "vite";
 
 const W = "/Volumes/Optaine/fbsd-unkernel";
+const STRIP = process.env.LLVM_STRIP ?? "/usr/local/opt/llvm/bin/llvm-strip";
 const files: Record<string, string> = {
 	"/kernel.wasm": process.env.FBSD_KERNEL ?? `${W}/kernel-main.wasm`,
 	"/root.tar": process.env.FBSD_ROOT ?? `${W}/rootfs/root.tar`,
@@ -41,7 +45,11 @@ function images(): Plugin {
 		},
 		closeBundle() {
 			mkdirSync(outDir, { recursive: true });
-			for (const [url, file] of Object.entries(files)) copyFileSync(file, path.join(outDir, url));
+			for (const [url, file] of Object.entries(files)) {
+				const out = path.join(outDir, url);
+				if (url.endsWith(".wasm")) execFileSync(STRIP, ["--strip-debug", "-o", out, file]);
+				else copyFileSync(file, out);
+			}
 		},
 	};
 }
@@ -49,6 +57,7 @@ function images(): Plugin {
 const isolation = { "cross-origin-opener-policy": "same-origin", "cross-origin-embedder-policy": "require-corp" };
 
 export default defineConfig({
+	base: "./",
 	plugins: [images()],
 	server: { headers: isolation, fs: { allow: [".", "../unkernel/js"] } },
 	preview: { headers: isolation },

@@ -10,8 +10,9 @@ import { FitAddon } from "@xterm/addon-fit";
 import { createKernelOn, type BootProgress, type KernelInstance } from "../../unkernel/js/core/instance.ts";
 import { webPlatform } from "../../unkernel/js/web/platform.ts";
 
-const KERNEL = new URL("/kernel.wasm", location.href);
-const ROOT = new URL("/root.tar", location.href);
+// Relative to the page, so the site can live under a path (GitHub Pages).
+const KERNEL = new URL("kernel.wasm", location.href);
+const ROOT = new URL("root.tar", location.href);
 const MEMORY_MIB = 1024;
 const SHELL_PROMPT = "Enter full pathname of shell or RETURN";
 

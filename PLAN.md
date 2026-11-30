@@ -1,0 +1,452 @@
+# FreeBSD unkernel: plan
+
+Goal: the FreeBSD kernel compiled to a single wasm module with a real MMU,
+running unmodified **FreeBSD/aarch64** user space on kwemu, in Node and in
+browsers, the way unkernel does it for Linux. Reuse unkernel's CPU, host
+runtime, toolchain and device protocols wherever possible; replace only
+the Linux kernel side.
+
+Sources examined (2026-11-30): `unkernel/` (Linux 7.3.4 plus the series in
+`unkernel/kernel/patches/linux/`, kwemu ABI 4) and `freebsd-src/` at
+`a9067a537fb2` (main, `__FreeBSD_version` 1600032).
+
+---
+
+## 1. How unkernel works
+
+unkernel has four layers. Only the first is Linux-specific.
+
+| Layer | Where | Size | What it does |
+| --- | --- | --- | --- |
+| Linux `arch/wasm` and drivers | `kernel/patches/linux/` (40 patches) | arch patch ~10.5k added lines; drivers ~6.5k; generic mm/sched/kthread hooks ~1.5k | The kernel compiled to wasm64. Its MMU code writes RISC-V Sv48 page tables, and the user-mode loop calls `kw_run()`. Tasks switch through JSPI. Devices are host imports. |
+| **kwemu** | `src/` (Zig), contract `include/kw_emu.h` (ABI 4) | large | An AArch64 EL0 CPU: a reference interpreter, a decoded-op tier and a wasm JIT. It walks Sv48 page tables, never writes a PTE, and returns events (`SYSCALL`, `FAULT`, `ILLEGAL`, `BREAKPOINT`, `MISALIGNED`, `BUDGET`, `INTERRUPT`). It has no allocator and no globals; the kernel owns all of its state. |
+| JS host and SDK | `js/core/` (~50k lines of TS) | | WASI preview1 subset, the `unkernel.*` imports, task switching (`wasm_switch_to`, `ret_from_fork`), IRQ bits in `wasm_host_irqs`, device backends (block, net with a user-mode TCP/IP stack and Wisp, fb, input, sound, virtio, 9p, …), JIT module compilation, snapshots, the worker mode. |
+| Guest and web | `guest/`, `web/` | | A busybox initramfs, Alpine and Debian erofs images, guest agents (kwtty over vsock, kw9p, …), the page. |
+
+Some design points carry over to FreeBSD unchanged:
+
+- **The kernel never emulates the guest.** A syscall returns from
+  `kw_run()` into native wasm kernel code. There is no emulated trap or
+  kernel mode, which is why syscalls cost about as much as native.
+- **The kernel runs only in the direct map** (virtual = physical = linear
+  address, `phys_base` 0). The software MMU covers user space only.
+- **uaccess is software.** `copy_{to,from}_user` walk the user page tables
+  and fault pages in (`arch/wasm/mm/fault.c`), so there is no
+  `pcb_onfault`-style recovery.
+- **Each task has its own wasm stack.** `__switch_to` calls a suspending
+  import (`wasm_switch_to`). A new task starts on a fresh stack through the
+  promising export `ret_from_fork`.
+- **Interrupts are polled.** Bits in `wasm_host_irqs` are checked when a
+  200k-instruction slice ends, in idle (`poll_oneoff`) and in
+  `cond_resched()`. The timer is a one-shot deadline against the host
+  monotonic clock.
+- **Kernel memory is flat.** `VMALLOC_FLAT` returns physically contiguous
+  direct-mapped memory, and `vmap()` of scattered pages is not supported.
+- **There are two builds.** The wasm64 `vmlinux` is lowered to 32-bit
+  memory with Binaryen (`--memory64-lowering --table64-lowering -O2`), and
+  the bundle carries the initramfs, the cmdline and an SMP patch in custom
+  sections.
+
+The host↔kernel contract is small. The host reads the exports `_start`,
+`ret_from_fork`, `kw_resume`, `wasm_host_irqs`, `linux_banner`, `_end` and
+`__heap_base`. It provides the WASI preview1 calls and the `unkernel.*`
+imports. A device whose `wasm_driver_*_init` the kernel never imports
+simply does not exist.
+
+---
+
+## 2. Reuse map
+
+| Component | Reuse | Notes |
+| --- | --- | --- |
+| kwemu (`src/`, `include/kw_emu.h`, `build.zig`, JIT) | **as is** | User space is AArch64 either way. FreeBSD/arm64 syscalls also use `svc #0` with the number in x8, and errors set PSTATE.C. `kw_regs.nzcv` lets the kernel set C, so kwemu needs no change. One possible follow-up: kwemu's MRS view of the ID registers is Linux's EL0 view (see §3.6). |
+| Page-table format (Sv48) | **as is** | FreeBSD's **riscv pmap** writes exactly this format. See §3.2. |
+| Patched wasm-ld 22, Binaryen lowering | **as is** | It may not be needed at all if stock wasm-ld's `__start_`/`__stop_` symbols cover FreeBSD's linker sets (§3.8). Keep it either way: it is a superset, and it carries the non-shared-memory fixes. |
+| `js/core/kernel.ts`, `wasi.ts`, `jit.ts`, `cpu.ts`, `load.ts` | **as is, or nearly** | Keep the same import names and semantics. Only the banner export needs generalising: `linux_banner` is used to match snapshots. |
+| Block, net (TCP/IP stack, Wisp, tailscale), console, fb, input, sound, virtio, 9p host backends | **as is** | The FreeBSD drivers speak the same import protocols (`wasm_driver_block_info/submit/reap`, …). |
+| `instance.ts`, distro, data disk, CLI options | **adapt** | Add a FreeBSD profile: cmdline → kenv, disk names (`/dev/kwblk0` rather than `/dev/wda`), root selection, no initramfs. |
+| kwtty, exec, host commands, `vm.connect`/`fetch` (all over **vsock**) | **adapt** | FreeBSD has no AF_VSOCK (only Hyper-V's `hvsock`). Either add a small AF_VSOCK family with a kwvsock transport (hvsock is a template), or carry the kwtty protocol over a dedicated serial or virtio-console channel. The guest agents need a rebuild for FreeBSD/aarch64. |
+| Bundle format (`unkernel.initrd`, `unkernel.cmdline` custom sections) | **adapt** | `initrd` becomes a preloaded module (an md image or a tar), and `cmdline` becomes kenv. |
+| Linux `arch/wasm` (entry.S, traps.c, fault.c, tlb.c, wasi.c, irq.c, time.c, process.c) | **copy and adapt** | It maps onto FreeBSD's MD interfaces almost one to one (§3). Copy code freely; `sys/wasm` is GPL (§6). |
+| Linux drivers (kwblk, kwnet, kwfb, …) | **copy the protocol code, rewrite the KPI glue** | Onto GEOM `disk(9)`, `ifnet`, `vt_fb`, `evdev`, `sound(4)`, a FreeBSD `virtio` transport. |
+| Parking and snapshots (park.c, kthread park points) | **later** | Every kthread needs a park point. FreeBSD's `kthread_suspend_check()` (ACPI suspend) is in only a few loops, so most need new points. |
+| SMP build and kpatch | **later** | Same model (one instance per CPU on shared memory), with ULE in place of CFS. |
+| Guest images (busybox initramfs, Alpine/Debian erofs) | **replace** | Use FreeBSD/aarch64 `base.txz` and the official `pkg` repos. aarch64 is Tier 1, so the full package set is available. `/rescue/rescue` is static, which makes it the first user-space target. |
+
+**From FreeBSD itself:**
+
+- riscv `pmap.c`: Sv48 support, the same PTE bits, and software A/D in
+  `pmap_fault()`.
+- arm64 user-ABI MD code: `exec_machdep.c`, `elf_machdep.c`, `trap.c`'s
+  syscall argument fetch, `ptrace_machdep.c`, `sigtramp.S`.
+- Frameworks: INTRNG, eventtimer/timecounter, `kern_clocksource.c`, vt(4)
+  with `vt_fb`, evdev, sound(4), virtio with p9fs.
+- File systems: tarfs (with zstd), tmpfs, unionfs, nullfs, UFS.
+- The linuxulator for arm64, which later runs Linux/aarch64 binaries too.
+
+---
+
+## 3. Design for `sys/wasm`
+
+A new architecture, `MACHINE=wasm`, `MACHINE_ARCH=wasm64`, as an LP64
+kernel. LP64 matters because it keeps every arm64 user-ABI structure at
+the same size, so arm64 code can be copied. The kernel is linked with
+kwemu's `libkwemu.a`, as the Linux kernel is. Build it as wasm64 and lower
+it with Binaryen, as unkernel does.
+
+### 3.1 MD interfaces and their unkernel counterparts
+
+| FreeBSD MD hook | Implementation | unkernel counterpart |
+| --- | --- | --- |
+| `_start` → `initwasm()` → `mi_startup()` | The host calls `_start`. `initwasm` sizes physmem from `memory.size`, runs `pmap_bootstrap` (DMAP only), sets up proc0 and thread0, `init_param1/2`, `cninit()`, fake preload metadata (as riscv/arm64 do) and kenv from the WASI args. | `head.S`, `setup.c` |
+| `cpu_switch(old, new, mtx)`, `cpu_throw` | wasm asm. Save `__stack_pointer` and `curthread`, call `wasm_switch_to(old, new, new_is_fresh, old_dead)`, then **store `mtx` into `old->td_lock` before suspending** (the ULE/4BSD handoff). `cpu_throw` passes `old_dead` so the host drops the stack. | `entry.S` `wasm_arch_switch` |
+| `fork_trampoline` | The `ret_from_fork` export. It sets `curthread` and the stack pointer, then calls `fork_exit(callout, arg, frame)`. For a user thread it then enters `user_mode_loop(td->td_frame)`, which never returns. | `entry.S` `ret_from_fork` |
+| `cpu_fork`, `cpu_copy_thread`, `cpu_set_upcall`, `cpu_set_user_tls`, `cpu_thread_alloc/exit/clean`, `cpu_set_syscall_retval`, `cpu_fetch_syscall_args` | Take arm64's `vm_machdep.c`/`trap.c`, with `struct trapframe` wrapping `struct kw_regs` (x0–x30, sp, pc, nzcv, fpcr, fpsr, tpidr_el0, v0–v31). `pcb` holds only the "fresh stack" flag and `callout`/`arg`. | `process.c` |
+| User-mode loop (`userret`, `ast`) | `for (;;) { kw_clear_reservation(); ev = kw_run(cpu, &tf->regs); switch (ev) … }`. SYSCALL → `svc_handler` (arm64's, with the carry flag); FAULT → `pmap_fault()` fast A/D path, else `vm_fault_trap()`; ILLEGAL → SIGILL; BREAKPOINT → SIGTRAP; MISALIGNED → SIGBUS; BUDGET/INTERRUPT → poll IRQs, yield to the host every 20 ms. Then `userret()` and `ast()`. Keep `KW_SLICE` 200k, `KW_ENTRY_COST` 1000 and `KW_YIELD_NS` 20 ms; the reasons in traps.c apply to FreeBSD too. | `traps.c` |
+| `copyin/copyout/copyinstr`, `fueword*/suword*/casueword*`, `fubyte`, `subyte` | C. Walk the Sv48 tables and call `vm_fault_trap()` on a miss, retrying as `kw_user_addr()` does. Use wasm atomics for the `casu*` calls. No `pcb_onfault`. | `fault.c`, `asm/uaccess.h`, `futex.h` |
+| `spinlock_enter/exit`, `intr_disable/restore`, critical sections | A flag word (UP). Interrupts are only delivered at poll points, so "disabled" means "do not poll". | `irqflags.h` |
+| `cpu_idle` | `wasm_idle(deadline)` → `poll_oneoff` on stdin and the deadline (a suspending import). | `arch_cpu_idle` |
+| `curthread`, `PCPU_GET` | A wasm global for `curthread` and a static `pcpu` (UP); a per-instance global on SMP. | `current` global |
+| `atomic.h`, `cpufunc.h`, `counter.h` | `__atomic` builtins (with wasm atomics only in SMP builds), as `KW_ATOMICS`. | `atomic.h`, `cmpxchg.h` |
+| `bcopy/memcpy/memset/bzero` | libkern C or builtins (`memory.copy`/`fill`). | `string.h` |
+| `bus_space`, `busdma` | No MMIO: every device is a host import. `bus_space` is plain memory accessors, and busdma is identity over the DMAP (the host reads and writes linear memory). | n/a |
+| `DELAY()`, timecounter, eventtimer | The timecounter is `clock_time_get(MONOTONIC)`. The eventtimer is a one-shot driver over the polled deadline, registered with `kern_clocksource.c`. **Do not fill the vdso timehands**: CNTVCT counts instructions, so libc must fall back to the syscall, as Linux does without a vDSO. | `time.c` |
+| Interrupt controller | A tiny INTRNG PIC (`kwpic`) whose sources are the bits of `wasm_host_irqs`. Filters run at the poll point; ithreads are scheduled normally, which is fine because any wasm stack can suspend. | `irq.c`, `asm/irq.h` (keep the same bit numbers) |
+| Console | A `CONSOLE_DRIVER` plus a tty: `fd_write(1)`, `fd_read(0)`, `wasm_driver_console_size`. | `hvc_wasm.c` |
+| `cpu_reset`, halt, panic | `proc_exit(0/1/2/253)`. | `reboot.c` |
+| Kernel linker (`link_elf.c` needs ELF `_DYNAMIC`) | A small `link_wasm.c` linker class. It registers the kernel file and resolves linker sets through `__start_set_*`/`__stop_set_*`. No KLD loading; everything is compiled in. | n/a (Linux has no equivalent) |
+
+### 3.2 pmap: port riscv's
+
+Why a RISC-V page-table format when the binaries are aarch64: the format
+of the page tables is a private contract between the kernel, which writes
+them, and kwemu, which walks them to translate addresses. User programs
+only ever see virtual addresses, so they cannot tell which format is
+used. On hardware the CPU dictates the format; kwemu is software, and
+`kw_emu.h` fixes it as "the RISC-V Sv48 layout, independent of the guest
+ISA". unkernel started with a riscv64 user space and kept that layout
+when it moved to aarch64, and Sv48 is simpler than arm64's descriptor
+format. The instruction set and the user ABI come from arm64 (§3.6); only
+the page tables are RISC-V-shaped. Porting FreeBSD's arm64 pmap instead
+would mean changing kwemu's MMU and ABI, for a pmap about twice the size
+(10.9k lines against 5.7k) with nothing gained.
+
+`sys/riscv/riscv/pmap.c` (5.7k lines) already does nearly everything
+kwemu needs:
+
+- It writes Sv48 4-level tables in kwemu's PTE format: V R W X U G A D in
+  bits 0–7, `PTE_SW_WIRED`/`PTE_SW_MANAGED` in bits 8–9 (kwemu's software
+  bits), and the PPN from bit 10.
+- It emulates A/D in software through `pmap_fault()`. That is exactly
+  kwemu's contract: kwemu never writes a PTE and raises a FAULT when A is
+  0, or when D is 0 on a store.
+
+Changes to the port:
+
+- Use Sv48 only (`pmap_mode`).
+- Turn superpages off (`superpages_enabled = 0`), because kwemu honours
+  leaves only at the last level.
+- Never set the Svpbmt `PTE_MA_*` bits (61–62).
+- `VM_MAXUSER_ADDRESS` is 2^47 in riscv Sv48. kwemu allows anything below
+  2^48, so use arm64's 2^48.
+- The **kernel half becomes DMAP-only**: `DMAP_MIN_ADDRESS` is 0 and
+  `PHYS_TO_DMAP` is the identity. Drop the kernel L1/L2 tables, and make
+  `pmap_kenter`/`pmap_kextract` identity or asserting.
+- Replace `sfence.vma` with `kw_flush_tlb_range`/`kw_flush_tlb_all`, and
+  `pmap_activate` with `kw_set_pgd`. `pmap_sync_icache` and code the
+  kernel writes get a range flush (kw_emu.h, Decoded-code cache).
+
+### 3.3 Kernel virtual memory: the main design risk
+
+FreeBSD uses KVA mappings of scattered pages much more than Linux does,
+and wasm has no MMU for the kernel. This is FreeBSD's equivalent of
+unkernel's `VMALLOC_FLAT`, and it is the main design risk. The callers of
+`pmap_qenter` and `pmap_kenter` in MI code are: `vfs_bio`, `vfs_cluster`,
+`kern_physio`, `vfs_aio`, `kern_sharedpage`, `uma_core`, `vnode_pager`,
+`swap_pager`, `vm_kern`, `vm_glue`, `geom_io`, `md`, `p9fs_vnops`, `nfs`,
+`smbfs` and `kcov`.
+
+Proposed approach, smallest change first:
+
+1. **`kmem_*`/`kernel_arena` return physically contiguous memory at its
+   DMAP address** (`vm_phys` contiguous allocations), like `VMALLOC_FLAT`.
+   This also covers multi-page UMA slabs, kernel stacks
+   (`vm_thread_stack_create`), mbuf jumbo clusters and malloc(9) above a
+   page. Single-page UMA allocations already go through the DMAP
+   (`UMA_USE_DMAP`). The risk is fragmentation, as on Linux: watch
+   long-running `pkg` workloads.
+2. **Unmapped I/O everywhere it exists.** Every wasm driver sets
+   `DISKFLAG_UNMAPPED_BIO` / `D_UNMAPPED_IO`, so GEOM, physio and aio never
+   need transient KVA. Keep `unmapped_buf_allowed` set, so UFS data
+   buffers stay unmapped (`MNTK_UNMAPPED_BUFS`).
+3. **Mapped buffers.** These are metadata and file systems without
+   unmapped support. `bpmap_qenter()` sets `b_data` to the DMAP address
+   when the pages are physically contiguous, which is always true for a
+   single page. Otherwise it falls back to a bounce copy, or panics while
+   we measure how often that happens. Disable clustering (`noclusterr`,
+   `noclusterw`) and create UFS images with a 4 KiB block size, so a VMIO
+   buffer never spans more than one page.
+4. **Leave out** `swap_pager` (no swap at first), nfs, smbfs and kcov.
+   p9fs's single `pmap_qenter` (`p9fs_vnops.c:2230`) needs the same
+   contiguous-or-bounce treatment.
+
+Phase 0 checks this design before anything depends on it.
+
+### 3.4 Tasks, scheduling, preemption
+
+- Start without SMP and without `options PREEMPTION`, using 4BSD or ULE.
+  Interrupts arrive only at poll points: the slice end, idle and
+  `maybe_yield()`. Add a poll every N calls to `maybe_yield()`/
+  `should_yield()`, as unkernel polls in `cond_resched()`.
+- Keep task switching behind `wasm_switch_to`/`ret_from_fork`, as
+  unkernel does, so that wasm stack switching can replace JSPI later.
+- The JSPI rules apply unchanged: only `wasm_switch_to`, the idle
+  `poll_oneoff`, `sched_yield` and `proc_exit` may suspend. Every device
+  import must return synchronously. GEOM's `d_strategy` runs in contexts
+  that must not sleep, just like blk-mq.
+
+### 3.5 Root file system and boot
+
+FreeBSD has no initramfs, and no erofs or overlayfs. The candidates:
+
+- **First boot.** The host preloads `rescue.tar` (or a UFS image) as an md
+  module, and the root is `tarfs:/dev/md0`. tarfs (in base since 14.0,
+  with zstd) is read-only and needs no buffer cache for reads; its mmap
+  path still needs checking. `/rescue/rescue` is a static
+  FreeBSD/aarch64 binary that provides `sh`, `ls`, `mount` and the rest.
+- **Distro root.** A read-only base image on kwblk (tarfs, or UFS made
+  with `makefs -b 4096`), plus a writable layer. The writable layer is
+  either unionfs over a UFS data disk, or plain mounts: UFS for `/var`,
+  `/usr/local`, `/root` and `/etc`, and tmpfs for `/tmp`. The plain mounts
+  are simpler and avoid unionfs's history of bugs. unkernel's overlay plus
+  data disk plus safe mode (`data-disk.md`) is the model to follow.
+- `vfs.root.mountfrom`, `boot_verbose`, `-s` and the rest come from kenv,
+  which the cmdline in the bundle's `unkernel.cmdline` section fills.
+
+### 3.6 FreeBSD/arm64 user ABI
+
+Copy from `sys/arm64` and adapt to `kw_regs`:
+
+- **Syscalls.** The number is in x8; `SYS_syscall`/`SYS___syscall` take it
+  from x0. Arguments are in x0–x7. The return is x0 (and x1). On error
+  PSTATE.C is set and x0 holds the errno; on success C is cleared.
+  `ERESTART` backs pc up by 4, and `EJUSTRETURN` leaves the registers as
+  they are.
+- **Signals.** Use arm64's `sendsig`/`sys_sigreturn`,
+  `get_mcontext`/`set_mcontext` and `struct sigframe`. The `sigcode` in
+  the shared page is a few AArch64 instructions: embed them as a
+  pre-assembled byte array, because the wasm build cannot assemble
+  `sigtramp.S`.
+- **ELF.** `EM_AARCH64` and arm64's `elf64_freebsd_sysvec`. `AT_HWCAP`
+  comes from `kw_set_isa()`, which uses the same HWCAP bit values as
+  Linux. `AT_TIMEKEEP` is present but carries no usable algorithm (see the
+  eventtimer row in §3.1).
+- **ID registers.** FreeBSD/arm64 traps MRS to the ID registers and
+  answers with a sanitized view (`user_mrs`). kwemu answers MRS itself,
+  with Linux's EL0 view. Compare the two, and add a kwemu option for the
+  FreeBSD view only if some binary depends on a difference.
+- **TLS** is `tpidr_el0` (`cpu_set_user_tls`).
+- **ptrace.** Port arm64's `ptrace_machdep`, `fill_regs`, `set_regs` and
+  `fill_fpregs`. Single-step works the unkernel way: `kw_run()` with a
+  budget of 1.
+- **No compat32** (AArch32): kwemu has no A32.
+- **Later bonus: the linuxulator** (`compat/linux` + `sys/arm64/linux`).
+  With it the same kernel runs Linux/aarch64 binaries, Alpine's included.
+
+### 3.7 Function-pointer signatures
+
+wasm `call_indirect` traps when the caller's type differs from the
+callee's. FreeBSD has some known patterns that do this:
+
+- `SYSINIT` casts through `sysinit_nfunc_t`, so a `void f(void)` handler
+  traps.
+- `kobj_error_method(void)` is called with arguments.
+- Some EVENTHANDLER, callout and taskqueue callbacks are declared with
+  mismatched prototypes.
+
+Linux had the same class of bugs and linux-wasm fixed them. Plan:
+
+- Build once with `-Wcast-function-type-strict` and fix what it finds
+  (local patches; many are worth upstreaming).
+- Give `kobj_error_method` per-signature stubs, or route its dispatch
+  through a typed default.
+- Catch whatever slips through at run time: a wasm trap names the
+  function index, which `wasm_dump_stacktrace` and the name section map
+  back to a symbol.
+
+### 3.8 Build
+
+FreeBSD's kernel build is `config(8)`, then `make` with `sys/conf/kern.*.mk`.
+
+- Add `sys/conf/files.wasm`, `sys/conf/Makefile.wasm`, `sys/wasm/conf/UNKERNEL`
+  (the kernel config: no KLD, DDB, KDTRACE, swap, PCI or ACPI) and the
+  `wasm` stanzas in `kern.mk`/`kern.pre.mk`. Compile with
+  `clang --target=wasm64-unknown-unknown -ffreestanding -mbulk-memory
+  -msign-ext -mnontrapping-fptoint -mmutable-globals`. Link with wasm-ld
+  (exports, `--import-memory`, no linker script if the linker sets work),
+  then run `wasm-opt --memory64-lowering --table64-lowering -O2`.
+- Drive it from a `build.sh`, as `kernel/build.sh` does, rather than
+  teaching `Makefile.inc1` a new TARGET at first. Build `config(8)` as a
+  host tool; `tools/build/make.py` bootstraps bmake on macOS and Linux.
+- `genassym.sh` reads symbol sizes with `nm`. Check that `llvm-nm` reports
+  wasm data-symbol sizes. If it does not, use unkernel's fake-llvm wrapper
+  approach, or generate `assym.inc` from `-S` output.
+- Things to check in Phase 0 (spike, step 1):
+  - `wasm-ld` synthesizes `__start_set_X`/`__stop_set_X` for sections
+    named `set_X`.
+  - It keeps those sections under `--gc-sections`, given `__used`.
+
+### 3.9 Repository layout
+
+- `freebsd-src`: branch `wasm`, with one commit per piece, exported as a
+  patch series. This mirrors unkernel's `kw-arm64-user` workflow:
+  MI changes first (KVA, linker class, function-type fixes, poll hooks),
+  then `sys/wasm`, then each driver, then the config.
+- A top-level repo, say `freebsd-unkernel`, that holds unkernel as a git
+  submodule (kwemu, `include/`, `js/`, `web/` used as they are) plus the
+  FreeBSD patch series, `build.sh`, guest image scripts and tests. Upstream
+  changes to unkernel (generalising `linux_banner`, a FreeBSD profile in
+  the SDK) are sent as separate commits.
+- Build outputs go on `/Volumes/Optaine` (`KW_BUILD`-style override).
+
+---
+
+## 4. Phases
+
+Each phase has an exit criterion that a test can check. Expect the same
+iteration style as unkernel: the CLI's exit codes, `rdinit`-style test
+binaries, and quick checks for each area.
+
+### Phase 0: spikes (about 1–2 weeks)
+
+1. Build unkernel as it is and boot Alpine under Node. This gives the
+   reference numbers and confirms the toolchain on the build host (it
+   needs Zig 0.16, clang 21+ and Node 24; try this Mac first, and fall back
+   to the Linux box p620, build-host).
+2. Toolchain: compile a dozen FreeBSD `sys/kern` files for wasm64, link
+   them with linker sets, run `genassym`, and lower the result.
+3. Read `vfs_bio`, `vm_kern`, `vm_glue` and `uma` in detail, and prototype
+   the flat-KVA patch (§3.3) to see whether it stays small.
+4. Count `-Wcast-function-type-strict` hits on a minimal kernel config.
+
+**Exit:** a go/no-go on the KVA approach, and a working wasm64 compile and
+link of the FreeBSD MI kernel with stubbed MD code.
+
+### Phase 1: the kernel boots to `mountroot>` (no user space)
+
+- Add the `sys/wasm` skeleton: machine headers, `initwasm`, physmem from
+  `memory.size`, DMAP-only pmap bootstrap, UMA and malloc, flat kmem, and
+  the console over WASI.
+- Implement JSPI `cpu_switch`/`fork_trampoline` and `cpu_idle`.
+- Add the timecounter, the one-shot eventtimer, `kwpic` and the `link_wasm`
+  linker class.
+- Run it on unkernel's `js/core/kernel.ts` unchanged, except for the
+  banner export.
+
+**Exit:** every SYSINIT completes, kthreads (`bufdaemon`, `pagedaemon`,
+`syncer`) run and sleep, callouts fire, and the kernel reaches `mountroot>`
+under `node`.
+
+### Phase 2: user space on kwemu
+
+- Link `libkwemu.a`, check the ABI version, and allocate `kw_cpu_storage`.
+- Port the riscv pmap user side, the user-mode loop, software uaccess, the
+  arm64 syscall ABI, ELF exec with the aarch64 sysvec, the shared page with
+  sigcode, signals and TLS.
+- Use a tarfs root on a preloaded md image holding `/rescue`.
+
+**Exit:** `/rescue/sh` is interactive on the console, and
+fork/exec/pipe/wait/signals/mmap/COW/threads (`libthr`) work. A port of
+unkernel's abitest/kwtest ideas covers them as a FreeBSD test binary, plus
+`kyua` tests from `base.txz` where they apply.
+
+### Phase 3: disks, network, a real system
+
+- kwblk as a GEOM `disk(9)` driver with unmapped bios.
+- kwnet as an `ifnet` Ethernet driver.
+- UFS data disk under the mapped-buffer rules of §3.3.
+- Boot the full `base.txz` with `/sbin/init` and rc, then `pkg bootstrap`
+  and `pkg install` over the JS TCP/IP stack and Wisp.
+
+**Exit:** multi-user FreeBSD boots under Node from a FreeBSD/aarch64 15.x
+`base.txz` image, `pkg install python3` works, and changes persist across
+reboots.
+
+### Phase 4: SDK, browser, devices
+
+- A FreeBSD profile in `js/core/instance.ts` and the CLI, and the page
+  booting FreeBSD.
+- `vt_fb` on kwfb, evdev/kbd/sysmouse on kwinput, a sound(4) channel on
+  kwsnd.
+- A `kwvirtio` transport under FreeBSD's virtio framework. With it, p9fs
+  serves host directory mounts through unkernel's existing 9p host.
+- kwtty, exec and host commands over AF_VSOCK, either a new family or the
+  serial-channel alternative (see the Reuse map).
+
+**Exit:** the SDK's terminal sessions, mounts and disks work against
+FreeBSD, and the page boots in Chrome and Firefox.
+
+### Phase 5: performance and advanced features
+
+- SMP: per-CPU instances, ULE, IPIs as polled bits, threads that stay on
+  their CPU except where a stack can be dropped (see `smp.md`).
+- Parking and snapshots: park points in every kthread loop.
+- Measure syscall, fork and page-fault costs against unkernel/Linux.
+- The linuxulator for Linux/aarch64 binaries.
+
+---
+
+## 5. Risks
+
+| Risk | Impact | Mitigation |
+| --- | --- | --- |
+| The KVA design (§3.3) grows into broad VM and buffer-cache surgery | High | Settle it in Phase 0. Limit Phase 2–3 to tmpfs, tarfs and 4 KiB-block UFS. |
+| Function-pointer signature mismatches | Medium: run-time traps late in boot | Strict-cast warnings and the name section in trap reports (§3.7). |
+| Linker sets or `genassym` do not work with stock wasm tools | Low–medium | unkernel already patches wasm-ld; add a rule for `set_*` sections or a fake-llvm wrapper. |
+| FreeBSD assumes preemption and IPIs (sched, `smp_rendezvous`, epoch) | Medium | UP first without PREEMPTION. Epoch (`epoch_wait`) and `taskqueue_drain` already work on UP builds. |
+| ID-register or ABI drift between kwemu's Linux view and FreeBSD/arm64 | Low | A test binary comparing `elf_aux_info` and `mrs` output with real FreeBSD/arm64 under qemu. |
+| Kernel built from main (16) with a 15.x userland | Low | `COMPAT_FREEBSD14/15`; or cross-build world from the same tree (`make.py TARGET=arm64`). |
+| No AF_VSOCK in FreeBSD | Medium for SDK features | A small vsock family, or the serial channel. |
+
+---
+
+## 6. Decisions (2026-11-30)
+
+1. **License: GPL.** `sys/wasm`, the drivers and the distributed kernel are
+   GPL. Copy code from unkernel's Linux patches and from kwemu freely.
+   Nothing here will be upstreamed to FreeBSD as is.
+2. **Kernel base: main** (16-CURRENT, this checkout), with
+   `COMPAT_FREEBSD15`. Boot the 15.x release userland until a cross-built
+   world is part of the build.
+3. **Build hosts:** this Mac, or the Linux machine p620 (build-host).
+   unkernel documents Linux build hosts only; Phase 0 step 1 finds out
+   whether the Mac works.
+4. **Root file system:** tarfs plus plain mounts first (§3.5); unionfs
+   only if plain mounts prove too limiting.
+
+---
+
+## 7. First concrete steps
+
+1. Build and boot unkernel as it is (Phase 0.1), with outputs under
+   `/Volumes/Optaine`.
+2. Create the `wasm` branch in `freebsd-src`, add `sys/wasm/conf/UNKERNEL`,
+   `files.wasm` and a stub `machine/` header set, and get `config` plus
+   `make` to compile `sys/kern` for wasm64 (Phase 0.2).
+3. Write a short design note on the flat KVA from reading `vfs_bio.c`,
+   `vm_kern.c` and `vm_glue.c` (Phase 0.3) before any MD code.
+
+## 8. Phase 0 results so far (2026-11-30)
+
+- Build hosts: p620 runs FreeBSD 16-CURRENT/amd64 (not Linux). It is good
+  for building FreeBSD, but unkernel's `setup.sh` and Linux kernel build
+  assume Linux. On the Mac, `setup.sh --check` rejects every tool because
+  it requires ELF binaries (an anti-wrapper check), and Apple clang has no
+  wasm target. The Linux options are colima (running, x86_64) or the
+  prebuilt `npx unkernel` package for the reference boot.
+- Toolchain on the Mac: Homebrew LLVM 23.1 (`/usr/local/opt/llvm/bin`)
+  targets wasm64. `llvm-nm -S` reports wasm data-symbol sizes, so
+  `genassym.sh` works as it is.
+- Linker sets: stock wasm-ld 23 synthesizes `__start_set_X`/`__stop_set_X`
+  and keeps `used` entries under `--gc-sections` (wasm64, -O2,
+  -fdata-sections). No linker script is needed for linker sets.

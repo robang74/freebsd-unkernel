@@ -23,7 +23,9 @@ the plan, the build and test scripts and the boot page:
 - `web/`: the boot page.
 
 Status: the kernel boots to a single-user `/rescue/sh` on a read-only
-tarfs root.
+tarfs root, and `tests/fbtest.c` (fork, exec, signals and the signal
+frame, mmap, COW, libthr threads) passes in the guest
+(`scripts/test-shell.sh`).
 
 ## License
 

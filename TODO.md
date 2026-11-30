@@ -67,3 +67,8 @@
 - [Low] the ram pseudo-device is disabled only by a static hint; a host
   command line with `static_hints.disabled=1` panics in `ram_attach`.
   Give nexus0 a memory rman, or keep `ram` out of the build.
+
+## Tests
+
+- [Medium] run the applicable kyua tests from FreeBSD's `tests.txz` (the
+  Phase 2 exit's second half); needs the full base root on kwblk.

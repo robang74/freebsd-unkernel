@@ -23,3 +23,13 @@ for kbuild.sh:
 
     docker cp unkernel-build:/work/unkernel/zig-out/lib/libkwemu.a \
         /Volumes/Optaine/fbsd-unkernel/kwemu/libkwemu.a
+
+## The boot page
+
+`scripts/web.sh` serves `web/`, a page that boots the kernel in the
+browser on unkernel's SDK (imported from `unkernel/js` as source) with an
+xterm.js console. It serves the kernel `kboot.sh` last fetched
+(`/Volumes/Optaine/fbsd-unkernel/kernel-main.wasm`) and the root from
+`mkroot.sh`, boots single-user and answers init's shell prompt. `npx vite
+build` in `web/` makes a static site in `web/dist/` with both images
+copied in; it needs no server headers beyond static files.

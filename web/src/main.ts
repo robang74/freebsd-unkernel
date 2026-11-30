@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: BSD-2-Clause
+// Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com>
+//
+// Boot the FreeBSD wasm kernel on unkernel's browser host and connect its
+// console to a terminal. The kernel boots single-user on the tarfs root
+// (the host's initrd), and the page answers init's shell prompt.
+
+import { Terminal } from "@xterm/xterm";
+import { FitAddon } from "@xterm/addon-fit";
+import { createKernelOn, type BootProgress, type KernelInstance } from "../../unkernel/js/core/instance.ts";
+import { webPlatform } from "../../unkernel/js/web/platform.ts";
+
+const KERNEL = new URL("/kernel.wasm", location.href);
+const ROOT = new URL("/root.tar", location.href);
+const MEMORY_MIB = 1024;
+const SHELL_PROMPT = "Enter full pathname of shell or RETURN";
+
+const $ = (id: string) => document.getElementById(id)!;
+const dot = $("dot");
+const rebootButton = $("reboot") as HTMLButtonElement;
+
+function setStatus(text: string, state: "busy" | "ok" | "err" | "idle" = "busy") {
+	$("status").textContent = text;
+	dot.className = "dot" + (state === "idle" ? "" : " " + state);
+}
+
+const term = new Terminal({
+	fontFamily: 'ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace',
+	fontSize: 13,
+	cursorBlink: true,
+	convertEol: false,
+	scrollback: 5000,
+	theme: { background: "#0b0d10", foreground: "#e6e8eb", cursor: "#e5343a", selectionBackground: "#2a3140" },
+});
+const fit = new FitAddon();
+term.loadAddon(fit);
+term.open($("term"));
+fit.fit();
+addEventListener("resize", () => fit.fit());
+
+function supported(): string | null {
+	const w = WebAssembly as unknown as Record<string, unknown>;
+	if (typeof w.Suspending !== "function" || typeof w.promising !== "function")
+		return "JSPI (WebAssembly.Suspending / promising) is missing.";
+	try {
+		new WebAssembly.Memory({ initial: 1n, address: "i64" } as unknown as WebAssembly.MemoryDescriptor);
+	} catch {
+		return "64-bit WebAssembly memory (memory64) is missing.";
+	}
+	return null;
+}
+
+function progressText(p: BootProgress): string {
+	switch (p.stage) {
+	case "compile": return "Compiling the kernel";
+	case "compiled": return `Compiled in ${Math.round(p.ms)} ms`;
+	case "memory": return "Allocating memory";
+	case "instantiate": return "Starting";
+	case "start": return "Booting";
+	default: {
+		const d = p as { loaded?: number; total?: number };
+		if (d.loaded !== undefined && d.total)
+			return `Downloading ${Math.round((100 * d.loaded) / d.total)}%`;
+		return "Downloading";
+	}
+	}
+}
+
+let vm: KernelInstance | null = null;
+let inputHooked = false;
+
+async function boot() {
+	rebootButton.disabled = true;
+	term.reset();
+	setStatus("Downloading");
+	const t0 = performance.now();
+	try {
+		const root = new Uint8Array(await (await fetch(ROOT)).arrayBuffer());
+		const platform = webPlatform(KERNEL);
+		vm = (await createKernelOn(platform, {
+			kernel: KERNEL,
+			initrd: root,
+			cmdline: "-s",
+			memoryMiB: MEMORY_MIB,
+			onProgress: (p) => setStatus(progressText(p)),
+		})) as KernelInstance;
+	} catch (e) {
+		setStatus("Boot failed", "err");
+		term.write(`\r\n\x1b[31m${String(e)}\x1b[0m\r\n`);
+		rebootButton.disabled = false;
+		return;
+	}
+
+	const decoder = new TextDecoder();
+	let seen = "";
+	let answered = false;
+	vm.onOutput((bytes) => {
+		term.write(bytes);
+		if (answered) return;
+		seen = (seen + decoder.decode(bytes, { stream: true })).slice(-200);
+		if (seen.includes(SHELL_PROMPT)) {
+			answered = true;
+			vm?.write("\r");
+			setStatus(`Single-user shell, booted in ${((performance.now() - t0) / 1000).toFixed(1)} s`, "ok");
+			term.focus();
+		}
+	});
+	if (!inputHooked) {
+		inputHooked = true;
+		term.onData((d) => vm?.write(d));
+	}
+	rebootButton.disabled = false;
+
+	const r = await vm.exited;
+	vm = null;
+	setStatus(`Kernel exited: ${r.reason}`, r.code === 0 || r.kind === "halt" ? "idle" : "err");
+	term.write(`\r\n\x1b[2m[kernel exited: ${r.reason}]\x1b[0m\r\n`);
+}
+
+rebootButton.addEventListener("click", () => {
+	if (vm) vm.write("reboot\r");
+	else void boot();
+});
+
+const why = supported();
+if (why) {
+	$("term").hidden = true;
+	$("unsupported").hidden = false;
+	$("why").textContent = why;
+	setStatus("Unsupported browser", "err");
+} else {
+	void boot();
+}

@@ -32,4 +32,5 @@ xterm.js console. It serves the kernel `kboot.sh` last fetched
 (`/Volumes/Optaine/fbsd-unkernel/kernel-main.wasm`) and the root from
 `mkroot.sh`, boots single-user and answers init's shell prompt. `npx vite
 build` in `web/` makes a static site in `web/dist/` with both images
-copied in; it needs no server headers beyond static files.
+copied in; serve it with the cross-origin isolation headers that
+`vite.config.ts` sets (`vite preview` does).

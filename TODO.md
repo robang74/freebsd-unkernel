@@ -41,3 +41,14 @@
   from a write fault; build an arm64 data-abort ESR from kwemu's `ev.access`.
 - [Low] single step (PT_STEP) is unsupported; it would be `kw_run()` with a
   budget of one instruction.
+
+## Boot and trap code (`sys/wasm/wasm/machdep.c`, `trap.c`, `console.c`)
+
+- [Medium] kernel stack overflow is undetected: guard pages do not fault
+  for kernel accesses. Put a canary at `td_kstack` and check it in
+  `cpu_switch` and after `kw_run`; measure kwemu's shadow-stack use.
+- [Medium] system time is never charged: statclock only sees user frames
+  or the idle thread, since polls happen only at user slices, idle and
+  spin waits.
+- [Low] host IRQ bits are discarded; the console polls at 50 Hz, so an
+  idle VM wakes every 20 ms. Dispatch WASM_IRQ_CONSOLE instead.

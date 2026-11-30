@@ -436,17 +436,45 @@ FreeBSD, and the page boots in Chrome and Firefox.
 3. Write a short design note on the flat KVA from reading `vfs_bio.c`,
    `vm_kern.c` and `vm_glue.c` (Phase 0.3) before any MD code.
 
-## 8. Phase 0 results so far (2026-11-30)
+## 8. Phase 0 results (2026-11-30)
 
-- Build hosts: p620 runs FreeBSD 16-CURRENT/amd64 (not Linux). It is good
-  for building FreeBSD, but unkernel's `setup.sh` and Linux kernel build
-  assume Linux. On the Mac, `setup.sh --check` rejects every tool because
-  it requires ELF binaries (an anti-wrapper check), and Apple clang has no
-  wasm target. The Linux options are colima (running, x86_64) or the
-  prebuilt `npx unkernel` package for the reference boot.
-- Toolchain on the Mac: Homebrew LLVM 23.1 (`/usr/local/opt/llvm/bin`)
-  targets wasm64. `llvm-nm -S` reports wasm data-symbol sizes, so
-  `genassym.sh` works as it is.
-- Linker sets: stock wasm-ld 23 synthesizes `__start_set_X`/`__stop_set_X`
-  and keeps `used` entries under `--gc-sections` (wasm64, -O2,
-  -fdata-sections). No linker script is needed for linker sets.
+- **Build hosts.** p620 runs FreeBSD 16-CURRENT/amd64, not Linux; it
+  builds the FreeBSD kernel (`scripts/kbuild.sh`: rsync `sys/` and
+  `share/mk`, `config`, bmake, LLVM 23, `make -j64`, about a minute).
+  unkernel's `setup.sh` needs Linux (it also rejects Mach-O tools); it
+  builds in the colima container `unkernel-build` (Ubuntu 24.04, LLVM 22,
+  Zig 0.16, Node 26).
+- **Reference boot.** `npx unkernel` (0.3.0) boots Alpine under Node on the
+  Mac: prompt at about 0.12 s of kernel time, about 28 s wall time for the
+  whole scripted run including the npm download; a 100000-iteration busybox
+  `sh` loop takes 5.5 s.
+- **Toolchain.** LLVM 22/23 target wasm64; `llvm-nm -S` reports wasm data
+  symbol sizes. Stock wasm-ld 23 synthesizes `__start_set_X` and
+  `__stop_set_X` and keeps `used` entries under `--gc-sections`: no linker
+  script. wasm-ld has no `--defsym`, but a wasm data location may carry
+  several labels (`subr_ticks.S` overlays `ticks`, `ticksl`, `jiffies`).
+- **genassym.** wasm has no common symbols. `kern.post.mk` takes
+  `GENASSYM_COMMON` and `GENASSYM_NM`; wasm compiles genassym with
+  `-fno-common` and reads sizes through `sys/wasm/wasm/genassym-nm.sh`.
+- **MI compile.** With `cpu WASM` and the UNKERNEL config, every MI file
+  compiles for wasm64 (392 compiler invocations). MI changes needed so far:
+  `__FreeBSD__` defined by `kern.mk` (no wasm64-freebsd triple),
+  `-Wno-format` (clang's wasm `intmax_t` is `long long`), wasm64 in
+  `share/mk`, `subr_physmem.c`'s `MAX_PHYS_ADDR`, and a no-ifunc scheduler
+  dispatch in `sched_shim.c`. `NETLINK` is required (its stubs do not
+  build without it).
+- **Link.** The link stops at 124 undefined symbols, all expected MD
+  ones: pmap (49), `cpu_*` (22), copyin/fu/su family, register access for
+  ptrace and signals, minidump, ELF relocation, `DELAY`, `spinlock_*`,
+  plus `__multi3` (compiler-rt) and `_DYNAMIC`/`__build_id_*` from
+  `link_elf.c`. List: `/Volumes/Optaine/fbsd-unkernel/logs/undef.txt`.
+- **Function-type casts.** 1877 distinct casts warn under
+  `-Wcast-function-type-strict`; `scripts/castfn-classify.py` lowers both
+  sides to wasm value types, which leaves 505. Of those, 252 are kobj
+  method tables (harmless: cast back before the call). The ones that trap:
+  146 kobj interface slots defaulting to `kobj_error_method(void)` (fix by
+  generating a typed error method per interface method in
+  `makeobjops.awk`), three devsw default tables in `kern_conf.c`, two
+  kthread start casts and four SYSINITs on `void (void)` functions.
+  `kern_sig.c`'s are user handlers the kernel never calls.
+- **Go/no-go on KVA:** pending (Phase 0.3).

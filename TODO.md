@@ -52,3 +52,18 @@
   spin waits.
 - [Low] host IRQ bits are discarded; the console polls at 50 Hz, so an
   idle VM wakes every 20 ms. Dispatch WASM_IRQ_CONSOLE instead.
+
+## Function types (wasm `call_indirect`)
+
+- [Medium] no build gate catches a handler or method whose wasm signature
+  differs from its call type: `-Wcast-function-type-strict` plus
+  `scripts/castfn-classify.py` runs by hand. Make it a `kbuild.sh` check
+  (with an allowlist for the harmless kobj method-table casts).
+- [Low] `VNET_GLOBAL_EVENTHANDLER_REGISTER` (`sys/net/vnet.h`) calls
+  `eventhandler_register()` without the typed cast; unused today.
+
+## Devices (`sys/wasm/wasm/nexus.c`)
+
+- [Low] the ram pseudo-device is disabled only by a static hint; a host
+  command line with `static_hints.disabled=1` panics in `ram_attach`.
+  Give nexus0 a memory rman, or keep `ram` out of the build.

@@ -210,10 +210,14 @@ which supersedes the details above where they differ.
 
 FreeBSD has no initramfs, and no erofs or overlayfs. The candidates:
 
-- **First boot.** The host preloads `rescue.tar` (or a UFS image) as an md
-  module, and the root is `tarfs:/dev/md0`. tarfs (in base since 14.0,
-  with zstd) is read-only and needs no buffer cache for reads; its mmap
-  path still needs checking. `/rescue/rescue` is a static
+- **First boot.** The host's initrd is a tar of `/rescue`
+  (`scripts/mkroot.sh`); `initwasm()` reads it to the top of memory and
+  hands it to md(4) as md0 (`MD_ROOT_MEM`), and the root is
+  `tarfs:/dev/md0`. tarfs (in base since 14.0, with zstd) is read-only
+  and needs no buffer cache for reads. Upstream tarfs mounts only a
+  regular file; the port adds a disk-device backing read through GEOM
+  (sector-aligned bounce reads), which a kwblk disk uses later too.
+  Compressed (zstd) archives are supported only on a regular file. `/rescue/rescue` is a static
   FreeBSD/aarch64 binary that provides `sh`, `ls`, `mount` and the rest.
 - **Distro root.** A read-only base image on kwblk (tarfs, or UFS made
   with `makefs -b 4096`), plus a writable layer. The writable layer is

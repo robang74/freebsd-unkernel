@@ -40,14 +40,15 @@ Layout:
   <stas@deglitch.com>`. A file derived from GPL code keeps the GPL notice
   of its source.
 * If a development tool is missing, install it with Homebrew (Mac) or pkg
-  (p620), or ask. Do not work around a missing tool.
+  (the build host), or ask. Do not work around a missing tool.
 
 ## Hosts and toolchain
 
-* Edit on this Mac. Build the kernel on p620 (FreeBSD 16-CURRENT/amd64,
-  128 cores, `ssh -i ~/.ssh/id_build_host stas@build-host`, tcsh:
-  send scripts through `bash -s` or `sh -s`): `scripts/kbuild.sh` syncs
-  `sys/`, runs `config` and `make` with LLVM 23 (`/usr/local/llvm23`).
+* Edit on the Mac. Build the kernel on the FreeBSD build host
+  (16-CURRENT/amd64; its address and ssh key are in `CLAUDE.local.md` and
+  `scripts/local.env`, both git-ignored; its shell is tcsh, so send
+  scripts through `bash -s` or `sh -s`): `scripts/kbuild.sh` syncs `sys/`,
+  runs `config` and `make` with LLVM 23 (`/usr/local/llvm23`).
 * unkernel itself builds in the colima container `unkernel-build` (Ubuntu
   24.04, LLVM 22, Zig 0.16, Node 26), on the docker volume
   `unkernel-work` at `/work/unkernel`; the Mac tree is mounted read-only at

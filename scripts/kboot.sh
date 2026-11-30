@@ -4,13 +4,16 @@
 #
 # Boot the last kernel scripts/kbuild.sh built under unkernel's Node host.
 #   scripts/kboot.sh [unkernel cli options...]   e.g. --timeout 20
-# Environment: KB_NAME, KB_HOST as for kbuild.sh. The kernel is copied to
+# Environment: KB_NAME, KB_HOST, KB_SSH_KEY as for kbuild.sh. The kernel is copied to
 # /Volumes/Optaine/fbsd-unkernel/kernel-$KB_NAME.wasm; the console output
 # goes to stdout. KB_INITRD is the initrd (the root image; default none).
 set -eu
-HOST=${KB_HOST:-build-host}
+# Host settings (KB_HOST, KB_SSH_KEY) may live in the git-ignored
+# scripts/local.env.
+[ -f "$(dirname "$0")/local.env" ] && . "$(dirname "$0")/local.env"
+HOST=${KB_HOST:?set KB_HOST (user@host of the FreeBSD build host) or scripts/local.env}
 NAME=${KB_NAME:-main}
-SSH="ssh -i $HOME/.ssh/id_build_host -o IdentitiesOnly=yes -o BatchMode=yes"
+SSH="ssh -o BatchMode=yes${KB_SSH_KEY:+ -i $KB_SSH_KEY -o IdentitiesOnly=yes}"
 OUT=/Volumes/Optaine/fbsd-unkernel/kernel-$NAME.wasm
 UNKERNEL=$(cd "$(dirname "$0")/../unkernel" && pwd)
 rsync -a -e "$SSH" "$HOST:fbsd-unkernel/$NAME/obj/UNKERNEL/kernel.full" "$OUT"

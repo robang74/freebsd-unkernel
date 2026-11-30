@@ -2,23 +2,27 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com>
 #
-# Build the FreeBSD wasm kernel on the FreeBSD build host (p620) from a
-# freebsd-src tree on this Mac.
+# Build the FreeBSD wasm kernel on a FreeBSD build host (amd64, LLVM 23 in
+# /usr/local/llvm23) from a freebsd-src tree on this machine.
 #   scripts/kbuild.sh [make args...]   sync sys/ and share/mk, config, make
 # Environment:
 #   KB_SRC     freebsd-src tree to build (default: ../freebsd-src)
 #   KB_NAME    name of the remote tree and object directory (default: main),
 #              so that several worktrees can build side by side
-#   KB_HOST    build host (default: build-host)
+#   KB_HOST    build host, user@host (required; scripts/local.env can set it)
+#   KB_SSH_KEY ssh key for it (default: ssh's own choice)
 #   KWEMU_LIB  wasm64 libkwemu.a to link (default:
 #              /Volumes/Optaine/fbsd-unkernel/kwemu/libkwemu.a, copied out of
 #              the unkernel-build container; see docs/build.md)
 #   LOGDIR     where the build log goes (default:
 #              /Volumes/Optaine/fbsd-unkernel/logs); it is $LOGDIR/kbuild-$KB_NAME.log
 set -eu
-HOST=${KB_HOST:-build-host}
+# Host settings (KB_HOST, KB_SSH_KEY) may live in the git-ignored
+# scripts/local.env.
+[ -f "$(dirname "$0")/local.env" ] && . "$(dirname "$0")/local.env"
+HOST=${KB_HOST:?set KB_HOST (user@host of the FreeBSD build host) or scripts/local.env}
 NAME=${KB_NAME:-main}
-SSH="ssh -i $HOME/.ssh/id_build_host -o IdentitiesOnly=yes -o BatchMode=yes"
+SSH="ssh -o BatchMode=yes${KB_SSH_KEY:+ -i $KB_SSH_KEY -o IdentitiesOnly=yes}"
 SRC=$(cd "${KB_SRC:-$(dirname "$0")/../freebsd-src}" && pwd)
 LOGDIR=${LOGDIR:-/Volumes/Optaine/fbsd-unkernel/logs}
 LOG="$LOGDIR/kbuild-$NAME.log"

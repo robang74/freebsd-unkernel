@@ -327,7 +327,7 @@ binaries, and quick checks for each area.
 1. Build unkernel as it is and boot Alpine under Node. This gives the
    reference numbers and confirms the toolchain on the build host (it
    needs Zig 0.16, clang 21+ and Node 24; try this Mac first, and fall back
-   to the Linux box p620, build-host).
+   to the FreeBSD build host).
 2. Toolchain: compile a dozen FreeBSD `sys/kern` files for wasm64, link
    them with linker sets, run `genassym`, and lower the result.
 3. Read `vfs_bio`, `vm_kern`, `vm_glue` and `uma` in detail, and prototype
@@ -423,7 +423,7 @@ FreeBSD, and the page boots in Chrome and Firefox.
 2. **Kernel base: main** (16-CURRENT, this checkout), with
    `COMPAT_FREEBSD15`. Boot the 15.x release userland until a cross-built
    world is part of the build.
-3. **Build hosts:** this Mac, or the Linux machine p620 (build-host).
+3. **Build hosts:** the Mac, or a FreeBSD amd64 build host.
    unkernel documents Linux build hosts only; Phase 0 step 1 finds out
    whether the Mac works.
 4. **Root file system:** tarfs plus plain mounts first (§3.5); unionfs
@@ -443,7 +443,7 @@ FreeBSD, and the page boots in Chrome and Firefox.
 
 ## 8. Phase 0 results (2026-11-30)
 
-- **Build hosts.** p620 runs FreeBSD 16-CURRENT/amd64, not Linux; it
+- **Build hosts.** The build host runs FreeBSD 16-CURRENT/amd64, not Linux; it
   builds the FreeBSD kernel (`scripts/kbuild.sh`: rsync `sys/` and
   `share/mk`, `config`, bmake, LLVM 23, `make -j64`, about a minute).
   unkernel's `setup.sh` needs Linux (it also rejects Mach-O tools); it

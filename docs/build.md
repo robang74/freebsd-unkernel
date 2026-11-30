@@ -3,7 +3,7 @@
 ## The FreeBSD wasm kernel
 
 `scripts/kbuild.sh [make args]` builds `freebsd-src` (branch `wasm`) on the
-FreeBSD build host p620: it copies `sys/`, `share/mk` and `libkwemu.a`
+FreeBSD build host (`KB_HOST`, from `scripts/local.env`): it copies `sys/`, `share/mk` and `libkwemu.a`
 there, runs `config UNKERNEL` and `make -j64` with LLVM 23, and writes the
 log to `/Volumes/Optaine/fbsd-unkernel/logs/kbuild-$KB_NAME.log`. Useful
 make arguments: `WASM_LDFLAGS_EXTRA=--error-limit=0` (list every undefined

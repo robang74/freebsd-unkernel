@@ -479,9 +479,11 @@ follow:
 - A restore marks nothing: the memory already says that every thread
   starts afresh.
 
-*Provisional:* that `fork_exit()` is sound for a thread that has run before
-is settled by part 2's test on `UNKERNEL-DEBUG` (INVARIANTS, WITNESS). If it
-is not, park resume gets its own tail in `park.c`.
+`fork_exit()` is sound for a thread that has run before: part 2a's 1000
+cycles pass on `UNKERNEL-DEBUG`, whose INVARIANTS check the spin count in
+`sched_fork_exit()`, the critical section in `mi_switch()` and the locks in
+`userret()`. WITNESS does not build without stack(9) and has not checked
+it (TODO.md).
 
 **User threads** park at the head of the loop in `wasm_user_mode()`, before
 pending ASTs are drained: there the thread holds nothing and its state is
@@ -490,22 +492,38 @@ followed by `wasm_user_mode()`. A daemon, `kwparkd`, sets a flag the loop
 tests and then, once a tick until all are parked or 2 s pass, aborts every
 interruptible sleep of a user thread with `sleepq_abort(td, ERESTART)`, as
 `weed_inhib()` does for `SINGLE_ALLPROC`. On one CPU no user thread runs
-while the daemon does, and each passes the loop head before its next
-`kw_run()`; a sleep entered after one pass is cut by the next. A vfork
-child (`P_PPWAIT`) does not park until it has released its parent, which
-waits for it uninterruptibly in `ast_vfork()`.
+while the daemon does, and each reaches the loop head within a slice of
+running (one preempted inside `ast()` passes it after its next slice); a
+sleep entered after one pass is cut by the next. A vfork child
+(`P_PPWAIT`) does not park until it has released its parent, which waits
+for it uninterruptibly in `ast_vfork()`. The daemon leaves asleep the
+threads that cannot park: such a child, an exiting process and a stopped
+one.
 
 `thread_single(SINGLE_ALLPROC)` is not used: it suspends inside `ast()`, on
 the engine stack and with the later ASTs of that call already taken off
 `td_ast`; it suspends sleepers in place; and it has no deadline.
 
-*Provisional, spike "park-users" (part 2):* the flag, the aborts and
-`sysctl machdep.park` (a cycle without a snapshot), run 1000 times on the
-multi-user image under `pkg install`, a fork and vfork loop and idle
-daemons. It passes if every cycle parks all users. A sleep that swallows
-the abort gets the restart hook below. If whole classes of threads do not
-arrive, the request is also raised as `TDA_SUSPEND`, which a sleep tests
-on entry, and threads still park at the loop head.
+`sysctl machdep.park.request=1` asks for a cycle without a snapshot and
+returns at once: the caller is a user thread and parks with the rest, so
+a call that waited for its cycle would be aborted and run again for ever.
+`machdep.park.done` counts the cycles ended; `result`, `blocker`, `users`
+and `usecs` describe the last one, and `parked` and `resumed` count
+threads over all cycles.
+
+*Settled, spike "park-users" (part 2a):* the flag and the aborts park every
+user thread. `scripts/test-park.sh` runs 1000 cycles on the multi-user
+image with its idle daemons and `tests/parktest.c` (sleepers, one of them
+with three threads, a spinner, a pipe reader and a vfork loop): each
+parks all 23 user threads in about 0.9 ms of kernel time, and the kernel
+resumes as many threads as it parked, on `UNKERNEL` and `UNKERNEL-DEBUG`.
+1000 more cycles during `pkg install python3` from the network onto
+the data disk park all users too (29 threads each, a one-off run), and
+the install succeeds. A thread unparked by one cycle parks in the next as
+soon as it runs, so cycles back to back starve user code; cycles are
+rare. A sleep that swallows the abort (`kern_sigsuspend()`) gets the
+restart hook below; the blocker is readable with `PRIV_KMEM_READ` only,
+since it names another user's process.
 
 **Restarted calls keep their deadline.** An aborted sleep returns
 `ERESTART` and the call runs again from its `svc`, unnoticed by most. Six
@@ -573,7 +591,8 @@ round. *Provisional (part 3's test, 200 cycles under disk load on
 `UNKERNEL-DEBUG`):* this holds if every sleep a kernel thread can be in
 tests its condition again; one that does not is made to.
 
-**The cycle.** IRQ 8's handler, or `sysctl machdep.park`, wakes `kwparkd`:
+**The cycle.** IRQ 8's handler, or `sysctl machdep.park.request`, wakes
+`kwparkd`:
 
 1. Park the user threads. Kernel threads still run, so a user thread
    waiting for I/O without `PCATCH` finishes.

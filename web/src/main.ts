@@ -402,6 +402,17 @@ settingsDialog.addEventListener("close", async () => {
 	void boot();
 });
 about.addEventListener("close", () => terminals.focus());
+// A click outside a dialog (on its backdrop) closes it, as Escape does
+// (settings then keeps what was saved).
+for (const d of document.querySelectorAll("dialog")) {
+	d.addEventListener("click", (e) => {
+		if (e.target !== d)
+			return;
+		const r = d.getBoundingClientRect();
+		if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)
+			d.close();
+	});
+}
 
 // Erase the data disk and boot on a blank one. Only the tab that owns the
 // disk offers it. The kernel stops first; the worker closes the disk just

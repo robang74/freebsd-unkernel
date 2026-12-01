@@ -5,7 +5,8 @@
 /*
  * Colours: light by default, dark (slate) when the system prefers it, and
  * either one when <html data-theme> names it (Settings, theme.ts). The
- * terminals' own colours are theme.ts's; --term-bg matches them.
+ * terminals are black in every theme (theme.ts TERM_THEME; --term-bg and
+ * --term-fg match it).
  */
 :root {
 	--bg: #f3f4f6;		/* the page around the terminal */
@@ -18,7 +19,8 @@
 	--accent: #c8282e;	/* FreeBSD red */
 	--ok: #1a9a5f;
 	--warn: #c27d06;
-	--term-bg: #ffffff;
+	--term-bg: #0b0d10;
+	--term-fg: #e6e8eb;
 	--backdrop: rgba(28, 33, 41, .35);
 	--shadow: 0 8px 24px rgba(28, 33, 41, .14);
 	--mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
@@ -37,7 +39,6 @@
 		--accent: #ef4a50;
 		--ok: #3ecf8e;
 		--warn: #f5a524;
-		--term-bg: #1e2228;
 		--backdrop: rgba(10, 12, 16, .55);
 		--shadow: 0 8px 24px rgba(0, 0, 0, .35);
 		color-scheme: dark;
@@ -54,7 +55,6 @@
 	--accent: #ef4a50;
 	--ok: #3ecf8e;
 	--warn: #f5a524;
-	--term-bg: #1e2228;
 	--backdrop: rgba(10, 12, 16, .55);
 	--shadow: 0 8px 24px rgba(0, 0, 0, .35);
 	color-scheme: dark;
@@ -177,7 +177,13 @@ svg .fill { fill: currentColor; stroke: none; }
 #menu .narrow { display: none; }
 
 /* The terminals: stacked in one box, only the shown one visible. */
-main { position: relative; min-height: 0; min-width: 0; overflow: hidden; background: var(--term-bg); }
+/* The terminal area is black in every theme: what is drawn in it (the
+ * unsupported-browser message, scrollbars) takes dark colours. */
+main {
+	position: relative; min-height: 0; min-width: 0; overflow: hidden;
+	background: var(--term-bg); color-scheme: dark;
+	--text: var(--term-fg); --muted: #9aa3ae;
+}
 #terms { position: absolute; inset: 8px 6px 4px 12px; }
 #terms[hidden] { display: none; }
 .term { position: absolute; inset: 0; visibility: hidden; }
@@ -217,6 +223,11 @@ dialog p { margin: 0 0 8px; color: var(--text-soft); }
 dialog a { color: var(--text); }
 dialog .close { float: right; margin: -4px -8px 0 8px; }
 #settings { max-width: 420px; }
+#about { max-width: min(1200px, calc(100vw - 32px)); }
+/* How it works: its sections in columns, so it fits a screen without scrolling. */
+.about-cols { columns: 3 300px; column-gap: 28px; }
+.about-cols section { break-inside: avoid; }
+.about-cols h3:first-child { margin-top: 8px; }
 #klog { width: min(960px, calc(100vw - 32px)); }
 #system { width: min(960px, calc(100vw - 32px)); }
 #system .hint { color: var(--muted); margin: 4px 0; }
@@ -237,7 +248,7 @@ dialog .close { float: right; margin: -4px -8px 0 8px; }
 .procs tbody tr:nth-child(even) { background: color-mix(in srgb, var(--raised) 45%, transparent); }
 .procs .n { text-align: right; font-variant-numeric: tabular-nums; }
 .procs td.cmd { white-space: normal; word-break: break-all; min-width: 200px; }
-#klog-view { margin: 12px 0 0; height: min(70vh, 640px); overflow: auto; font: 12px/1.45 var(--mono); white-space: pre-wrap; word-break: break-all; color: var(--text); background: var(--term-bg); border: 1px solid var(--line); border-radius: 6px; padding: 10px; }
+#klog-view { margin: 12px 0 0; height: min(70vh, 640px); overflow: auto; font: 12px/1.45 var(--mono); white-space: pre-wrap; word-break: break-all; color: var(--term-fg); background: var(--term-bg); color-scheme: dark; border: 1px solid var(--line); border-radius: 6px; padding: 10px; }
 #settings .hint { color: var(--muted); }
 #settings .row { display: flex; align-items: center; gap: 10px; margin: 12px 0; }
 #settings select { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; margin-left: auto; }

@@ -27,7 +27,7 @@
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { ShellSession, type Spawner } from "./sessions.ts";
-import { MIN_CONTRAST, onThemeChange, termTheme } from "./theme.ts";
+import { TERM_THEME } from "./theme.ts";
 
 const MAX_TERMINALS = 9;
 const SGR = { gray: "\x1b[90m", red: "\x1b[1;31m", off: "\x1b[0m" };
@@ -90,8 +90,7 @@ function makeTerminal(el: HTMLElement): { term: Terminal; fit: FitAddon } {
 		cursorBlink: true,
 		convertEol: false,
 		scrollback: 5000,
-		theme: termTheme(),
-		minimumContrastRatio: MIN_CONTRAST,
+		theme: TERM_THEME,
 	});
 	const fit = new FitAddon();
 	term.loadAddon(fit);
@@ -356,11 +355,6 @@ export function createTerminals(opts: TerminalsOptions): Terminals {
 		for (const t of tabs.values())
 			fitTab(t);
 	}).observe(opts.stack);
-	onThemeChange(() => {
-		const theme = termTheme();
-		for (const t of tabs.values())
-			t.term.options.theme = theme;
-	});
 	update();
 
 	return {

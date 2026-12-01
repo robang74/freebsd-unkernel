@@ -125,65 +125,73 @@
 	<p>This is FreeBSD 16-CURRENT running entirely in your browser: the real
 	FreeBSD kernel, compiled to WebAssembly, running real FreeBSD/arm64
 	programs. No server runs anything; the page only downloads files.</p>
-
-	<h3>The kernel</h3>
-	<p>FreeBSD's kernel gains a new architecture, <code>wasm</code>, built
-	with LLVM from FreeBSD's source as 64-bit WebAssembly and lowered to
-	32-bit memory with Binaryen so every browser can run it. WebAssembly has
-	no MMU, so kernel addresses are offsets into its memory: kernel memory
-	is physically contiguous, and disk I/O works on lists of pages instead
-	of mapped buffers. Each kernel thread has its own stack, switched with
-	JSPI (WebAssembly JavaScript Promise Integration); interrupts are bits
-	the host sets and the kernel polls.</p>
-
-	<h3>Programs</h3>
-	<p>User space is an unmodified FreeBSD/arm64 world built from the same
-	tree. Its programs run on kwemu, an AArch64 emulator linked into the
-	kernel: the kernel runs a process until it makes a system call or
-	faults, then handles that the usual way. Each process has its own
-	address space, walked through software page tables.</p>
-
-	<h3>Terminals</h3>
-	<p>The Console tab is the kernel's console. <b>+</b> opens up to nine
-	more terminals, each a root login shell on a pty of its own, served by
-	<code>kwtty</code>, a small agent in the guest that the page reaches
-	over a virtual socket (AF_VSOCK). Shortcuts: <span class="kbd-prefix">Ctrl-A</span>
-	then <b>n</b> opens one, <b>1</b>&ndash;<b>9</b> and <b>0</b> switch,
-	<b>x</b> closes<span id="prefix-note">; Ctrl-A twice sends Ctrl-A
-	itself</span>. Ctrl-Shift and a digit switches too.</p>
-
-	<h3>Disks</h3>
-	<p>The root file system is FreeBSD's minimal base set: UFS, compressed
-	with mkuzip (about 50&nbsp;MB) and read-only, fetched piece by piece
-	with HTTP range requests as the kernel reads it.</p>
-	<p>Your changes go to a second disk, kept in the browser's private file
-	system (OPFS). On first boot <code>rc.d/kwdata</code> formats it and
-	mounts it on <code>/data</code>; <code>/usr/local</code>,
-	<code>/root</code>, <code>/home</code> and <code>/var</code> live there
-	(nullfs), and <code>/etc</code> is a union of the image's files and the
-	ones you changed (unionfs). They survive reloads; <b>Reset the data
-	disk</b> (in the menu) erases them. One browser tab at a time owns the
-	disk.</p>
-
-	<h3>Network</h3>
-	<p>The kwnet driver hands Ethernet frames to unkernel's TCP/IP stack in
-	JavaScript, which serves DHCP and DNS. A page cannot open TCP
-	connections, so the stack sends each one over a WebSocket to a relay
-	speaking the Wisp protocol, which opens the real connection. The relay
-	allows web, ssh and git ports only (no mail, nothing private), limits
-	each visitor's connections and speed, and logs no destinations. That
-	is enough for <code>pkg install</code>, <code>fetch</code>,
-	<code>git</code> and <code>ssh</code>; ping and UDP do not work.</p>
-
-	<h3>Credits</h3>
-	<p>Built on <a href="https://unkernel.dev">unkernel</a> by Pooya Parsa
-	(<a href="https://github.com/pithings/unkernel">source</a>), which runs
-	Linux the same way: this port reuses its AArch64 emulator, its
-	JavaScript host and SDK, and its device protocols. And on the
-	<a href="https://www.freebsd.org">FreeBSD</a> project. The port:
-	<a href="https://github.com/stass/freebsd-unkernel">freebsd-unkernel</a>
-	and its <a href="https://github.com/stass/freebsd-src-wasm">kernel
-	source</a>.</p>
+	<div class="about-cols">
+	<section>
+		<h3>The kernel</h3>
+		<p>FreeBSD's kernel gains a new architecture, <code>wasm</code>, built
+		with LLVM from FreeBSD's source as 64-bit WebAssembly and lowered to
+		32-bit memory with Binaryen so every browser can run it. WebAssembly has
+		no MMU, so kernel addresses are offsets into its memory: kernel memory
+		is physically contiguous, and disk I/O works on lists of pages instead
+		of mapped buffers. Each kernel thread has its own stack, switched with
+		JSPI (WebAssembly JavaScript Promise Integration); interrupts are bits
+		the host sets and the kernel polls.</p>
+	</section>
+	<section>
+		<h3>Programs</h3>
+		<p>User space is an unmodified FreeBSD/arm64 world built from the same
+		tree. Its programs run on kwemu, an AArch64 emulator linked into the
+		kernel: the kernel runs a process until it makes a system call or
+		faults, then handles that the usual way. Each process has its own
+		address space, walked through software page tables.</p>
+	</section>
+	<section>
+		<h3>Terminals</h3>
+		<p>The Console tab is the kernel's console. <b>+</b> opens up to nine
+		more terminals, each a root login shell on a pty of its own, served by
+		<code>kwtty</code>, a small agent in the guest that the page reaches
+		over a virtual socket (AF_VSOCK). Shortcuts: <span class="kbd-prefix">Ctrl-A</span>
+		then <b>n</b> opens one, <b>1</b>&ndash;<b>9</b> and <b>0</b> switch,
+		<b>x</b> closes<span id="prefix-note">; Ctrl-A twice sends Ctrl-A
+		itself</span>. Ctrl-Shift and a digit switches too.</p>
+	</section>
+	<section>
+		<h3>Disks</h3>
+		<p>The root file system is FreeBSD's minimal base set: UFS, compressed
+		with mkuzip (about 50&nbsp;MB) and read-only, fetched piece by piece
+		with HTTP range requests as the kernel reads it.</p>
+		<p>Your changes go to a second disk, kept in the browser's private file
+		system (OPFS). On first boot <code>rc.d/kwdata</code> formats it and
+		mounts it on <code>/data</code>; <code>/usr/local</code>,
+		<code>/root</code>, <code>/home</code> and <code>/var</code> live there
+		(nullfs), and <code>/etc</code> is a union of the image's files and the
+		ones you changed (unionfs). They survive reloads; <b>Reset the data
+		disk</b> (in the menu) erases them. One browser tab at a time owns the
+		disk.</p>
+	</section>
+	<section>
+		<h3>Network</h3>
+		<p>The kwnet driver hands Ethernet frames to unkernel's TCP/IP stack in
+		JavaScript, which serves DHCP and DNS. A page cannot open TCP
+		connections, so the stack sends each one over a WebSocket to a relay
+		speaking the Wisp protocol, which opens the real connection. The relay
+		allows web, ssh and git ports only (no mail, nothing private), limits
+		each visitor's connections and speed, and logs no destinations. That
+		is enough for <code>pkg install</code>, <code>fetch</code>,
+		<code>git</code> and <code>ssh</code>; ping and UDP do not work.</p>
+	</section>
+	<section>
+		<h3>Credits</h3>
+		<p>Built on <a href="https://unkernel.dev">unkernel</a> by Pooya Parsa
+		(<a href="https://github.com/pithings/unkernel">source</a>), which runs
+		Linux the same way: this port reuses its AArch64 emulator, its
+		JavaScript host and SDK, and its device protocols. And on the
+		<a href="https://www.freebsd.org">FreeBSD</a> project. The port:
+		<a href="https://github.com/stass/freebsd-unkernel">freebsd-unkernel</a>
+		and its <a href="https://github.com/stass/freebsd-src-wasm">kernel
+		source</a>.</p>
+	</section>
+	</div>
 </dialog>
 <script type="module" src="./src/main.ts"></script>
 </body>

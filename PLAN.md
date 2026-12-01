@@ -386,9 +386,9 @@ it is; the guest side is new.
   stopping closes them all. Sessions are not detachable: the page has no
   snapshots. `scripts/test-terminals.sh` runs `sessions.ts` against a
   booting image.
-- **Theme.** Light, or a slate dark one when the system prefers it, or
-  as Settings chooses; the terminals' palettes follow, and xterm.js's
-  minimum contrast keeps every ANSI colour readable on either.
+- **Theme.** The chrome (top bar, footer, dialogs) is light, or a slate
+  dark one when the system prefers it, or as Settings chooses; the
+  terminals and the kernel log stay black in every theme, as a console is.
 
 - **Kernel log.** unkernel's page splits the one console stream itself:
   a line that starts with a `[ secs.usec]` timestamp, increasing, is the

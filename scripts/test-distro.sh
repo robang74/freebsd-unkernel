@@ -29,7 +29,7 @@ python3 -m http.server -b 127.0.0.1 -d "$SRV" "$PORT" >/dev/null 2>&1 &
 SRVPID=$!
 sleep 1
 kill -0 $SRVPID 2>/dev/null || { echo "http server on port $PORT failed" >&2; exit 1; }
-trap 'rc=$?; kill $SRVPID 2>/dev/null; wait $SRVPID 2>/dev/null; rm -rf "$SRV"; exit $rc' EXIT
+trap 'rc=$?; kill $SRVPID 2>/dev/null; wait $SRVPID 2>/dev/null || true; rm -rf "$SRV"; exit $rc' EXIT
 
 # Wait (at most $2 seconds) until the log has a line matching $1.
 await() {

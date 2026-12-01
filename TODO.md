@@ -49,6 +49,16 @@
 - [Medium] kernel stack overflow is undetected: guard pages do not fault
   for kernel accesses. Put a canary at `td_kstack` and check it in
   `cpu_switch` and after `kw_run`; measure kwemu's shadow-stack use.
+- [Medium] `sys/wasm/include/cpufunc.h` CPU_POLL_HINT: a kernel loop
+  sees the clock and interrupts only if it releases a sleep mutex or
+  leaves a critical section; loops on sx/rw locks only, lockless loops
+  and pure computation still freeze time. A poll at loop back-edges
+  (compiler-inserted safepoints) would cover them all.
+- [Medium] `sys/wasm/include/cpufunc.h` the hint polls but never yields
+  to the host (`wasm_yield()`, as `user_poll()` does): during a long
+  kernel loop nothing driven by the JS event loop happens (block and net
+  completions, the page's UI). Needs a check that a JSPI suspend is legal
+  at every mutex release and critical section end.
 - [Medium] system time is never charged: statclock only sees user frames
   or the idle thread, since polls happen only at user slices, idle and
   spin waits.

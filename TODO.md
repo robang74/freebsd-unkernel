@@ -213,3 +213,26 @@
 - [Low] a run checks only that each test exited 0, not the work done
   (dd's byte counts are dropped), and a run with every test FAIL still
   completes.
+
+## Snapshots (PLAN.md section 3.12)
+
+- [Medium] `sys/wasm/wasm/park.c` a stopped or traced process (a job
+  stopped with ^Z, a ptrace stop) fails every park cycle: its threads are
+  suspended on their stacks inside `ast()`. Parking them needs a hook in
+  `thread_suspend_check()` that leaves the stop pending and lets the
+  thread park at the head of the user-mode loop.
+- [Medium] `sys/kern/kern_umtx.c`, `vfs_aio.c`, `uipc_syscalls.c` a park
+  makes umtx timed waits, `aio_suspend()` and a blocking `connect()`
+  return EINTR though no signal came. Give them the restart hook (umtx
+  must keep its `umtx_abs_timeout`), or show that libthr's callers retry.
+- [Low] `sys/wasm/wasm/park.c` IRQ 11 only syncs: clean file pages stay in
+  the snapshot. Measure the sizes (part 5); if the instant-boot artifact
+  is over 32 MiB compressed, free the clean pages that no pmap maps.
+- [Low] `scripts/deploy-pages.sh` the processes alive in the shipped
+  snapshot keep stack canaries, an address layout and libc generator
+  state that anyone can read from the artifact. Restart the daemons in
+  `kwfirstrun`, or give libc a reseed generation in the shared page
+  (`RANDOM_FENESTRASX`).
+- [Low] `sys/wasm/wasm/park.c` a parked user thread resumes through
+  `fork_exit()`, which calls `sv_schedtail` again. The native sysvec has
+  none; the linuxulator's stores the child's tid a second time.

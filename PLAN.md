@@ -62,14 +62,14 @@ simply does not exist.
 | kwemu (`src/`, `include/kw_emu.h`, `build.zig`, JIT) | **as is** | User space is AArch64 either way. FreeBSD/arm64 syscalls also use `svc #0` with the number in x8, and errors set PSTATE.C. `kw_regs.nzcv` lets the kernel set C, so kwemu needs no change. One possible follow-up: kwemu's MRS view of the ID registers is Linux's EL0 view (see §3.6). |
 | Page-table format (Sv48) | **as is** | FreeBSD's **riscv pmap** writes exactly this format. See §3.2. |
 | Patched wasm-ld 22, Binaryen lowering | **as is** | It may not be needed at all if stock wasm-ld's `__start_`/`__stop_` symbols cover FreeBSD's linker sets (§3.8). Keep it either way: it is a superset, and it carries the non-shared-memory fixes. |
-| `js/core/kernel.ts`, `wasi.ts`, `jit.ts`, `cpu.ts`, `load.ts` | **as is, or nearly** | Keep the same import names and semantics. Only the banner export needs generalising: `linux_banner` is used to match snapshots. |
+| `js/core/kernel.ts`, `wasi.ts`, `jit.ts`, `cpu.ts`, `load.ts` | **as is, or nearly** | Keep the same import names and semantics. Two things change for snapshots (§3.12): the fingerprint that matches a snapshot to its kernel build comes from the module's `build_id` section, where Linux's is `linux_banner`, and a restore can take disks on the caller's word (`adoptDisks`). |
 | Block, net (TCP/IP stack, Wisp, tailscale), console, fb, input, sound, virtio, 9p host backends | **as is** | The FreeBSD drivers speak the same import protocols (`wasm_driver_block_info/submit/reap`, …). |
 | `instance.ts`, distro, data disk, CLI options | **adapt** | Add a FreeBSD profile: cmdline → kenv, disk names (`/dev/kwblk0` rather than `/dev/wda`), root selection, no initramfs. |
 | kwtty, exec, host commands, `vm.connect`/`fetch` (all over **vsock**) | **adapt** | FreeBSD has no AF_VSOCK (only Hyper-V's `hvsock`): an AF_VSOCK family with a kwvsock transport (section 3.10), and kwtty ported to FreeBSD. The host side is used as it is. |
 | Bundle format (`unkernel.initrd`, `unkernel.cmdline` custom sections) | **adapt** | `initrd` becomes a preloaded module (an md image or a tar), and `cmdline` becomes kenv. |
 | Linux `arch/wasm` (entry.S, traps.c, fault.c, tlb.c, wasi.c, irq.c, time.c, process.c) | **copy and adapt** | It maps onto FreeBSD's MD interfaces almost one to one (§3). Copy code freely; `sys/wasm` is GPL (§6). |
 | Linux drivers (kwblk, kwnet, kwfb, …) | **copy the protocol code, rewrite the KPI glue** | Onto GEOM `disk(9)`, `ifnet`, `vt_fb`, `evdev`, `sound(4)`, a FreeBSD `virtio` transport. |
-| Parking and snapshots (park.c, kthread park points) | **later** | Every kthread needs a park point. FreeBSD's `kthread_suspend_check()` (ACPI suspend) is in only a few loops, so most need new points. |
+| Parking and snapshots (park.c, kthread park points) | **port the design** | §3.12. A parked thread resumes through `fork_exit()` as a new one does. Each kernel thread loop gets a park point; FreeBSD's `kthread_suspend_check()` (ACPI suspend) sleeps in place, so it is none. |
 | SMP build and kpatch | **later** | Same model (one instance per CPU on shared memory), with ULE in place of CFS. |
 | Guest images (busybox initramfs, Alpine/Debian erofs) | **replace** | The kernel is 16-CURRENT, so user space is a FreeBSD/arm64 world built from the same tree (`scripts/mkworld.sh`). The busybox initramfs becomes kwbox, a crunchgen(1) multi-call binary (`rescue/kwbox`) on a tarfs initrd. The distro image is the pkgbase `FreeBSD-set-minimal` in UFS compressed by mkuzip (`scripts/mkdistro.sh`), the counterpart of the erofs images. Third-party packages come from the official arm64 `pkg` repos. |
 
@@ -202,7 +202,8 @@ which supersedes the details above where they differ.
 - Keep task switching behind `wasm_switch_to`/`ret_from_fork`, as
   unkernel does, so that wasm stack switching can replace JSPI later.
 - The JSPI rules apply unchanged: only `wasm_switch_to`, the idle
-  `poll_oneoff`, `sched_yield` and `proc_exit` may suspend. Every device
+  `poll_oneoff`, `sched_yield`, `proc_exit` and, from the idle loop,
+  `wasm_snapshot_point` (§3.12) may suspend. Every device
   import must return synchronously. GEOM's `d_strategy` runs in contexts
   that must not sleep, just like blk-mq.
 
@@ -347,8 +348,8 @@ it is; the guest side is new.
   REQUEST, RESPONSE, RST, SHUTDOWN, RW, CREDIT_UPDATE, CREDIT_REQUEST. A
   packet the host refuses (`-EAGAIN`) stays at the head of the queue
   until the next IRQ, in order. The guest never exceeds the host's credit
-  and answers CREDIT_REQUEST. Snapshot keep (`wasm_driver_vsock_keep`)
-  waits for snapshots.
+  and answers CREDIT_REQUEST. After a restore the connected sockets are
+  reset, but for those `wasm_driver_vsock_keep` keeps (§3.12).
 - **kwtty.** unkernel's `guest/src/kwtty.c` (GPL-2.0-or-later) is
   portable C; its FreeBSD port is `guest/kwtty/kwtty.c`, the changes under
   `__FreeBSD__` so that upstream's can be merged: kqueue `EVFILT_PROC`
@@ -383,9 +384,9 @@ it is; the guest side is new.
   for kwtty, keeping what is typed meanwhile; the terminals share one
   box, so all keep its size and each sends its own to its pty. The shell
   exiting closes its tab; closing a tab hangs up its session; the kernel
-  stopping closes them all. Sessions are not detachable: the page has no
-  snapshots. `scripts/test-terminals.sh` runs `sessions.ts` against a
-  booting image.
+  stopping closes them all. Sessions are detachable, so that a saved
+  machine's terminals attach again when it resumes (§3.12).
+  `scripts/test-terminals.sh` runs `sessions.ts` against a booting image.
 - **Theme.** The chrome (top bar, footer, dialogs) is light, or a slate
   dark one when the system prefers it, or as Settings chooses; the
   terminals and the kernel log stay black in every theme, as a console is.
@@ -406,6 +407,354 @@ it is; the guest side is new.
   `df`, `netstat -i` and `ps`, where unkernel's page reads Linux's
   `/proc`. The script's own processes are left out of the list; CPU and
   network rates come from two samples of one boot.
+
+### 3.12 Machine snapshots
+
+A snapshot is the guest's memory plus a few host values. unkernel's host
+takes and restores it (`js/core/kernel.ts` `snapshot()`, `snapshotPoint()`,
+`loadSnapshot()`; `docs/1.sdk/13.snapshots.md`). The page uses it twice.
+**Instant boot:** the kernel's banner comes 0.4 s after the start and the
+shell prompt at 11.7 s (Node, `scripts/bench-unkernel.sh`, 2026-12-01), so
+nearly all of a boot is rc, and a snapshot of a booted system shipped with
+the site skips it. **Save and resume:** the user's running machine, its
+terminals included, is kept in the browser and resumed at the next visit.
+
+The engine's stacks cannot be saved, and a restored machine is a new module
+instance. At the snapshot every thread's whole continuation must therefore
+be in memory. Linux gets there with park points (`park.c` in unkernel's
+arch patch), and this port takes that design. Asyncify is not used: with
+`PREEMPTION` nearly every function can reach `mi_switch()` and would need
+instrumenting.
+
+Today `machine/wasm.h` defines IRQ bits 8 and 11 and nothing handles them;
+the kernel exports neither `kw_resume` nor a banner, so the host's
+fingerprint of it is the empty string.
+
+**What the host expects.**
+
+- IRQ 8 asks for a cycle; IRQ 11, set with it, asks for a sync and a cache
+  drop first.
+- `wasm_snapshot_point(result, blocker, free_map, free_bits)` ends a cycle.
+  With `result` 0 the kernel is at its consistent point: the host copies
+  the memory during the call, leaving out the pages whose bit is set in
+  `free_map` (they come back as zeros), and returns 0, or `-EBUSY` when its
+  own I/O is in flight. Any other `result` reports a failed cycle and
+  `blocker` names the thread. With `commit` or `hold` the call suspends,
+  so it is on §3.4's list of imports that may.
+- A restored machine enters at the export `kw_resume`, on a new stack.
+  Memory is all that came back: wasm globals are the new instance's, and
+  the host has a stack for no thread, so a switch to one without `isNew`
+  is fatal.
+- Disks are not copied. No request may be in flight at the point; the host
+  seals each disk there and a restore needs the same number of disks, each
+  with the identity and write generation it recorded
+  (`snapshotDiskMismatch()`). There is no hot-plug.
+- The monotonic clock goes on from the snapshot's value; realtime is the
+  host's. vsock connections of the old host are gone
+  (`wasm_driver_vsock_keep` says which few it took over).
+
+**A parked thread is a thread that has not started.** To park
+(`sys/wasm/wasm/park.c`, derived from Linux's), a thread stores its
+continuation in its pcb, clears `PCB_STARTED` and waits the way an
+interrupt thread does (`TD_SET_IWAIT`, `mi_switch()`), never to return.
+Waking it is all an unpark does: `cpu_switch()` sees a thread that has not
+started and passes `isNew`, the host drops the old stack, and
+`ret_from_fork` → `wasm_thread_start()` → `fork_exit()` runs the
+continuation, as for a new thread. `fork_exit()` exists to do what the
+tail of `mi_switch()` would have, and a thread switched out under its
+thread lock has the spin count 1 a new thread starts with. Three things
+follow:
+
+- A failed cycle, a snapshot the machine runs on from, and a restore all
+  resume threads the same way.
+- The point is consistent exactly when no thread but the idle thread has
+  `PCB_STARTED`: parked threads cleared it, new ones never had it and
+  `cpu_throw()` clears it on dead ones. That is also the host's condition,
+  so the idle thread checks this one flag over all threads and names the
+  first that has it.
+- A restore marks nothing: the memory already says that every thread
+  starts afresh.
+
+*Provisional:* that `fork_exit()` is sound for a thread that has run before
+is settled by part 2's test on `UNKERNEL-DEBUG` (INVARIANTS, WITNESS). If it
+is not, park resume gets its own tail in `park.c`.
+
+**User threads** park at the head of the loop in `wasm_user_mode()`, before
+pending ASTs are drained: there the thread holds nothing and its state is
+`td_frame`, `td_ast` and the proc. The continuation is an empty callout
+followed by `wasm_user_mode()`. A daemon, `kwparkd`, sets a flag the loop
+tests and then, once a tick until all are parked or 2 s pass, aborts every
+interruptible sleep of a user thread with `sleepq_abort(td, ERESTART)`, as
+`weed_inhib()` does for `SINGLE_ALLPROC`. On one CPU no user thread runs
+while the daemon does, and each passes the loop head before its next
+`kw_run()`; a sleep entered after one pass is cut by the next. A vfork
+child (`P_PPWAIT`) does not park until it has released its parent, which
+waits for it uninterruptibly in `ast_vfork()`.
+
+`thread_single(SINGLE_ALLPROC)` is not used: it suspends inside `ast()`, on
+the engine stack and with the later ASTs of that call already taken off
+`td_ast`; it suspends sleepers in place; and it has no deadline.
+
+*Provisional, spike "park-users" (part 2):* the flag, the aborts and
+`sysctl machdep.park` (a cycle without a snapshot), run 1000 times on the
+multi-user image under `pkg install`, a fork and vfork loop and idle
+daemons. It passes if every cycle parks all users. A sleep that swallows
+the abort gets the restart hook below. If whole classes of threads do not
+arrive, the request is also raised as `TDA_SUSPEND`, which a sleep tests
+on entry, and threads still park at the loop head.
+
+**Restarted calls keep their deadline.** An aborted sleep returns
+`ERESTART` and the call runs again from its `svc`, unnoticed by most. Six
+places differ: `kern_clock_nanosleep()`, `kern_select()`,
+`kern_poll_kfds()`, `kqueue_scan()` and `kern_sigtimedwait()` turn
+`ERESTART` into `EINTR` (a relative timeout would otherwise start over),
+and `kern_sigsuspend()` sleeps again and would never park. Each of the
+five computes one absolute uptime deadline and sleeps with `C_ABSOLUTE`,
+so each gets two hooks (`<sys/kpark.h>`, empty on other architectures):
+
+```c
+	KPARK_DEADLINE(td, &asbt);	/* a restarted call takes its deadline back */
+	...
+	if (error == ERESTART && !KPARK_RESTART(td, asbt))
+		error = EINTR;
+```
+
+`KPARK_RESTART()` is true while a cycle parks users. It stores the deadline
+and the address of the `svc` in `struct mdthread` and puts the argument
+registers back from `td_sa` (`kern_sigsuspend()` has written its result
+over the first by then). The call returns `ERESTART`, parks at the loop
+head, and when it runs again `KPARK_DEADLINE()` finds its own address and
+sleeps to the stored deadline, or without one. Uptime does not advance
+while a machine is saved, so a `sleep 60` saved at 20 s sleeps 40 s more
+after a restore, as with Linux's `restart_syscall`.
+
+- A signal with a handler that arrives before the restart ends the call
+  with `EINTR`, as Linux does for `ERESTART_RESTARTBLOCK`: `sendsig()`
+  undoes a recorded restart. So `KPARK_RESTART()` need not tell a park's
+  abort from a restartable signal's.
+- `kevent()` applies its changelist before it sleeps; a restarted call
+  skips it (`KPARK_RESTARTED(td)`), or an `EV_DELETE` would fail and a
+  timer start over.
+- `TIMER_ABSTIME` sleeps take no stored deadline: their argument is
+  absolute already, and the wall clock may have been stepped.
+
+Other conversions (umtx timed waits, `aio_suspend()`, a blocking
+`connect()`) still give `EINTR`, as for a signal without `SA_RESTART`
+(TODO.md).
+
+**Kernel threads** park at `KPARK_POINT(fn, arg)`, one per loop, where the
+thread holds no lock and nothing on its stack is linked anywhere; `fn(arg)`
+enters the loop again. The measured multi-user system has about 30 kernel
+threads (`procstat -at`, 2026-12-01); with md(4) and soft updates they run
+20 loops:
+
+| Group | Loops |
+| --- | --- |
+| queues | `taskqueue_thread_loop` (12 threads, kwblk, kwvsock and kwnet among them), `gtaskqueue_thread_loop`, `ithread_loop`, `softclock_thread`, thread0 at the end of `mi_startup()` |
+| VM and buffers | `vm_pageout_worker`, `vm_pageout_laundry_worker`, `uma_reclaim_worker`, `vm_daemon`, `buf_daemon`, `bufspace_daemon`, `vnlru_proc`, `sched_sync`, `softdep_flush` |
+| GEOM and drivers | `g_run_events`, `g_io_schedule_up`, `g_io_schedule_down`, `g_uzip_wrkthr`, `md_kthread`, `random_kthread` |
+
+Each point is a line in MI code, in a commit per group. A loop with setup
+before it (taskqueue's init callback, the event handlers of `buf_daemon`
+and `sched_sync`) is split so that `fn` is the loop alone. Loop locals do
+not survive a park (the laundry worker's targets, `sched_sync`'s
+`last_work_seen`); each is checked when its point is added.
+`kthread_suspend_check()` is no park point: it sleeps in place, its caller
+still on the stack.
+
+To bring a sleeping kernel thread to its point the daemon wakes it without
+cause: `sleepq_remove(td, td->td_wchan)`, or for an interrupt thread and
+softclock the end of their `IWAIT`. The loop finds no work and comes
+round. *Provisional (part 3's test, 200 cycles under disk load on
+`UNKERNEL-DEBUG`):* this holds if every sleep a kernel thread can be in
+tests its condition again; one that does not is made to.
+
+**The cycle.** IRQ 8's handler, or `sysctl machdep.park`, wakes `kwparkd`:
+
+1. Park the user threads. Kernel threads still run, so a user thread
+   waiting for I/O without `PCATCH` finishes.
+2. With IRQ 11, sync every writable mount (`VFS_SYNC(MNT_WAIT)`); nothing
+   dirties files now. A saved session that is later given up then leaves
+   a data disk that `fsck_ufs -p` passes.
+3. When kwblk has nothing in flight, park the kernel threads.
+4. `kwparkd` parks itself and the idle thread runs. First thing in
+   `cpu_idle()`, in a spin section of its own, it checks that no other
+   thread has `PCB_STARTED`, that kwblk is idle and that no device bit is
+   pending in `wasm_host_irqs`, marks the free pages and, if the host
+   asked for the cycle, calls `wasm_snapshot_point(0, ...)`.
+5. Back from the point, the idle thread wakes `kwparkd` alone, which
+   unparks the rest.
+
+A step that does not finish within 2 s, or a check that fails, ends the
+cycle: `kwparkd` unparks everything and calls `wasm_snapshot_point(-EBUSY,
+"comm[pid]:wmesg")`. The machine runs on, the host rejects `snapshot()`
+with the name, and the caller may try again. What can block a cycle:
+
+- A stopped or traced process: its threads are suspended on their stacks
+  inside `ast()`. Not handled; the page says which process (TODO.md).
+- A user thread in an uninterruptible sleep longer than 2 s, or a vfork
+  child that never execs.
+- A kernel thread whose loop has no park point (a subsystem added to the
+  config, an aio daemon). The name in the error says where one is needed.
+- Disk or network traffic at the point (the kernel's check, or the host's
+  `-EBUSY`).
+
+`TDF_SBDRY` sleeps are not special: the abort ends them as a signal would.
+One CPU is assumed throughout; SMP adds a rendezvous as Linux's does.
+
+**Free pages.** At the point the idle thread walks `vm_phys_segs[]` and
+sets a bit for each page of every free block (`m->order < VM_NFREEORDER`
+at its first page, the test `vm_page.c` uses), in a bitmap allocated at
+boot (32 KiB per GiB). Nothing can be changing the queues: every other
+thread is parked. `vm_phys.c` needs no helper, and the per-CPU page caches
+are not drained: they hold at most 0.1 % of memory per pool
+(`vm_page_init_cache_zones()`). A free page marked `PG_ZERO` is still zero
+after a restore.
+
+*Cache dropping is deferred:* FreeBSD has no `drop_caches`, and the
+snapshot is correct with the caches in it. *Provisional:* part 5 measures
+the encoded and gzip sizes of an idle multi-user snapshot at 1 GiB (Linux's
+idle base shell is 46 MiB). If the instant-boot artifact exceeds 32 MiB
+compressed, a dropper for clean pages that no pmap maps is designed before
+part 7.
+
+**Restore.** `kw_resume` (`swtch.S`) sets `__stack_pointer` to the top of
+the idle thread's kernel stack; `curthread` and all else are memory. Its C
+half calls `kw_host_reset()`, then leaves the point through the function
+the other path uses, so the spin section taken in `cpu_idle()` is left the
+same way. Nothing else of the idle thread needs undoing but the count
+`sched_idletd()` took with `THREAD_NO_SLEEPING()`; `kw_resume` drops it and
+calls `sched_idletd()`, which takes it again. Part 4's test lists the
+module's mutable globals and fails on one `kw_resume` does not set.
+
+`kwparkd`, alone, then does what a restore needs before it unparks anyone:
+
+- **Clock:** `tc_setclock()` from the host's realtime. It does this after
+  every point, since a held machine's 32-bit timecounter loses whole wraps.
+- **Randomness:** 64 bytes of the host's `random_get` go in as
+  `RANDOM_PURE_VMGENID` events, which Fortuna puts in pool 0, and
+  `arc4rand(NULL, 0, 1)` rekeys the kernel's generators. Fortuna reseeds
+  only 100 ms of uptime after its last reseed, and uptime did not move, so
+  a VMGENID event also clears `fs_lasttime` (one line in `fortuna.c`, its
+  own commit).
+- **vsock:** kwvsock resets every connected socket for which
+  `wasm_driver_vsock_keep()` returns 0; listeners stay. kwtty keeps
+  a detachable session through the reset, 60 s of guest time, for
+  `vm.attach()`.
+
+The network keeps its MAC (the host restores it) and its address (the
+host's DHCP always hands out 10.0.2.15); TCP connections die by the new
+stack's RST. *Provisional:* part 5 checks a `fetch` after a restore; if the
+new stack wants a DHCP exchange first, the page restarts `dhclient`.
+
+**Fingerprint.** The host compares the snapshot's fingerprint with the
+string at the export `linux_banner`; without the export both are empty and
+any build's snapshot is accepted, although function pointers and data
+addresses differ. The fix is in the host (two unkernel commits, §3.9): the
+fingerprint is the module's `build_id` custom section, which
+`wasm-ld --build-id` writes as a hash of the link, with `linux_banner` as
+the fallback, and `snapshot()` and `loadSnapshot()` refuse an empty one.
+*Provisional:* part 1 checks that the section survives Binaryen's lowering
+and that `WebAssembly.Module.customSections()` returns it. If not, the
+kernel exports `linux_banner` from a file generated at each link, like
+`vers.c`.
+
+**The page: save and resume.** unkernel's page has this already
+(`web/src/session.ts`, `autosuspend.ts`); ours adapts it.
+
+- *Save.* "Suspend" calls `vm.snapshot({ commit })`: the kernel parks, the
+  host seals the data disk, and the page writes one record to IndexedDB in
+  one strict transaction: the encoded snapshot and what a resume must
+  match (build id, memory, network on or off, each disk's state, the
+  terminals' session ids, the console's last screen). The machine stops
+  only when the transaction has committed; a failed save leaves it
+  running. Terminal sessions are spawned detachable.
+- *Resume.* At the next load, if the record matches the deployed build, the
+  settings and the data disk's generation (`readOpfsHeader()`), the page
+  restores it, attaches each terminal (kwtty replays its last 64 KiB) and
+  deletes the record, which the guest's first write makes stale anyway.
+- *No match* (a new kernel was deployed, a setting changed, the disk was
+  written): the record is deleted with a line saying why, and the machine
+  boots cold. The data disk has everything up to the save.
+- Only the tab that holds the data disk's lock saves or resumes. "Reset
+  data disk" deletes the record too.
+- The record is in IndexedDB, as unkernel's, and not in OPFS, so that the
+  snapshot and its description commit together. Linux sessions are 30 to
+  90 MiB; ours is measured in part 5.
+
+**The page: instant boot.** A booted system has the data disk mounted
+(`rc.d/kwdata` runs first and `/etc` and `/var` live on it), so its
+snapshot belongs to that disk's content, and a snapshot taken before
+kwdata would skip the kernel's start and little of rc. Instant boot is
+therefore a resume of a session the deploy made, on the disk the deploy
+made:
+
+- `deploy-pages.sh` boots the default machine under Node (1 GiB, network,
+  a blank 8 GiB data disk), waits for the prompt, checks that the disk
+  holds no ssh host keys or entropy files, and saves it. It ships the
+  snapshot (gzip; a Pages file is at most 100 MB), the data disk as a
+  kwsparse template and the console's screen. `build.json` names them, the
+  kernel and the root image by content hash.
+- The page takes this path when the settings are the defaults, it owns the
+  data disk, and the disk does not exist or was never written. It checks
+  the snapshot's SHA-256, writes the template to the disk and restores.
+  Otherwise it resumes a saved session or boots cold. A returning user's
+  disk fits no shipped snapshot.
+- The shipped snapshot's disk records are another host's (Node's file
+  paths; the browser's root is `url size etag`). The page asks the host to
+  take the disks on its word (`adoptDisks`, one more unkernel commit:
+  count, sizes and read-only flags are still checked). Its word is good
+  by construction: both come from the names in `build.json`.
+- Every visitor would share what the first boot generated. After this
+  restore, and before it passes input on, the page runs
+  `/usr/libexec/kwfirstrun` in the guest, which makes a new hostuuid,
+  hostid and `/etc/hostid`.
+
+**Security.**
+
+- A snapshot is kernel memory: who supplies one has the kernel's rights
+  over the host's imports. The page restores only its own record and the
+  deploy's artifact, checked against the hash in `build.json`; it never
+  loads one from a file.
+- The shipped snapshot is public, and so is the random state in it. The
+  reseed above runs before any thread is unparked. Processes that were
+  already running keep the stack canaries, address layout and libc
+  generator state anyone can read from the artifact (TODO.md).
+- A saved session holds whatever was in the guest's memory, unencrypted,
+  in the user's own browser storage, as the data disk is.
+
+**Parts.** Each is one reviewed commit (kernel parts: one per MI group
+plus the `sys/wasm` one) with its test, run under Node through
+`unkernel/js/node.ts`. The last column is the case that must fail, or
+differ, to show that the test reaches the code.
+
+| Part | Content | Exit test | Must fail or differ |
+| --- | --- | --- | --- |
+| 1 | `--build-id`; the host's fingerprint commits; `kw_resume` exported; IRQ 8 answers `-EOPNOTSUPP` | `test-snapshot.sh`: the fingerprint is not empty and differs between two builds; `snapshot()` rejects at once | a kernel linked without a build id is refused |
+| 2a | `park.c`, `kwparkd`, user park, `machdep.park` | `tests/parktest.c` with sleepers, a spinner, a pipe reader and a vfork loop: 1000 cycles park and resume all, and the kernel's count of resumed threads matches (the spike) | a `SIGSTOP`ped process fails the cycle by name |
+| 2b | `<sys/kpark.h>`, the six restart sites, `sendsig()` | 20 cycles during 3 s timeouts of `nanosleep`, `select`, `poll`, `kevent`, `sigtimedwait` and a `sigsuspend`: each ends on time, none with `EINTR` | on 2a's tree the test fails with `EINTR`; `SIGALRM` with a handler mid-cycle still gives `EINTR` |
+| 3 | park points, a commit per group of the table | the full cycle to the idle point, 200 times under `dd` to the data disk, on `UNKERNEL-DEBUG` | before each group's commit the cycle names a thread of that group |
+| 4 | the point, the free map, `kw_resume`, clock, randomness, vsock | snapshot, stop, restore: a file in `/tmp` and a 64 MiB pattern held by a process are intact; `date` is the host's; 200 MiB of random data written to tmpfs and removed does not grow the snapshot; two restores read different `/dev/random`; every mutable global is set | the same 200 MiB left in tmpfs grows it by 200 MiB; a value the guest saved before the snapshot is equal in both restores; a snapshot during `dd` is refused as busy |
+| 5 | SDK round trip | `tests/snapshot-host.ts`: encode and decode; a detachable shell attaches; `sleep 30` ends on time; a TCP connection is reset; `fetch` works; sizes recorded | restores under another build, and after a write to the data disk, are refused |
+| 6 | page: Suspend, resume | `test-session.sh`: save, new instance, resume, terminals attached with replay | a record of another build, or a disk written since, boots cold and deletes the record |
+| 7 | `adoptDisks`; the deploy artifact; `kwfirstrun`; hashed names | `test-instant.sh`: the artifact restores on a new copy of the template; two restores have different hostuuids | a template with ssh host keys fails the deploy; a wrong SHA-256 boots cold |
+
+**Owner decisions.**
+
+1. *Host changes in unkernel:* the fingerprint from `build_id` with an
+   empty one refused, and `adoptDisks`, as local commits on unkernel that
+   can go upstream (section 3.9). Without `adoptDisks` there is no instant
+   boot, since no deploy can know the browser's disk identities.
+2. *When to save:* the Suspend button, and auto-suspend of a hidden tab as
+   a Settings switch, off by default (it stops a build the user left
+   running), adapted from unkernel's `autosuspend.ts`.
+3. *Instant boot's reach:* first visits, and visits after a disk reset,
+   with default settings; reaching returning users would need the layer
+   on the data disk swapped under a running system.
+4. *Stopped and traced processes fail a save*, and the page names them.
+   Parking them would need a hook in `thread_suspend_check()`.
+5. *Reseed:* one MI line in `fortuna.c` lets the VM-generation event
+   reseed at once, not a 100 ms wait in `kwparkd` on every restore.
 
 ---
 
@@ -495,7 +844,9 @@ FreeBSD, and the page boots in Chrome and Firefox.
 
 - SMP: per-CPU instances, ULE, IPIs as polled bits, threads that stay on
   their CPU except where a stack can be dropped (see `smp.md`).
-- Parking and snapshots: park points in every kthread loop.
+- Machine snapshots (§3.12), in its parts 1 to 7, each with its exit
+  test: parking, the snapshot point and restore, then the page's save and
+  resume and instant boot.
 - Measure syscall, fork and page-fault costs against unkernel/Linux.
 - The linuxulator for Linux/aarch64 binaries.
 
@@ -512,6 +863,7 @@ FreeBSD, and the page boots in Chrome and Firefox.
 | ID-register or ABI drift between kwemu's Linux view and FreeBSD/arm64 | Low | A test binary comparing `elf_aux_info` and `mrs` output with real FreeBSD/arm64 under qemu. |
 | Kernel built from main (16) with a 15.x userland | Low | `COMPAT_FREEBSD14/15`; or cross-build world from the same tree (`make.py TARGET=arm64`). |
 | No AF_VSOCK in FreeBSD | Medium for SDK features | A vsock family of our own (section 3.10). |
+| Park points are about 30 lines in 20 MI loops, and a kernel thread without one fails every snapshot | Medium | One macro, empty on other architectures; a commit per group; a failed cycle names the thread (§3.12). |
 
 ---
 

@@ -160,9 +160,10 @@ async function boot() {
 		term.write(`\x1b[33m${unkept}\x1b[0m\r\n`);
 
 	// The kernel stamps its own lines; unkernel's router tells them from
-	// user output. Kernel lines go to the log view, and the important ones
-	// (a process killed for memory) to the terminal as well. It
-	// is given to the kernel at creation, so the first lines are not lost.
+	// user output. Kernel lines go to the log view with their stamps, and
+	// to the terminal without them, as a FreeBSD console shows them; the
+	// important ones (a process killed for memory) in red. The router is
+	// given to the kernel at creation, so the first lines are not lost.
 	let seen = "";
 	let answered = false;
 	klogClear();
@@ -171,8 +172,8 @@ async function boot() {
 		onKernelLine: (line) => {
 			if (gen !== bootGen) return;
 			klogAdd(line);
-			if (KERNEL_IMPORTANT.test(line.replace(/^\[[^\]]*\] /, "")))
-				term.write(`\x1b[31m${line}\x1b[0m\r\n`);
+			const text = line.replace(/^\[[^\]]*\] /, "");
+			term.write(KERNEL_IMPORTANT.test(text) ? `\x1b[31m${text}\x1b[0m\r\n` : `${text}\r\n`);
 		},
 		onUserOutput: (text) => {
 			if (gen !== bootGen) return;

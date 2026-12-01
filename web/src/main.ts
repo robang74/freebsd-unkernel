@@ -23,6 +23,7 @@ import { createKernelOn, type BootProgress, type KernelHandle } from "../../unke
 import { webPlatform } from "../../unkernel/js/web/platform.ts";
 import { kwsparseHeader } from "../../unkernel/js/core/kwsparse.ts";
 import { resetDataDisk } from "../../unkernel/js/web/disk.ts";
+import { ConsoleRouter } from "../../unkernel/js/core/console.ts";
 
 // Relative to the page, so the site can live under a path (GitHub Pages).
 const KERNEL = new URL("kernel.wasm", location.href);
@@ -112,6 +113,12 @@ function progressText(p: BootProgress): string {
 }
 
 let vm: KernelHandle | null = null;
+// Each boot's number: output of a kernel stopped for a restart is dropped.
+let bootGen = 0;
+// FreeBSD's serious kernel messages (the router's IMPORTANT knows Linux's).
+// A panic is not among them: the kernel holds the console then and writes
+// it unstamped, so it is in the terminal anyway.
+const KERNEL_IMPORTANT = /was killed:|out of swap|failed to reclaim memory/;
 let inputHooked = false;
 
 // Whether this tab owns the data disk. Once taken, the lock is held until
@@ -143,10 +150,41 @@ async function boot() {
 	term.reset();
 	setStatus("Downloading");
 	const t0 = performance.now();
-	let owned = false;
+	const platform = webPlatform(KERNEL);
+	const owned = settings.keep && await ownDataDisk();
+	const unkept = !settings.keep ? "Changes are not kept (Settings)." :
+	    !owned ? "Another tab has the data disk: changes made here are not kept." : "";
+	if (unkept)
+		term.write(`\x1b[33m${unkept}\x1b[0m\r\n`);
+
+	// The kernel stamps its own lines; unkernel's router tells them from
+	// user output. Kernel lines go to the log view, and the important ones
+	// (a process killed for memory) to the terminal as well. It
+	// is given to the kernel at creation, so the first lines are not lost.
+	let seen = "";
+	let answered = false;
+	klogClear();
+	const gen = ++bootGen;
+	const router = new ConsoleRouter({
+		onKernelLine: (line, info) => {
+			if (gen !== bootGen) return;
+			klogAdd(line);
+			if (info.important || KERNEL_IMPORTANT.test(line.replace(/^\[[^\]]*\] /, "")))
+				term.write(`\x1b[31m${line}\x1b[0m\r\n`);
+		},
+		onUserOutput: (text) => {
+			if (gen !== bootGen) return;
+			term.write(text);
+			if (answered) return;
+			seen = (seen + text).slice(-200);
+			if (seen.includes(SHELL_PROMPT)) {
+				answered = true;
+				setStatus(`Multi-user${unkept ? " (changes are not kept)" : ""}, booted in ${((performance.now() - t0) / 1000).toFixed(1)} s`, "ok");
+				term.focus();
+			}
+		},
+	});
 	try {
-		const platform = webPlatform(KERNEL);
-		owned = settings.keep && await ownDataDisk();
 		vm = await createKernelOn(platform, {
 			kernel: KERNEL,
 			worker: true,
@@ -163,6 +201,7 @@ async function boot() {
 			memoryMiB: settings.mem,
 			consoleSize: { cols: term.cols, rows: term.rows },
 			onProgress: (p) => setStatus(progressText(p)),
+			onOutput: (bytes) => router.write(bytes),
 		});
 	} catch (e) {
 		setStatus("Boot failed", "err");
@@ -172,24 +211,6 @@ async function boot() {
 	}
 	// A resize while the kernel downloaded and started is not lost.
 	vm.resize(term.cols, term.rows);
-	const unkept = !settings.keep ? "Changes are not kept (Settings)." :
-	    !owned ? "Another tab has the data disk: changes made here are not kept." : "";
-	if (unkept)
-		term.write(`\x1b[33m${unkept}\x1b[0m\r\n`);
-
-	const decoder = new TextDecoder();
-	let seen = "";
-	let answered = false;
-	vm.onOutput((bytes) => {
-		term.write(bytes);
-		if (answered) return;
-		seen = (seen + decoder.decode(bytes, { stream: true })).slice(-200);
-		if (seen.includes(SHELL_PROMPT)) {
-			answered = true;
-			setStatus(`Multi-user${unkept ? " (changes are not kept)" : ""}, booted in ${((performance.now() - t0) / 1000).toFixed(1)} s`, "ok");
-			term.focus();
-		}
-	});
 	if (!inputHooked) {
 		inputHooked = true;
 		term.onData((d) => vm?.write(d));
@@ -239,6 +260,7 @@ async function stopKernel(reason: string) {
 	if (!k)
 		return;
 	vm = null;
+	bootGen++;
 	setStatus("Stopping");
 	try {
 		await k.stop({ reason });
@@ -253,6 +275,29 @@ rebootButton.addEventListener("click", () => {
 });
 
 $("about-open").addEventListener("click", () => about.showModal());
+
+// The kernel log: this boot's kernel messages, the last KLOG_MAX lines.
+const KLOG_MAX = 5000;
+const klogDialog = $("klog") as HTMLDialogElement;
+const klogView = $("klog-view");
+function klogClear() {
+	klogView.textContent = "";
+}
+function klogAdd(line: string) {
+	// Layout is read only while the log is shown.
+	const follow = klogDialog.open &&
+	    klogView.scrollTop + klogView.clientHeight >= klogView.scrollHeight - 4;
+	klogView.append(line + "\n");
+	while (klogView.childNodes.length > KLOG_MAX)
+		klogView.firstChild!.remove();
+	if (follow)
+		klogView.scrollTop = klogView.scrollHeight;
+}
+$("klog-open").addEventListener("click", () => {
+	klogDialog.showModal();
+	klogView.scrollTop = klogView.scrollHeight;
+});
+klogDialog.addEventListener("close", () => term.focus());
 
 // Settings: shown with the current choices; "Save and reboot" keeps them
 // and boots again with them (stopping the kernel, as a reset does).

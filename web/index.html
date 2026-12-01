@@ -17,6 +17,7 @@
 	<div class="status"><span class="dot" id="dot"></span><span id="status">Starting</span></div>
 	<div class="actions">
 		<button id="about-open" type="button"><span class="long">How it works</span><span class="short">About</span></button>
+		<button id="klog-open" type="button" title="Kernel messages"><span class="long">Kernel log</span><span class="short">Log</span></button>
 		<button id="settings-open" type="button" title="Settings" aria-label="Settings"><span class="long">Settings</span><span class="short">&#9881;</span></button>
 		<button id="reset" type="button" disabled title="Erase the data disk: /etc changes, /root, /home, /usr/local and /var">Reset<span class="long"> disk</span></button>
 		<button id="reboot" type="button" disabled>Reboot</button>
@@ -40,6 +41,11 @@
 	network goes through a relay.
 	<span id="source"></span>
 </footer>
+<dialog id="klog" aria-labelledby="klog-title">
+	<form method="dialog" class="close"><button type="submit">Close</button></form>
+	<h2 id="klog-title">Kernel log</h2>
+	<pre id="klog-view"></pre>
+</dialog>
 <dialog id="settings" aria-labelledby="settings-title">
 	<form method="dialog" id="settings-form">
 		<h2 id="settings-title">Settings</h2>

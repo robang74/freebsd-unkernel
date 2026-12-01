@@ -2,19 +2,64 @@
 /* Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com> */
 @import "@xterm/xterm/css/xterm.css";
 
+/*
+ * Colours: light by default, dark (slate) when the system prefers it, and
+ * either one when <html data-theme> names it (Settings, theme.ts). The
+ * terminals' own colours are theme.ts's; --term-bg matches them.
+ */
 :root {
-	--bg: #0b0d10;
-	--panel: #12151a;
-	--line: #232831;
-	--text: #e6e8eb;
-	--muted: #8a93a0;
-	--accent: #e5343a;	/* FreeBSD red */
-	--ok: #3ecf8e;
-	--warn: #f5a524;
+	--bg: #f3f4f6;		/* the page around the terminal */
+	--panel: #fafbfc;	/* top bar, dialogs */
+	--raised: #e8ebef;	/* hovered and active controls */
+	--line: #d6dae0;
+	--text: #1d2025;
+	--text-soft: #3b414a;
+	--muted: #5f6873;
+	--accent: #c8282e;	/* FreeBSD red */
+	--ok: #1a9a5f;
+	--warn: #c27d06;
+	--term-bg: #ffffff;
+	--backdrop: rgba(28, 33, 41, .35);
+	--shadow: 0 8px 24px rgba(28, 33, 41, .14);
 	--mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
 	--sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+	color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+	:root:not([data-theme="light"]) {
+		--bg: #1a1d22;
+		--panel: #262a31;
+		--raised: #333944;
+		--line: #3a404b;
+		--text: #e4e7eb;
+		--text-soft: #c4c9d1;
+		--muted: #9aa3ae;
+		--accent: #ef4a50;
+		--ok: #3ecf8e;
+		--warn: #f5a524;
+		--term-bg: #1e2228;
+		--backdrop: rgba(10, 12, 16, .55);
+		--shadow: 0 8px 24px rgba(0, 0, 0, .35);
+		color-scheme: dark;
+	}
+}
+:root[data-theme="dark"] {
+	--bg: #1a1d22;
+	--panel: #262a31;
+	--raised: #333944;
+	--line: #3a404b;
+	--text: #e4e7eb;
+	--text-soft: #c4c9d1;
+	--muted: #9aa3ae;
+	--accent: #ef4a50;
+	--ok: #3ecf8e;
+	--warn: #f5a524;
+	--term-bg: #1e2228;
+	--backdrop: rgba(10, 12, 16, .55);
+	--shadow: 0 8px 24px rgba(0, 0, 0, .35);
 	color-scheme: dark;
 }
+
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; }
 body {
@@ -26,29 +71,75 @@ body {
 	color: var(--text);
 	font: 14px/1.5 var(--sans);
 }
+
+/* The top bar: brand, the terminal tabs, status, actions. */
 header {
 	display: flex;
 	align-items: center;
-	gap: 16px;
-	padding: 10px 16px;
+	gap: 14px;
+	min-width: 0;
+	padding: 6px 12px;
 	border-bottom: 1px solid var(--line);
 	background: var(--panel);
 }
-.brand { display: flex; align-items: center; gap: 10px; margin-right: auto; min-width: 0; }
+.brand { display: flex; align-items: center; gap: 9px; flex: none; }
 .logo {
-	width: 18px; height: 18px; border-radius: 50%;
-	background: radial-gradient(circle at 35% 35%, #ff6a6e, var(--accent) 60%, #a3171c);
-	box-shadow: 0 0 12px rgba(229, 52, 58, .45);
+	width: 16px; height: 16px; border-radius: 50%;
+	background: radial-gradient(circle at 35% 35%, #ff7a7e, var(--accent) 60%, #a3171c);
 	flex: none;
 }
-h1 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: .01em; white-space: nowrap; }
+h1 { margin: 0; font-size: 14px; font-weight: 600; letter-spacing: .01em; white-space: nowrap; }
 h1 span { color: var(--muted); font-weight: 500; }
-.status { display: flex; align-items: center; gap: 8px; color: var(--muted); font: 12px var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tabbar { display: flex; align-items: center; gap: 4px; flex: 1 1 auto; min-width: 0; }
+.tabs {
+	display: flex; gap: 2px; min-width: 0;
+	overflow-x: auto; scrollbar-width: none;
+}
+.tabs::-webkit-scrollbar { display: none; }
+.tab {
+	display: flex; align-items: center; flex: none;
+	border-radius: 6px;
+	color: var(--muted);
+}
+.tab:hover { background: var(--raised); color: var(--text); }
+.tab.active { background: var(--raised); color: var(--text); box-shadow: inset 0 -2px 0 var(--accent); }
+.tab [role="tab"] {
+	border: 0; background: none; color: inherit;
+	font: 12px var(--mono);
+	padding: 5px 10px;
+	max-width: 16em;
+	overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.tab:has(.tab-close) [role="tab"] { padding-right: 2px; }
+.tab.opening [role="tab"] { font-style: italic; opacity: .75; }
+.tab.ended [role="tab"] { text-decoration: line-through; }
+.tab-close {
+	display: grid; place-items: center;
+	width: 20px; height: 20px; margin-right: 3px; padding: 0;
+	border: 0; border-radius: 4px; background: none; color: inherit;
+	opacity: .55;
+}
+.tab-close:hover { opacity: 1; background: var(--line); }
+.tab-close svg { width: 12px; height: 12px; }
+.prefix {
+	flex: none;
+	font: 11px var(--mono); color: var(--accent);
+	border: 1px solid var(--accent); border-radius: 4px; padding: 0 4px;
+}
+.prefix[hidden] { display: none; }
+.status {
+	display: flex; align-items: center; gap: 7px; min-width: 0; flex: 0 1 auto;
+	color: var(--muted); font: 12px var(--mono);
+	white-space: nowrap;
+}
+#status { overflow: hidden; text-overflow: ellipsis; max-width: 34ch; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--warn); flex: none; }
 .dot.ok { background: var(--ok); }
 .dot.err { background: var(--accent); }
 .dot.busy { animation: pulse 1s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: .3; } }
+.actions { display: flex; gap: 2px; flex: none; }
+
 button {
 	font: 12px var(--sans);
 	color: var(--text);
@@ -60,50 +151,39 @@ button {
 }
 button:hover:not(:disabled) { border-color: var(--muted); }
 button:disabled { opacity: .4; cursor: default; }
-.actions { display: flex; gap: 8px; flex: none; }
-.short { display: none; }
-dialog {
-	max-width: 640px; width: calc(100vw - 32px); max-height: calc(100vh - 48px);
-	padding: 20px 24px; overflow: auto;
-	color: var(--text); background: var(--panel);
-	border: 1px solid var(--line); border-radius: 10px;
-	font-size: 13px; line-height: 1.6;
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+button.icon {
+	display: grid; place-items: center;
+	width: 30px; height: 30px; padding: 0;
+	border-color: transparent; color: var(--muted);
 }
-dialog::backdrop { background: rgba(0, 0, 0, .6); }
-dialog h2 { margin: 0 0 8px; font-size: 17px; }
-dialog h3 { margin: 16px 0 4px; font-size: 13px; color: var(--accent); text-transform: uppercase; letter-spacing: .05em; }
-dialog p { margin: 0 0 8px; color: #c9ced6; }
-dialog a { color: var(--text); }
-dialog .close { float: right; margin: -4px -8px 0 8px; }
-#settings { max-width: 420px; }
-#klog { width: min(960px, calc(100vw - 32px)); }
-#system { width: min(960px, calc(100vw - 32px)); }
-#system .hint { color: var(--muted); margin: 4px 0; }
-#sys-meters { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px 24px; margin: 14px 0; }
-.meter-head { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; }
-.meter-value { color: var(--muted); font-variant-numeric: tabular-nums; }
-.meter-track { display: flex; height: 8px; margin: 6px 0 4px; background: var(--line); border-radius: 4px; overflow: hidden; }
-.meter-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 11px; color: var(--muted); }
-.seg.c1, .key.c1::before { background: #e5343a; }
-.seg.c2, .key.c2::before { background: #f0a23b; }
-.seg.c3, .key.c3::before { background: #5b8def; }
-.key::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 4px; vertical-align: 0; }
-.procs-head { display: flex; align-items: baseline; gap: 10px; }
-.procs-wrap { max-height: 45vh; overflow: auto; border: 1px solid var(--line); border-radius: 6px; }
-.procs { width: 100%; border-collapse: collapse; font: 12px/1.4 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
-.procs th { position: sticky; top: 0; background: var(--bg); text-align: left; font-weight: 600; padding: 4px 8px; border-bottom: 1px solid var(--line); }
-.procs td { padding: 2px 8px; white-space: nowrap; }
-.procs .n { text-align: right; font-variant-numeric: tabular-nums; }
-.procs td.cmd { white-space: normal; word-break: break-all; min-width: 200px; }
-#klog-view { margin: 12px 0 0; height: min(70vh, 640px); overflow: auto; font: 12px/1.45 ui-monospace, "SF Mono", Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-all; color: var(--text); background: #0b0d10; border: 1px solid var(--line); border-radius: 6px; padding: 10px; }
-#settings .hint { color: var(--muted); }
-#settings .row { display: flex; align-items: center; gap: 10px; margin: 12px 0; }
-#settings select { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; margin-left: auto; }
-#settings .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
-main { position: relative; min-height: 0; min-width: 0; overflow: hidden; padding: 12px 16px; }
-#term { height: 100%; }
-#term .xterm { height: 100%; }
-#term .xterm-viewport { background: var(--bg) !important; }
+button.icon:hover:not(:disabled) { border-color: transparent; background: var(--raised); color: var(--text); }
+svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+svg .fill { fill: currentColor; stroke: none; }
+
+/* The More menu (a popover, placed under its button by main.ts). */
+/* Hidden where the Popover API is missing (the page explains why then). */
+#menu {
+	display: none;
+	position: fixed; inset: auto; margin: 0;
+	min-width: 180px; padding: 4px;
+	color: var(--text); background: var(--panel);
+	border: 1px solid var(--line); border-radius: 8px;
+	box-shadow: var(--shadow);
+}
+#menu:popover-open { display: flex; flex-direction: column; }
+#menu button { border: 0; text-align: left; padding: 7px 10px; font-size: 13px; }
+#menu button:hover:not(:disabled) { background: var(--raised); }
+#menu .narrow { display: none; }
+
+/* The terminals: stacked in one box, only the shown one visible. */
+main { position: relative; min-height: 0; min-width: 0; overflow: hidden; background: var(--term-bg); }
+#terms { position: absolute; inset: 8px 6px 4px 12px; }
+#terms[hidden] { display: none; }
+.term { position: absolute; inset: 0; visibility: hidden; }
+.term.shown { visibility: visible; }
+.term .xterm { height: 100%; }
+.term .xterm-viewport { background: var(--term-bg) !important; }
 #unsupported {
 	position: absolute; inset: 0;
 	display: grid; place-content: center;
@@ -114,23 +194,65 @@ main { position: relative; min-height: 0; min-width: 0; overflow: hidden; paddin
 #unsupported[hidden] { display: none; }
 code { font: 12px var(--mono); color: var(--text); }
 footer {
-	padding: 8px 16px;
+	padding: 6px 16px;
 	border-top: 1px solid var(--line);
+	background: var(--panel);
 	color: var(--muted);
 	font-size: 12px;
 }
-footer a { color: var(--text); }
-@media (max-width: 600px) {
-	header { gap: 10px; padding: 8px 12px; }
-	.status #status { display: none; }
-	h1 span, .long { display: none; }
-	.short { display: inline; }
-	.actions { gap: 6px; }
-	button { padding: 5px 8px; }
-	main { padding: 8px 6px; }
-	footer { display: none; }
+footer a { color: var(--text-soft); }
+
+dialog {
+	max-width: 640px; width: calc(100vw - 32px); max-height: calc(100vh - 48px);
+	padding: 20px 24px; overflow: auto;
+	color: var(--text); background: var(--panel);
+	border: 1px solid var(--line); border-radius: 10px;
+	box-shadow: var(--shadow);
+	font-size: 13px; line-height: 1.6;
 }
-/* A phone has room for the buttons and the logo, not the title. */
-@media (max-width: 480px) {
-	h1 { display: none; }
+dialog::backdrop { background: var(--backdrop); }
+dialog h2 { margin: 0 0 8px; font-size: 17px; }
+dialog h3 { margin: 16px 0 4px; font-size: 12px; color: var(--accent); text-transform: uppercase; letter-spacing: .05em; }
+dialog p { margin: 0 0 8px; color: var(--text-soft); }
+dialog a { color: var(--text); }
+dialog .close { float: right; margin: -4px -8px 0 8px; }
+#settings { max-width: 420px; }
+#klog { width: min(960px, calc(100vw - 32px)); }
+#system { width: min(960px, calc(100vw - 32px)); }
+#system .hint { color: var(--muted); margin: 4px 0; }
+#sys-meters { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px 24px; margin: 14px 0; }
+.meter-head { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; }
+.meter-value { color: var(--muted); font-variant-numeric: tabular-nums; }
+.meter-track { display: flex; height: 8px; margin: 6px 0 4px; background: var(--raised); border-radius: 4px; overflow: hidden; }
+.meter-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 11px; color: var(--muted); }
+.seg.c1, .key.c1::before { background: #e5343a; }
+.seg.c2, .key.c2::before { background: #f0a23b; }
+.seg.c3, .key.c3::before { background: #5b8def; }
+.key::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 4px; vertical-align: 0; }
+.procs-head { display: flex; align-items: baseline; gap: 10px; }
+.procs-wrap { max-height: 45vh; overflow: auto; border: 1px solid var(--line); border-radius: 6px; }
+.procs { width: 100%; border-collapse: collapse; font: 12px/1.4 var(--mono); }
+.procs th { position: sticky; top: 0; background: var(--raised); text-align: left; font-weight: 600; padding: 4px 8px; border-bottom: 1px solid var(--line); }
+.procs td { padding: 2px 8px; white-space: nowrap; }
+.procs tbody tr:nth-child(even) { background: color-mix(in srgb, var(--raised) 45%, transparent); }
+.procs .n { text-align: right; font-variant-numeric: tabular-nums; }
+.procs td.cmd { white-space: normal; word-break: break-all; min-width: 200px; }
+#klog-view { margin: 12px 0 0; height: min(70vh, 640px); overflow: auto; font: 12px/1.45 var(--mono); white-space: pre-wrap; word-break: break-all; color: var(--text); background: var(--term-bg); border: 1px solid var(--line); border-radius: 6px; padding: 10px; }
+#settings .hint { color: var(--muted); }
+#settings .row { display: flex; align-items: center; gap: 10px; margin: 12px 0; }
+#settings select { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; margin-left: auto; }
+#settings .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+
+/* Narrower: the title shrinks, then System and the log move into the menu. */
+@media (max-width: 900px) {
+	h1 span { display: none; }
+	#status { max-width: 18ch; }
+}
+@media (max-width: 600px) {
+	header { gap: 8px; padding: 5px 8px; }
+	h1, #status { display: none; }
+	#system-open, #klog-open { display: none; }
+	#menu .narrow { display: block; }
+	#terms { inset: 6px 2px 2px 6px; }
+	footer { display: none; }
 }

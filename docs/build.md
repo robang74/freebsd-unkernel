@@ -28,7 +28,8 @@ for kbuild.sh:
 
 `scripts/web.sh` serves `web/`, a page that boots the kernel in the
 browser on unkernel's SDK (imported from `unkernel/js` as source) with an
-xterm.js console. It serves the kernel `kboot.sh` last fetched
+xterm.js console, and more terminals as tabs (shells over kwtty). It
+serves the kernel `kboot.sh` last fetched
 (`/Volumes/Optaine/fbsd-unkernel/kernel-main.wasm`) and the minimal
 image from `mkdistro.sh` as a read-only disk, read lazily with HTTP range
 requests, and boots multi-user to a root shell. `npx vite build` in

@@ -2,7 +2,8 @@
 // Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com>
 //
 // Boot the FreeBSD wasm kernel on unkernel's browser host and connect its
-// console to a terminal. The root is the minimal distro image
+// console to a terminal, the first of the terminal tabs (terminals.ts; the
+// others are shells over kwtty). The root is the minimal distro image
 // (scripts/mkdistro.sh: UFS in geom_uzip), a read-only disk read lazily
 // with HTTP range requests; the kernel boots multi-user through rc, and
 // root is logged in on the console. The kernel runs in a Web Worker, which
@@ -17,31 +18,34 @@
 // (deploy/wisp), which accepts browsers only from this page's origin and
 // limits what anyone can do through it. ?net=0 boots without a network.
 
-import { Terminal } from "@xterm/xterm";
-import { FitAddon } from "@xterm/addon-fit";
 import { createKernelOn, type BootProgress, type KernelHandle } from "../../unkernel/js/core/instance.ts";
 import { webPlatform } from "../../unkernel/js/web/platform.ts";
 import { kwsparseHeader } from "../../unkernel/js/core/kwsparse.ts";
 import { resetDataDisk } from "../../unkernel/js/web/disk.ts";
 import { ConsoleRouter } from "../../unkernel/js/core/console.ts";
 import { setupSystemPanel } from "./system-panel.ts";
+import { createTerminals } from "./terminals.ts";
+import { APPLE, installShortcuts, PREFIX } from "./keys.ts";
+import { setTheme, THEME_CHOICES, type ThemeChoice } from "./theme.ts";
 
 // Relative to the page, so the site can live under a path (GitHub Pages).
 const KERNEL = new URL("kernel.wasm", location.href);
 const ROOT = new URL("minimal.uzip", location.href);
 // The settings dialog's choices, kept in the browser and applied at the next
-// boot; ?net=0 turns the network off for one load.
-interface Settings { mem: number; net: boolean; keep: boolean }
+// boot, but for the theme, applied at once; ?net=0 turns the network off for
+// one load. index.html reads the theme before the page draws.
+interface Settings { mem: number; net: boolean; keep: boolean; theme: ThemeChoice }
 const SETTINGS_KEY = "fbsd-unkernel-settings";
 const MEMORY_CHOICES = [512, 1024, 2048, 3072];
 function loadSettings(): Settings {
-	const d: Settings = { mem: 1024, net: true, keep: true };
+	const d: Settings = { mem: 1024, net: true, keep: true, theme: "system" };
 	try {
 		const s = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}") as Partial<Settings>;
 		return {
 			mem: MEMORY_CHOICES.includes(s.mem as number) ? (s.mem as number) : d.mem,
 			net: typeof s.net === "boolean" ? s.net : d.net,
 			keep: typeof s.keep === "boolean" ? s.keep : d.keep,
+			theme: THEME_CHOICES.includes(s.theme as ThemeChoice) ? (s.theme as ThemeChoice) : d.theme,
 		};
 	} catch {
 		return d;
@@ -55,6 +59,7 @@ function saveSettings(s: Settings) {
 	}
 }
 let settings = loadSettings();
+setTheme(settings.theme);
 const DATA_DISK = "fbsd-kwdata";
 // The browser keeps only the blocks written. A saved smaller disk grows to
 // this size, and rc.d/kwdata grows its file system.
@@ -71,24 +76,57 @@ const about = $("about") as HTMLDialogElement;
 
 function setStatus(text: string, state: "busy" | "ok" | "err" | "idle" = "busy") {
 	$("status").textContent = text;
+	// Narrow screens show only the dot.
+	dot.parentElement!.title = text;
 	dot.className = "dot" + (state === "idle" ? "" : " " + state);
 }
 
-const term = new Terminal({
-	fontFamily: 'ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace',
-	fontSize: 13,
-	cursorBlink: true,
-	convertEol: false,
-	scrollback: 5000,
-	theme: { background: "#0b0d10", foreground: "#e6e8eb", cursor: "#e5343a", selectionBackground: "#2a3140" },
+let vm: KernelHandle | null = null;
+// Each boot's number: output of a kernel stopped for a restart is dropped.
+let bootGen = 0;
+
+// User space runs from the first console output that is not the kernel's:
+// the terminal tabs' sessions wait for it (then for kwtty, sessions.ts).
+// Each boot has its own; kernelGone() rejects it.
+function deferred() {
+	let resolve!: () => void, reject!: (e: Error) => void;
+	const promise = new Promise<void>((a, b) => { resolve = a; reject = b; });
+	promise.catch(() => {});
+	return { promise, resolve, reject };
+}
+let userSpace = deferred();
+
+const terminals = createTerminals({
+	stack: $("terms"),
+	strip: $("tabs"),
+	add: $("tab-new") as HTMLButtonElement,
+	ready: async () => {
+		await userSpace.promise;
+		if (!vm)
+			throw new Error("The kernel stopped");
+		return vm;
+	},
+	alive: () => vm !== null,
+	prefix: PREFIX,
 });
-const fit = new FitAddon();
-term.loadAddon(fit);
-term.open($("term"));
-fit.fit();
-addEventListener("resize", () => fit.fit());
+installShortcuts(terminals, $("prefix"));
+for (const e of document.querySelectorAll(".kbd-prefix"))
+	e.textContent = PREFIX;
+if (APPLE)
+	$("prefix-note").textContent = "; Ctrl-A goes to the shell as it is";
+// The console, tab 0.
+const term = terminals.console;
 // The guest's console tty follows the terminal's size (programs get SIGWINCH).
 term.onResize(({ cols, rows }) => vm?.resize(cols, rows));
+
+// The kernel stopped or is about to: its sessions go, and so does
+// anything waiting to open one. The kernel stops only in boot() (its exit)
+// and stopKernel(), which both call this.
+function kernelGone() {
+	userSpace.reject(new Error("The kernel stopped"));
+	terminals.closeAll();
+	terminals.update();
+}
 
 function supported(): string | null {
 	const w = WebAssembly as unknown as Record<string, unknown>;
@@ -113,9 +151,6 @@ function progressText(p: BootProgress): string {
 	}
 }
 
-let vm: KernelHandle | null = null;
-// Each boot's number: output of a kernel stopped for a restart is dropped.
-let bootGen = 0;
 // FreeBSD's serious kernel messages. The router's own (info.important) are
 // Linux's, and its "WARNING:" matches harmless FreeBSD boot messages.
 // A panic is not among them: the kernel holds the console then and writes
@@ -149,6 +184,7 @@ function setBusy(b: boolean) {
 
 async function boot() {
 	setBusy(true);
+	userSpace = deferred();
 	term.reset();
 	setStatus("Downloading");
 	const t0 = performance.now();
@@ -177,13 +213,14 @@ async function boot() {
 		},
 		onUserOutput: (text) => {
 			if (gen !== bootGen) return;
+			userSpace.resolve();
 			term.write(text);
 			if (answered) return;
 			seen = (seen + text).slice(-200);
 			if (seen.includes(SHELL_PROMPT)) {
 				answered = true;
 				setStatus(`Multi-user${unkept ? " (changes are not kept)" : ""}, booted in ${((performance.now() - t0) / 1000).toFixed(1)} s`, "ok");
-				term.focus();
+				terminals.focus();
 			}
 		},
 	});
@@ -214,6 +251,7 @@ async function boot() {
 	}
 	// A resize while the kernel downloaded and started is not lost.
 	vm.resize(term.cols, term.rows);
+	terminals.update();
 	if (!inputHooked) {
 		inputHooked = true;
 		term.onData((d) => vm?.write(d));
@@ -227,6 +265,7 @@ async function boot() {
 	if (vm !== self)
 		return;
 	vm = null;
+	kernelGone();
 	setStatus(`Kernel exited: ${r.reason}`, r.code === 0 || r.kind === "halt" ? "idle" : "err");
 	term.write(`\r\n\x1b[2m[kernel exited: ${r.reason}]\x1b[0m\r\n`);
 }
@@ -264,6 +303,7 @@ async function stopKernel(reason: string) {
 		return;
 	vm = null;
 	bootGen++;
+	kernelGone();
 	setStatus("Stopping");
 	try {
 		await k.stop({ reason });
@@ -278,6 +318,30 @@ rebootButton.addEventListener("click", () => {
 });
 
 $("about-open").addEventListener("click", () => about.showModal());
+
+// The More menu: under its button. An item closes it before it acts (the
+// capture phase), and the System and Kernel log items (shown on narrow
+// screens) press their top bar buttons.
+const menu = $("menu");
+menu.addEventListener("beforetoggle", (e) => {
+	if ((e as Event & { newState?: string }).newState !== "open")
+		return;
+	const r = $("more").getBoundingClientRect();
+	menu.style.top = `${r.bottom + 4}px`;
+	menu.style.right = `${Math.max(4, document.documentElement.clientWidth - r.right)}px`;
+});
+menu.addEventListener("toggle", (e) => {
+	if ((e as Event & { newState?: string }).newState === "closed" && !document.querySelector("dialog[open]"))
+		terminals.focus();
+});
+menu.addEventListener("click", (e) => {
+	const b = (e.target as Element).closest("button");
+	if (!b || b.disabled)
+		return;
+	menu.hidePopover();
+	if (b.dataset.click)
+		$(b.dataset.click).click();
+}, true);
 
 // The kernel log: this boot's kernel messages, the last KLOG_MAX lines.
 const KLOG_MAX = 5000;
@@ -300,8 +364,8 @@ $("klog-open").addEventListener("click", () => {
 	klogDialog.showModal();
 	klogView.scrollTop = klogView.scrollHeight;
 });
-klogDialog.addEventListener("close", () => term.focus());
-setupSystemPanel(() => vm, () => term.focus());
+klogDialog.addEventListener("close", () => terminals.focus());
+setupSystemPanel(() => vm, () => terminals.focus());
 
 // Settings: shown with the current choices; "Save and reboot" keeps them
 // and boots again with them (stopping the kernel, as a reset does).
@@ -309,7 +373,16 @@ const settingsDialog = $("settings") as HTMLDialogElement;
 const setMem = $("set-mem") as HTMLSelectElement;
 const setNet = $("set-net") as HTMLInputElement;
 const setKeep = $("set-keep") as HTMLInputElement;
+const setThemeSel = $("set-theme") as HTMLSelectElement;
+// Saved over what is stored, which another tab may have changed.
+setThemeSel.addEventListener("change", () => {
+	const theme = setThemeSel.value as ThemeChoice;
+	settings = { ...settings, theme };
+	saveSettings({ ...loadSettings(), theme });
+	setTheme(theme);
+});
 $("settings-open").addEventListener("click", () => {
+	setThemeSel.value = settings.theme;
 	setMem.value = String(settings.mem);
 	setNet.checked = settings.net;
 	setKeep.checked = settings.keep;
@@ -319,16 +392,16 @@ $("settings-open").addEventListener("click", () => {
 	settingsDialog.showModal();
 });
 settingsDialog.addEventListener("close", async () => {
-	term.focus();
+	terminals.focus();
 	if (settingsDialog.returnValue !== "apply" || busy)
 		return;
-	settings = { mem: Number(setMem.value), net: setNet.checked, keep: setKeep.checked };
+	settings = { mem: Number(setMem.value), net: setNet.checked, keep: setKeep.checked, theme: settings.theme };
 	saveSettings(settings);
 	setBusy(true);
 	await stopKernel("settings changed");
 	void boot();
 });
-about.addEventListener("close", () => term.focus());
+about.addEventListener("close", () => terminals.focus());
 
 // Erase the data disk and boot on a blank one. Only the tab that owns the
 // disk offers it. The kernel stops first; the worker closes the disk just
@@ -365,7 +438,7 @@ resetButton.addEventListener("click", async () => {
 
 const why = supported();
 if (why) {
-	$("term").hidden = true;
+	$("terms").hidden = true;
 	$("unsupported").hidden = false;
 	$("why").textContent = why;
 	setStatus("Unsupported browser", "err");

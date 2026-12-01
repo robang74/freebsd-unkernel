@@ -371,7 +371,24 @@ it is; the guest side is new.
   status, stdin, stderr, the default user), a pty session's size, and
   `vm.connect` to a guest TCP port (`nc -l`).
 
-### 3.11 The page's System panel and kernel log
+### 3.11 The page: terminals, System panel and kernel log
+
+- **Terminals.** The top bar holds a tab strip, as unkernel.dev's
+  Terminal window does, without its desktop: tab 0 is the kernel's
+  console, and "+" (or Ctrl-A n; Cmd-J n on Apple devices, Ctrl-A Ctrl-A
+  sending Ctrl-A) opens tabs 1 to 9, each root's login shell on its own
+  pty through `vm.spawn()` and the guest's kwtty (`web/src/sessions.ts`,
+  `terminals.ts`, `keys.ts`, adapted from unkernel's `wterms.ts` and
+  `keys.ts`). A session opens once user space runs and waits up to 60 s
+  for kwtty, keeping what is typed meanwhile; the terminals share one
+  box, so all keep its size and each sends its own to its pty. The shell
+  exiting closes its tab; closing a tab hangs up its session; the kernel
+  stopping closes them all. Sessions are not detachable: the page has no
+  snapshots. `scripts/test-terminals.sh` runs `sessions.ts` against a
+  booting image.
+- **Theme.** Light, or a slate dark one when the system prefers it, or
+  as Settings chooses; the terminals' palettes follow, and xterm.js's
+  minimum contrast keeps every ANSI colour readable on either.
 
 - **Kernel log.** unkernel's page splits the one console stream itself:
   a line that starts with a `[ secs.usec]` timestamp, increasing, is the

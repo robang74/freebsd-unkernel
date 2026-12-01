@@ -7,6 +7,15 @@
 <title>FreeBSD unkernel</title>
 <meta name="description" content="The FreeBSD kernel compiled to WebAssembly, running FreeBSD/arm64 user space in your browser.">
 <link rel="stylesheet" href="./src/style.css">
+<script>
+// The theme chosen in Settings (main.ts, theme.ts), before the page draws.
+(function () {
+	try {
+		var t = JSON.parse(localStorage.getItem("fbsd-unkernel-settings") || "{}").theme;
+		if (t === "light" || t === "dark") document.documentElement.dataset.theme = t;
+	} catch (e) {}
+})();
+</script>
 </head>
 <body>
 <header>
@@ -14,18 +23,40 @@
 		<span class="logo" aria-hidden="true"></span>
 		<h1>FreeBSD <span>unkernel</span></h1>
 	</div>
+	<nav class="tabbar" aria-label="Terminals">
+		<div class="tabs" id="tabs" role="tablist" aria-label="Terminals"></div>
+		<button id="tab-new" class="icon" type="button" aria-label="New terminal" disabled>
+			<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9"/></svg>
+		</button>
+		<span id="prefix" class="prefix" hidden></span>
+	</nav>
 	<div class="status"><span class="dot" id="dot"></span><span id="status">Starting</span></div>
 	<div class="actions">
-		<button id="about-open" type="button"><span class="long">How it works</span><span class="short">About</span></button>
-		<button id="system-open" type="button" title="Load, memory, disks and processes"><span class="long">System</span><span class="short">Sys</span></button>
-		<button id="klog-open" type="button" title="Kernel messages"><span class="long">Kernel log</span><span class="short">Log</span></button>
-		<button id="settings-open" type="button" title="Settings" aria-label="Settings"><span class="long">Settings</span><span class="short">&#9881;</span></button>
-		<button id="reset" type="button" disabled title="Erase the data disk: /etc changes, /root, /home, /usr/local and /var">Reset<span class="long"> disk</span></button>
-		<button id="reboot" type="button" disabled>Reboot</button>
+		<button id="system-open" class="icon" type="button" title="System: load, memory, disks and processes" aria-label="System">
+			<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8.5h3l2-5 3 9 2-4h3"/></svg>
+		</button>
+		<button id="klog-open" class="icon" type="button" title="Kernel log" aria-label="Kernel log">
+			<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3.5h10M3 6.5h10M3 9.5h10M3 12.5h6"/></svg>
+		</button>
+		<button id="settings-open" class="icon" type="button" title="Settings" aria-label="Settings">
+			<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h6.5m3 0H14M2 8h1.5m3 0H14M2 12h8.5m3 0h.5"/><circle cx="10" cy="4" r="1.5"/><circle cx="5" cy="8" r="1.5"/><circle cx="12" cy="12" r="1.5"/></svg>
+		</button>
+		<button id="reboot" class="icon" type="button" title="Reboot" aria-label="Reboot" disabled>
+			<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8.5A5 5 0 1 1 11.3 4.3"/><path d="M12 1.5v3.3H8.7"/></svg>
+		</button>
+		<button id="more" class="icon" type="button" title="More" aria-label="More" popovertarget="menu">
+			<svg viewBox="0 0 16 16" aria-hidden="true"><circle class="fill" cx="3.5" cy="8" r="1.2"/><circle class="fill" cx="8" cy="8" r="1.2"/><circle class="fill" cx="12.5" cy="8" r="1.2"/></svg>
+		</button>
 	</div>
 </header>
+<div id="menu" popover aria-label="More">
+	<button type="button" data-click="system-open" class="narrow">System</button>
+	<button type="button" data-click="klog-open" class="narrow">Kernel log</button>
+	<button type="button" id="about-open">How it works</button>
+	<button type="button" id="reset" disabled title="Erase the data disk: /etc changes, /root, /home, /usr/local and /var">Reset the data disk&hellip;</button>
+</div>
 <main>
-	<div id="term"></div>
+	<div id="terms"></div>
 	<div id="unsupported" hidden>
 		<h2>This browser cannot run the kernel</h2>
 		<p>The kernel switches threads with JSPI (WebAssembly JavaScript
@@ -64,7 +95,14 @@
 <dialog id="settings" aria-labelledby="settings-title">
 	<form method="dialog" id="settings-form">
 		<h2 id="settings-title">Settings</h2>
-		<p class="hint">Applied when the system boots again.</p>
+		<label class="row">Theme
+			<select id="set-theme">
+				<option value="system">System</option>
+				<option value="light">Light</option>
+				<option value="dark">Dark</option>
+			</select>
+		</label>
+		<p class="hint">The theme applies at once; the rest when the system boots again.</p>
 		<label class="row">Memory
 			<select id="set-mem">
 				<option value="512">512 MB</option>
@@ -105,6 +143,15 @@
 	faults, then handles that the usual way. Each process has its own
 	address space, walked through software page tables.</p>
 
+	<h3>Terminals</h3>
+	<p>The Console tab is the kernel's console. <b>+</b> opens up to nine
+	more terminals, each a root login shell on a pty of its own, served by
+	<code>kwtty</code>, a small agent in the guest that the page reaches
+	over a virtual socket (AF_VSOCK). Shortcuts: <span class="kbd-prefix">Ctrl-A</span>
+	then <b>n</b> opens one, <b>1</b>&ndash;<b>9</b> and <b>0</b> switch,
+	<b>x</b> closes<span id="prefix-note">; Ctrl-A twice sends Ctrl-A
+	itself</span>. Ctrl-Shift and a digit switches too.</p>
+
 	<h3>Disks</h3>
 	<p>The root file system is FreeBSD's minimal base set: UFS, compressed
 	with mkuzip (about 50&nbsp;MB) and read-only, fetched piece by piece
@@ -114,8 +161,9 @@
 	mounts it on <code>/data</code>; <code>/usr/local</code>,
 	<code>/root</code>, <code>/home</code> and <code>/var</code> live there
 	(nullfs), and <code>/etc</code> is a union of the image's files and the
-	ones you changed (unionfs). They survive reloads; <b>Reset disk</b>
-	erases them. One tab at a time owns the disk.</p>
+	ones you changed (unionfs). They survive reloads; <b>Reset the data
+	disk</b> (in the menu) erases them. One browser tab at a time owns the
+	disk.</p>
 
 	<h3>Network</h3>
 	<p>The kwnet driver hands Ethernet frames to unkernel's TCP/IP stack in

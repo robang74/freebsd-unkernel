@@ -165,3 +165,17 @@
 - [Low] For SMP: `kwvsock_detach()` frees the pcb after `callout_stop()`
   under the callout's mutex only; `callout_drain()` would make it hold
   by construction.
+
+## kwtty (`guest/kwtty/kwtty.c`)
+
+- [Low] `session_bind` takes a socket file that refuses connect(2) as
+  stale, but a session between its bind and listen, or one whose backlog
+  overflowed, refuses too: two sessions with one id at once could share it,
+  and the first one's end then removes the second's file. Needs the host to
+  reuse a live id; an flock on `/var/run/kwtty` around bind+listen and the
+  unlinks would close it.
+- [Low] `main` accepts an existing `/var/run/kwtty` without checking that
+  it is a root-owned 0700 directory (only root can create it in
+  `/var/run`, and the handover checks the peer is root).
+- [Low] `become` sets the groups, uid and login name but not the login
+  class (`setusercontext`: login.conf limits, umask, priority).

@@ -323,7 +323,8 @@ commands 1020, WASI 1021). Its host side (`js/core/vsock.ts`) is used as
 it is; the guest side is new.
 
 - **Socket family.** FreeBSD has no AF_VSOCK, so we add one: `AF_VSOCK`
-  45 (a free number; Linux's 40 is FreeBSD's `AF_INET_SDP`) and
+  45 (`AF_VENDOR03`'s, which it replaces, as `AF_HYPERV` replaced
+  `AF_VENDOR02`; Linux's 40 is FreeBSD's `AF_INET_SDP`) and
   `<sys/vm_sockets.h>` with a FreeBSD `struct sockaddr_vm` (`svm_len`,
   `svm_family`, then Linux's `svm_port`, `svm_cid` and `VMADDR_*`
   constants). These MI header changes are a commit of their own. Only
@@ -348,19 +349,27 @@ it is; the guest side is new.
   until the next IRQ, in order. The guest never exceeds the host's credit
   and answers CREDIT_REQUEST. Snapshot keep (`wasm_driver_vsock_keep`)
   waits for snapshots.
-- **kwtty.** `guest/src/kwtty.c` (MIT) is portable C. Its FreeBSD port
-  replaces `pidfd_open` with kqueue `EVFILT_PROC`, `<linux/vm_sockets.h>`
-  with `<sys/vm_sockets.h>`, `<pty.h>` with `<libutil.h>`, and
-  `/proc/cmdline` with kenv. It is built in the world, as kwbox is, and
-  started by an rc.d script.
+- **kwtty.** unkernel's `guest/src/kwtty.c` (GPL-2.0-or-later) is
+  portable C; its FreeBSD port is `guest/kwtty/kwtty.c`, the changes under
+  `__FreeBSD__` so that upstream's can be merged: kqueue `EVFILT_PROC`
+  for `pidfd_open`, `<sys/vm_sockets.h>` and `<libutil.h>` (forkpty),
+  `getpeereid` for `SO_PEERCRED`, kenv for `/proc/cmdline`, root as the
+  default user (the console's; the host's USER option picks another), no
+  `/dev/vsock` CID check (without a transport `socket(AF_VSOCK)` fails),
+  and, as FreeBSD has no abstract unix sockets, a detachable session's
+  socket is a file in `/var/run/kwtty` (root's only; one nobody listens on
+  is stale and replaced). `mkdistro.sh` builds it with the world's
+  compiler against its libraries and installs `/usr/libexec/kwtty`;
+  `rc.d/kwtty` (`kwtty_enable` in the image's rc.conf) runs `kwtty serve`
+  under `daemon -r` after NETWORKING and before LOGIN.
 - **Tests.** `scripts/test-vsock.sh` tests the family alone: a guest
   program (`tests/vsocktest.c`) and the SDK (`tests/vsock-host.ts`) echo
   1 MiB through a guest listener and through a host listener, the host
   refusing packets now and then, and connects are refused both ways.
-  A test drives the guest from the SDK under Node: `vm.exec`
-  of a few commands (output, exit status, stdin), a pty session, and
-  `vm.connect` to a guest TCP port; plus a guest-initiated connection to
-  a host listener.
+  `scripts/test-kwtty.sh` drives kwtty from the SDK under Node
+  (`tests/kwtty-host.ts`): `vm.exec` of a few commands (output, exit
+  status, stdin, stderr, the default user), a pty session's size, and
+  `vm.connect` to a guest TCP port (`nc -l`).
 
 ### 3.11 The page's System panel and kernel log
 

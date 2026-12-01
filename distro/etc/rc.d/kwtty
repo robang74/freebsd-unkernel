@@ -1,0 +1,31 @@
+#!/bin/sh
+#
+# SPDX-License-Identifier: BSD-2-Clause
+#
+# Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com>
+#
+# PROVIDE: kwtty
+# REQUIRE: NETWORKING syslogd
+# BEFORE: LOGIN
+# KEYWORD: nojail
+#
+# kwtty, the agent unkernel's host SDK reaches over AF_VSOCK port 1022:
+# vm.exec, vm.spawn and vm.connect (guest/kwtty/kwtty.c). It runs as root
+# and starts programs for the host without authentication; only the host
+# (CID 2) can connect. daemon(8) restarts it should it exit, and sends its
+# messages to syslog. Without a vsock device it waits, doing nothing.
+
+. /etc/rc.subr
+
+name="kwtty"
+desc="Terminal sessions and commands for the unkernel host"
+rcvar="kwtty_enable"
+pidfile="/var/run/${name}.pid"
+command="/usr/sbin/daemon"
+command_args="-r -S -T ${name} -P ${pidfile} /usr/libexec/kwtty serve"
+
+load_rc_config $name
+
+: ${kwtty_enable:="NO"}
+
+run_rc_command "$1"

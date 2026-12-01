@@ -10,7 +10,8 @@
 # from the packages mkworld.sh built (16-CURRENT, our tree), installed on
 # the build host into a root,
 # configured for a read-only root on unkernel (distro/: a writable layer on
-# the data disk, root autologin on the kwcons console), made into UFS with page-sized blocks
+# the data disk, root autologin on the kwcons console), with kwtty (the
+# host's agent, guest/kwtty), made into UFS with page-sized blocks
 # (every buffer one page; docs/design-kva.md) and compressed with mkuzip
 # (zstd; geom_uzip decompresses on demand).
 #   scripts/mkdistro.sh   -> /Volumes/Optaine/fbsd-unkernel/distro/minimal.uzip
@@ -29,6 +30,7 @@ LOG=/Volumes/Optaine/fbsd-unkernel/logs/mkdistro.log
 mkdir -p "$OUT" "$(dirname "$LOG")"
 
 rsync -a --delete -e "$SSH" "$TOP/distro/" "$HOST:fbsd-unkernel/world/overlay/"
+rsync -a --delete -e "$SSH" "$TOP/guest/" "$HOST:fbsd-unkernel/world/guest/"
 if ! $SSH "$HOST" sh -s > "$LOG" 2>&1 <<'EOT'
 set -eu
 B=$HOME/fbsd-unkernel/world
@@ -63,11 +65,20 @@ sudo pkg -o ABI=FreeBSD:16:aarch64 -o REPOS_DIR="$P/repos" \
     -r "$R" install -r local $LIBS $EXTRA
 
 # The configuration (distro/ in the repository): fstab, rc.conf, ttys,
-# the pkg repositories and rc.d/kwdata, the writable layer.
+# the pkg repositories, rc.d/kwdata, the writable layer, and rc.d/kwtty.
 (cd "$B/overlay" && find . -type f) | while read -r f; do
 	sudo install -o root -g wheel -m 644 "$B/overlay/$f" "$R/$f"
 done
-sudo chmod 555 "$R/etc/rc.d/kwdata"
+sudo chmod 555 "$R/etc/rc.d/kwdata" "$R/etc/rc.d/kwtty"
+# kwtty, the host's agent (guest/kwtty), with the world's compiler and
+# against its libraries (WORLDTMP, as make buildenv uses them).
+W=$(cd "$B" && pwd -P)
+T=$W/obj$W/src/arm64.aarch64/tmp
+"$T/usr/bin/cc" -target aarch64-unknown-freebsd16.0 --sysroot="$T" \
+    -B"$T/usr/bin" -O2 -Wall -Werror -o "$B/guest/kwtty/kwtty" \
+    "$B/guest/kwtty/kwtty.c" -lutil
+sudo install -s -o root -g wheel -m 555 "$B/guest/kwtty/kwtty" \
+    "$R/usr/libexec/kwtty"
 # Mount points of the writable layer.
 sudo mkdir -p "$R/data" "$R/usr/local" "$R/home"
 # dhclient writes resolv.conf through the link, into /var (rc.d/kwdata).

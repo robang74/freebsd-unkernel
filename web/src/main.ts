@@ -29,7 +29,9 @@ const KERNEL = new URL("kernel.wasm", location.href);
 const ROOT = new URL("minimal.uzip", location.href);
 const MEMORY_MIB = 1024;
 const DATA_DISK = "fbsd-kwdata";
-const DATA_DISK_SIZE = 2 * 1024 * 1024 * 1024;
+// The browser keeps only the blocks written. A saved smaller disk grows to
+// this size, and rc.d/kwdata grows its file system.
+const DATA_DISK_SIZE = 8 * 1024 * 1024 * 1024;
 const SHELL_PROMPT = "root@freebsd-unkernel:~ #";
 const WISP = "wss://wisp.deglitch.com/";
 const NET = new URLSearchParams(location.search).get("net") !== "0";

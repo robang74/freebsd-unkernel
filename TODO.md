@@ -118,6 +118,13 @@
   blocks of the old image and the new one to the same boot. A
   content-hashed name per build would make a deploy switch atomically.
 
+- [Medium] `web/src/main.ts` the data disk is 8 GiB, but the page never
+  asks for persistent storage (`navigator.storage.persist()`); a browser
+  whose quota is smaller (Firefox's best-effort share of free space) fails
+  writes under a mounted UFS instead of the guest seeing a full disk, and
+  Safari evicts unused origins' storage. Size the disk to the quota, or
+  ask for persistence where it does not prompt.
+
 ## Wisp relay (`deploy/wisp`)
 
 - [Medium] the per-client limits key on the IPv4 address or the IPv6 /48

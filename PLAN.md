@@ -65,7 +65,7 @@ simply does not exist.
 | `js/core/kernel.ts`, `wasi.ts`, `jit.ts`, `cpu.ts`, `load.ts` | **as is, or nearly** | Keep the same import names and semantics. Only the banner export needs generalising: `linux_banner` is used to match snapshots. |
 | Block, net (TCP/IP stack, Wisp, tailscale), console, fb, input, sound, virtio, 9p host backends | **as is** | The FreeBSD drivers speak the same import protocols (`wasm_driver_block_info/submit/reap`, …). |
 | `instance.ts`, distro, data disk, CLI options | **adapt** | Add a FreeBSD profile: cmdline → kenv, disk names (`/dev/kwblk0` rather than `/dev/wda`), root selection, no initramfs. |
-| kwtty, exec, host commands, `vm.connect`/`fetch` (all over **vsock**) | **adapt** | FreeBSD has no AF_VSOCK (only Hyper-V's `hvsock`). Either add a small AF_VSOCK family with a kwvsock transport (hvsock is a template), or carry the kwtty protocol over a dedicated serial or virtio-console channel. The guest agents need a rebuild for FreeBSD/aarch64. |
+| kwtty, exec, host commands, `vm.connect`/`fetch` (all over **vsock**) | **adapt** | FreeBSD has no AF_VSOCK (only Hyper-V's `hvsock`): an AF_VSOCK family with a kwvsock transport (section 3.10), and kwtty ported to FreeBSD. The host side is used as it is. |
 | Bundle format (`unkernel.initrd`, `unkernel.cmdline` custom sections) | **adapt** | `initrd` becomes a preloaded module (an md image or a tar), and `cmdline` becomes kenv. |
 | Linux `arch/wasm` (entry.S, traps.c, fault.c, tlb.c, wasi.c, irq.c, time.c, process.c) | **copy and adapt** | It maps onto FreeBSD's MD interfaces almost one to one (§3). Copy code freely; `sys/wasm` is GPL (§6). |
 | Linux drivers (kwblk, kwnet, kwfb, …) | **copy the protocol code, rewrite the KPI glue** | Onto GEOM `disk(9)`, `ifnet`, `vt_fb`, `evdev`, `sound(4)`, a FreeBSD `virtio` transport. |
@@ -314,6 +314,64 @@ FreeBSD's kernel build is `config(8)`, then `make` with `sys/conf/kern.*.mk`.
   the SDK) are sent as separate commits.
 - Build outputs go on `/Volumes/Optaine` (`KW_BUILD`-style override).
 
+### 3.10 Host channel: AF_VSOCK and kwtty
+
+unkernel's SDK reaches the guest over vsock: `vm.exec`, `vm.spawn` and
+`vm.connect` open a stream to the guest agent kwtty on port 1022, and the
+guest's tools connect to host services on CID 2 (9p 564, GL 1019, host
+commands 1020, WASI 1021). Its host side (`js/core/vsock.ts`) is used as
+it is; the guest side is new.
+
+- **Socket family.** FreeBSD has no AF_VSOCK, so we add one: `AF_VSOCK`
+  45 (a free number; Linux's 40 is FreeBSD's `AF_INET_SDP`) and
+  `<sys/vm_sockets.h>` with a FreeBSD `struct sockaddr_vm` (`svm_len`,
+  `svm_family`, then Linux's `svm_port`, `svm_cid` and `VMADDR_*`
+  constants). These MI header changes are a commit of their own. Only
+  `SOCK_STREAM`.
+- **Protocol and transport, one driver.** With a single transport the
+  socket layer and the transport stay in one driver, `sys/wasm/dev/kwvsock`,
+  shaped like Hyper-V's `hv_sock.c` (a protosw and `DOMAIN_SET`, bound
+  and connected lists under one lock) but on ordinary socket buffers:
+  sent data is appended to `so_snd` and leaves as packets while the
+  peer's credit allows; received data is appended to `so_rcv`, and
+  `pr_rcvd` advances `fwd_cnt` and returns credit. This avoids hv_sock's
+  own `soreceive`/`sosend`.
+- **Wire.** virtio-vsock stream packets through the imports
+  `wasm_driver_vsock_{init,send,rx_len,recv}` and IRQ 6, as unkernel's
+  Linux driver uses them: a 44-byte little-endian header (CIDs, ports,
+  `len`, `op`, `flags`, `buf_alloc`, `fwd_cnt`); guest CID 3, host CID 2;
+  REQUEST, RESPONSE, RST, SHUTDOWN, RW, CREDIT_UPDATE, CREDIT_REQUEST. A
+  packet the host refuses (`-EAGAIN`) stays at the head of the queue
+  until the next IRQ, in order. The guest never exceeds the host's credit
+  and answers CREDIT_REQUEST. Snapshot keep (`wasm_driver_vsock_keep`)
+  waits for snapshots.
+- **kwtty.** `guest/src/kwtty.c` (MIT) is portable C. Its FreeBSD port
+  replaces `pidfd_open` with kqueue `EVFILT_PROC`, `<linux/vm_sockets.h>`
+  with `<sys/vm_sockets.h>`, `<pty.h>` with `<libutil.h>`, and
+  `/proc/cmdline` with kenv. It is built in the world, as kwbox is, and
+  started by an rc.d script.
+- **Tests.** A test drives the guest from the SDK under Node: `vm.exec`
+  of a few commands (output, exit status, stdin), a pty session, and
+  `vm.connect` to a guest TCP port; plus a guest-initiated connection to
+  a host listener.
+
+### 3.11 The page's System panel and kernel log
+
+- **Kernel log.** unkernel's page splits the one console stream itself:
+  a line that starts with a `[ secs.usec]` timestamp, increasing, is the
+  kernel's (`js/core/console.ts`). Our console (`console.c`) already
+  separates the kernel's `cnputc` path from the tty's, so `cnputc`
+  prefixes each line; the page shows those lines in a log view and the
+  rest in the terminal.
+- **Settings.** Memory, network on or off, and the data disk (reset,
+  size) are page options kept in the browser and applied at the next
+  boot. The CPU count waits for SMP (Phase 5).
+- **System panel.** Host counters come from the SDK (`vm.stats()`). The
+  guest's come from one `vm.exec` of a short sh script every few seconds
+  while the panel is open: `sysctl` (`vm.loadavg`, `kern.cp_time`,
+  `vm.stats.vm`, `hw.physmem`), `df` and `ps`, where unkernel's page
+  reads Linux's `/proc`.
+
 ---
 
 ## 4. Phases
@@ -389,8 +447,11 @@ unkernel's abitest/kwtest ideas covers them as a FreeBSD test binary, plus
   kwsnd.
 - A `kwvirtio` transport under FreeBSD's virtio framework. With it, p9fs
   serves host directory mounts through unkernel's existing 9p host.
-- kwtty, exec and host commands over AF_VSOCK, either a new family or the
-  serial-channel alternative (see the Reuse map).
+- AF_VSOCK with the kwvsock transport, and kwtty (section 3.10): exec,
+  more terminals, `vm.connect`, host commands.
+- The page: settings (memory, network, data disk), the kernel log, and a
+  System panel (load, CPU, memory, disks, processes) sampled through
+  kwtty (section 3.11).
 
 **Exit:** the SDK's terminal sessions, mounts and disks work against
 FreeBSD, and the page boots in Chrome and Firefox.
@@ -415,7 +476,7 @@ FreeBSD, and the page boots in Chrome and Firefox.
 | FreeBSD assumes preemption and IPIs (sched, `smp_rendezvous`, epoch) | Medium | UP first without PREEMPTION. Epoch (`epoch_wait`) and `taskqueue_drain` already work on UP builds. |
 | ID-register or ABI drift between kwemu's Linux view and FreeBSD/arm64 | Low | A test binary comparing `elf_aux_info` and `mrs` output with real FreeBSD/arm64 under qemu. |
 | Kernel built from main (16) with a 15.x userland | Low | `COMPAT_FREEBSD14/15`; or cross-build world from the same tree (`make.py TARGET=arm64`). |
-| No AF_VSOCK in FreeBSD | Medium for SDK features | A small vsock family, or the serial channel. |
+| No AF_VSOCK in FreeBSD | Medium for SDK features | A vsock family of our own (section 3.10). |
 
 ---
 

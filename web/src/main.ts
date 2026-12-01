@@ -27,14 +27,39 @@ import { resetDataDisk } from "../../unkernel/js/web/disk.ts";
 // Relative to the page, so the site can live under a path (GitHub Pages).
 const KERNEL = new URL("kernel.wasm", location.href);
 const ROOT = new URL("minimal.uzip", location.href);
-const MEMORY_MIB = 1024;
+// The settings dialog's choices, kept in the browser and applied at the next
+// boot; ?net=0 turns the network off for one load.
+interface Settings { mem: number; net: boolean; keep: boolean }
+const SETTINGS_KEY = "fbsd-unkernel-settings";
+const MEMORY_CHOICES = [512, 1024, 2048, 3072];
+function loadSettings(): Settings {
+	const d: Settings = { mem: 1024, net: true, keep: true };
+	try {
+		const s = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}") as Partial<Settings>;
+		return {
+			mem: MEMORY_CHOICES.includes(s.mem as number) ? (s.mem as number) : d.mem,
+			net: typeof s.net === "boolean" ? s.net : d.net,
+			keep: typeof s.keep === "boolean" ? s.keep : d.keep,
+		};
+	} catch {
+		return d;
+	}
+}
+function saveSettings(s: Settings) {
+	try {
+		localStorage.setItem(SETTINGS_KEY, JSON.stringify(s));
+	} catch {
+		/* Not kept: this load still uses them. */
+	}
+}
+let settings = loadSettings();
 const DATA_DISK = "fbsd-kwdata";
 // The browser keeps only the blocks written. A saved smaller disk grows to
 // this size, and rc.d/kwdata grows its file system.
 const DATA_DISK_SIZE = 8 * 1024 * 1024 * 1024;
 const SHELL_PROMPT = "root@freebsd-unkernel:~ #";
 const WISP = "wss://wisp.deglitch.com/";
-const NET = new URLSearchParams(location.search).get("net") !== "0";
+const NET_OFF = new URLSearchParams(location.search).get("net") === "0";
 
 const $ = (id: string) => document.getElementById(id)!;
 const dot = $("dot");
@@ -60,6 +85,8 @@ term.loadAddon(fit);
 term.open($("term"));
 fit.fit();
 addEventListener("resize", () => fit.fit());
+// The guest's console tty follows the terminal's size (programs get SIGWINCH).
+term.onResize(({ cols, rows }) => vm?.resize(cols, rows));
 
 function supported(): string | null {
 	const w = WebAssembly as unknown as Record<string, unknown>;
@@ -108,7 +135,7 @@ let busy = false;
 function setBusy(b: boolean) {
 	busy = b;
 	rebootButton.disabled = b;
-	resetButton.disabled = b || !diskOwned;
+	resetButton.disabled = b || !diskOwned || !settings.keep;
 }
 
 async function boot() {
@@ -119,7 +146,7 @@ async function boot() {
 	let owned = false;
 	try {
 		const platform = webPlatform(KERNEL);
-		owned = await ownDataDisk();
+		owned = settings.keep && await ownDataDisk();
 		vm = await createKernelOn(platform, {
 			kernel: KERNEL,
 			worker: true,
@@ -131,9 +158,10 @@ async function boot() {
 					backend: "opfs" as const,
 				}] : []),
 			],
-			...(NET ? { net: { kind: "net" as const, backend: { kind: "wisp" as const, servers: WISP } } } : {}),
+			...(settings.net && !NET_OFF ? { net: { kind: "net" as const, backend: { kind: "wisp" as const, servers: WISP } } } : {}),
 			cmdline: "vfs.root.mountfrom=ufs:/dev/kwblk0.uzip",
-			memoryMiB: MEMORY_MIB,
+			memoryMiB: settings.mem,
+			consoleSize: { cols: term.cols, rows: term.rows },
 			onProgress: (p) => setStatus(progressText(p)),
 		});
 	} catch (e) {
@@ -142,8 +170,12 @@ async function boot() {
 		setBusy(false);
 		return;
 	}
-	if (!owned)
-		term.write("\x1b[33mAnother tab has the data disk: changes made here are not kept.\x1b[0m\r\n");
+	// A resize while the kernel downloaded and started is not lost.
+	vm.resize(term.cols, term.rows);
+	const unkept = !settings.keep ? "Changes are not kept (Settings)." :
+	    !owned ? "Another tab has the data disk: changes made here are not kept." : "";
+	if (unkept)
+		term.write(`\x1b[33m${unkept}\x1b[0m\r\n`);
 
 	const decoder = new TextDecoder();
 	let seen = "";
@@ -154,7 +186,7 @@ async function boot() {
 		seen = (seen + decoder.decode(bytes, { stream: true })).slice(-200);
 		if (seen.includes(SHELL_PROMPT)) {
 			answered = true;
-			setStatus(`Multi-user${owned ? "" : " (another tab has the data disk: changes are not kept)"}, booted in ${((performance.now() - t0) / 1000).toFixed(1)} s`, "ok");
+			setStatus(`Multi-user${unkept ? " (changes are not kept)" : ""}, booted in ${((performance.now() - t0) / 1000).toFixed(1)} s`, "ok");
 			term.focus();
 		}
 	});
@@ -164,7 +196,12 @@ async function boot() {
 	}
 	setBusy(false);
 
-	const r = await vm.exited;
+	// A restart (settings, reset) stops this kernel and boots another; this
+	// one's exit then reports nothing.
+	const self = vm;
+	const r = await self.exited;
+	if (vm !== self)
+		return;
 	vm = null;
 	setStatus(`Kernel exited: ${r.reason}`, r.code === 0 || r.kind === "halt" ? "idle" : "err");
 	term.write(`\r\n\x1b[2m[kernel exited: ${r.reason}]\x1b[0m\r\n`);
@@ -195,12 +232,53 @@ async function showSource() {
 }
 void showSource();
 
+// Stop the running kernel, if any, for a restart: its boot() reports
+// nothing more (vm is no longer it).
+async function stopKernel(reason: string) {
+	const k = vm;
+	if (!k)
+		return;
+	vm = null;
+	setStatus("Stopping");
+	try {
+		await k.stop({ reason });
+	} catch {
+		/* Already exited. */
+	}
+}
+
 rebootButton.addEventListener("click", () => {
 	if (vm) vm.write("reboot\r");
 	else void boot();
 });
 
 $("about-open").addEventListener("click", () => about.showModal());
+
+// Settings: shown with the current choices; "Save and reboot" keeps them
+// and boots again with them (stopping the kernel, as a reset does).
+const settingsDialog = $("settings") as HTMLDialogElement;
+const setMem = $("set-mem") as HTMLSelectElement;
+const setNet = $("set-net") as HTMLInputElement;
+const setKeep = $("set-keep") as HTMLInputElement;
+$("settings-open").addEventListener("click", () => {
+	setMem.value = String(settings.mem);
+	setNet.checked = settings.net;
+	setKeep.checked = settings.keep;
+	($("settings-apply") as HTMLButtonElement).disabled = busy;
+	// Escape leaves returnValue as the last close set it.
+	settingsDialog.returnValue = "";
+	settingsDialog.showModal();
+});
+settingsDialog.addEventListener("close", async () => {
+	term.focus();
+	if (settingsDialog.returnValue !== "apply" || busy)
+		return;
+	settings = { mem: Number(setMem.value), net: setNet.checked, keep: setKeep.checked };
+	saveSettings(settings);
+	setBusy(true);
+	await stopKernel("settings changed");
+	void boot();
+});
 about.addEventListener("close", () => term.focus());
 
 // Erase the data disk and boot on a blank one. Only the tab that owns the
@@ -212,10 +290,7 @@ resetButton.addEventListener("click", async () => {
 	if (!confirm("Erase the data disk (your /etc changes, /root, /home, /usr/local and /var) and boot again?"))
 		return;
 	setBusy(true);
-	if (vm) {
-		setStatus("Stopping");
-		await vm.stop({ reason: "data disk reset" });
-	}
+	await stopKernel("data disk reset");
 	setStatus("Erasing the data disk");
 	let error: unknown;
 	for (let i = 0; i < 20; i++) {

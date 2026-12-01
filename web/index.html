@@ -17,6 +17,7 @@
 	<div class="status"><span class="dot" id="dot"></span><span id="status">Starting</span></div>
 	<div class="actions">
 		<button id="about-open" type="button"><span class="long">How it works</span><span class="short">About</span></button>
+		<button id="settings-open" type="button" title="Settings" aria-label="Settings"><span class="long">Settings</span><span class="short">&#9881;</span></button>
 		<button id="reset" type="button" disabled title="Erase the data disk: /etc changes, /root, /home, /usr/local and /var">Reset<span class="long"> disk</span></button>
 		<button id="reboot" type="button" disabled>Reboot</button>
 	</div>
@@ -39,6 +40,26 @@
 	network goes through a relay.
 	<span id="source"></span>
 </footer>
+<dialog id="settings" aria-labelledby="settings-title">
+	<form method="dialog" id="settings-form">
+		<h2 id="settings-title">Settings</h2>
+		<p class="hint">Applied when the system boots again.</p>
+		<label class="row">Memory
+			<select id="set-mem">
+				<option value="512">512 MB</option>
+				<option value="1024">1 GB</option>
+				<option value="2048">2 GB</option>
+				<option value="3072">3 GB</option>
+			</select>
+		</label>
+		<label class="row"><input type="checkbox" id="set-net"> Network (through the relay)</label>
+		<label class="row"><input type="checkbox" id="set-keep"> Keep changes in this browser (the data disk; turned off, it is left as it is, not erased)</label>
+		<div class="buttons">
+			<button type="submit" value="cancel">Cancel</button>
+			<button type="submit" value="apply" id="settings-apply">Save and reboot</button>
+		</div>
+	</form>
+</dialog>
 <dialog id="about" aria-labelledby="about-title">
 	<form method="dialog" class="close"><button type="submit">Close</button></form>
 	<h2 id="about-title">How it works</h2>

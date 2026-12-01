@@ -1,0 +1,118 @@
+#!/bin/sh
+#
+# SPDX-License-Identifier: BSD-2-Clause
+#
+# Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com>
+#
+# PROVIDE: kwdata
+# REQUIRE: sysctl
+# BEFORE: hostid hostid_save mountcritlocal
+# KEYWORD: nojail
+#
+# The writable layer of the unkernel distro image, whose root is read-only.
+# /data is the data disk (kwdata_dev, the second host disk), and /usr/local,
+# /root, /home and /var are directories on it (nullfs); /etc is a union of
+# the image's files and the changed ones, kept in /data/etc (unionfs).
+#
+# A blank disk (zeros up to the end of the last place a UFS superblock is
+# looked for) gets a new file system with 4 KiB blocks (docs/design-kva.md);
+# a disk with anything else on it is never formatted.  Without a usable data
+# disk /data is a tmpfs: the same layout, writable, but nothing persists.
+
+. /etc/rc.subr
+
+name="kwdata"
+desc="Writable layer on the unkernel data disk"
+rcvar="kwdata_enable"
+start_cmd="kwdata_start"
+stop_cmd=":"
+
+# SBLOCK_PIGGY (256 KiB) plus SBLOCKSIZE (8 KiB): every UFS superblock
+# location, the partition tables and the other file systems' labels.
+KWDATA_PROBE=270336
+
+# The mounts this run made, newest first, for kwdata_undo.
+kwdata_mounts=""
+
+kwdata_mount()
+{
+	mount "$@" || return 1
+	eval kwdata_mounts=\"\${$#} \${kwdata_mounts}\"
+}
+
+kwdata_undo()
+{
+	local m
+
+	for m in ${kwdata_mounts}; do
+		umount "${m}"
+	done
+	kwdata_mounts=""
+}
+
+# Mount the data disk dev on /data, making a file system on it if blank.
+kwdata_disk()
+{
+	local dev
+
+	dev=$1
+	[ -c "${dev}" ] || return 1
+	if cmp -s -n ${KWDATA_PROBE} "${dev}" /dev/zero; then
+		echo "kwdata: new file system on blank ${dev}"
+		# One page per block: without an MMU a buffer spanning
+		# several pages can be mapped only if they are contiguous.
+		newfs -U -b 4096 -f 4096 -L kwdata "${dev}" > /dev/null ||
+		    return 1
+	fi
+	fsck_ufs -p "${dev}" || fsck_ufs -y "${dev}" || return 1
+	kwdata_mount -o rw "${dev}" /data
+}
+
+# Put the layer on the mounted /data.
+kwdata_layer()
+{
+	mkdir -p /data/etc /data/var /data/usr/local /data/root /data/home ||
+	    return 1
+	# The first use seeds root's home from the image.
+	if [ ! -e /data/root/.kwdata ]; then
+		cp -Rp /root/. /data/root/ && touch /data/root/.kwdata ||
+		    return 1
+	fi
+	kwdata_mount -t nullfs /data/usr/local /usr/local &&
+	kwdata_mount -t nullfs /data/root /root &&
+	kwdata_mount -t nullfs /data/home /home &&
+	kwdata_mount -t nullfs /data/var /var &&
+	kwdata_mount -t unionfs /data/etc /etc
+}
+
+kwdata_start()
+{
+	if mount -p | awk '$2 == "/data" { found = 1 } END { exit !found }'
+	then
+		return 0
+	fi
+	if kwdata_disk "${kwdata_dev}" && kwdata_layer; then
+		echo "kwdata: changes persist on ${kwdata_dev}"
+	else
+		kwdata_undo
+		[ -c "${kwdata_dev}" ] &&
+		    warn "kwdata: cannot use ${kwdata_dev}; changes will not persist"
+		if ! kwdata_mount -t tmpfs tmpfs /data || ! kwdata_layer; then
+			kwdata_undo
+			warn "kwdata: no writable layer"
+			mount -t tmpfs tmpfs /var
+			return 1
+		fi
+	fi
+	# /etc/rc read rc.conf before /etc had the kept changes: have it read
+	# it again (its SIGALRM handler), when booting.
+	[ -n "${_boot}" ] && kill -ALRM $$
+	return 0
+}
+
+load_rc_config $name
+
+: ${kwdata_enable:="YES"}
+: ${kwdata_dev:="/dev/kwblk1"}
+
+run_rc_command "$1"

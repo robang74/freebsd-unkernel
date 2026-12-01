@@ -1,0 +1,4 @@
+# The root is a read-only image (geom_uzip on kwblk0); /etc/rc.d/kwdata
+# adds the writable layer (the data disk, or a tmpfs /var).
+/dev/kwblk0.uzip	/	ufs	ro		0	0
+tmpfs			/tmp	tmpfs	rw,mode=1777	0	0

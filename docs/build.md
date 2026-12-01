@@ -60,10 +60,18 @@ builds are incremental.
 `scripts/mkroot.sh` makes the initrd from kwbox (all names are links in
 `/bin`; `/sbin`, `/usr/bin` and `/usr/sbin` link to it) and the test
 programs. `scripts/mkdistro.sh` installs `FreeBSD-set-minimal` into a
-root with `pkg` (as root on the build host), configures it for a
-read-only root (tmpfs `/tmp` and `/var`, root logged in on the console)
-and makes `minimal.uzip`: UFS with 4 KiB blocks, compressed by mkuzip
-with zstd. Boot it with
+root with `pkg` (as root on the build host), adds the configuration in
+`distro/` (rc.conf, fstab, the pkg repositories, root logged in on the
+console, and `rc.d/kwdata`, the writable layer) and makes `minimal.uzip`:
+UFS with 4 KiB blocks, compressed by mkuzip with zstd. Boot it with
 
     scripts/kboot.sh --disk /Volumes/Optaine/fbsd-unkernel/distro/minimal.uzip:ro \
-        --append "vfs.root.mountfrom=ufs:/dev/kwblk0.uzip"
+        --disk data.img --append "vfs.root.mountfrom=ufs:/dev/kwblk0.uzip"
+
+`data.img` is the data disk (`mkfile -n 4g data.img` makes a blank one):
+`kwdata` formats a blank disk (4 KiB blocks) and mounts it on `/data`,
+with `/usr/local`, `/root`, `/home` and `/var` on it (nullfs) and `/etc`
+a union of the image's files and the changed ones (unionfs). Without it
+`/var` is a tmpfs and nothing persists. `KB_NET=1` adds the network, for
+`pkg install`; `scripts/test-pkg.sh` installs python3 and checks that it
+persists across a reboot.

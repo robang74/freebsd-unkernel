@@ -20,7 +20,7 @@ the plan, the build and test scripts and the boot page:
 - `scripts/`: `kbuild.sh` (build), `kboot.sh` (boot under Node),
   `mkworld.sh` (the arm64 world, its packages and kwbox), `mkroot.sh`
   (the kwbox initrd), `mkdistro.sh` (the minimal image), `test-shell.sh`,
-  `test-kwblk.sh` and `test-distro.sh` (the tests), `web.sh` and
+  `test-kwblk.sh`, `test-distro.sh` and `test-pkg.sh` (the tests), `web.sh` and
   `deploy-pages.sh` (the page).
 - `web/`: the boot page.
 
@@ -30,7 +30,10 @@ binary) from a tarfs initrd, where `tests/fbtest.c` (fork, exec, signals
 and the signal frame, mmap, COW, libthr threads) passes
 (`scripts/test-shell.sh`), and multi-user through rc to a root login on
 the minimal pkgbase image (UFS in geom_uzip on a host disk;
-`scripts/test-distro.sh`). Networking to the outside is next.
+`scripts/test-distro.sh`). With the host's network (kwnet) and a data
+disk for the writable layer, `pkg install python3` works and persists
+across reboots (`scripts/test-pkg.sh`, the Phase 3 exit test). The page
+keeps its data disk in the browser (OPFS); it has no network yet.
 
 ## License
 

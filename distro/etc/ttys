@@ -1,0 +1,3 @@
+# The system console is unkernel's (kwcons); root logs in automatically.
+console	none				unknown	off secure
+kwcons	"/usr/libexec/getty al.Pc"	xterm	on  secure

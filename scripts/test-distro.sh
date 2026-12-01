@@ -29,7 +29,7 @@ python3 -m http.server -b 127.0.0.1 -d "$SRV" "$PORT" >/dev/null 2>&1 &
 SRVPID=$!
 sleep 1
 kill -0 $SRVPID 2>/dev/null || { echo "http server on port $PORT failed" >&2; exit 1; }
-trap 'kill $SRVPID 2>/dev/null; wait $SRVPID 2>/dev/null; rm -rf "$SRV"' EXIT
+trap 'rc=$?; kill $SRVPID 2>/dev/null; wait $SRVPID 2>/dev/null; rm -rf "$SRV"; exit $rc' EXIT
 
 # Wait (at most $2 seconds) until the log has a line matching $1.
 await() {
@@ -59,7 +59,7 @@ feed | KB_NET=1 timeout 1000 "$TOP/scripts/kboot.sh" --timeout 980 \
 
 fail=0
 for want in '^uname=FreeBSD 16' '/dev/kwblk0.uzip on / (ufs, local, read-only)' \
-    'tmpfs on /var' '^boot-ok' '^bytes= *[1-9]' "^net-md5=$WANT" \
+    'tmpfs on /data' '^boot-ok' '^bytes= *[1-9]' "^net-md5=$WANT" \
     'inet 10.0.2.15' 'All buffers synced' \
     'kernel exited: .*(code 0)'; do
 	if ! grep -aq -- "$want" "$LOG"; then

@@ -4,8 +4,8 @@
 #
 # Build the distro image: FreeBSD-set-minimal from the packages mkworld.sh
 # built (16-CURRENT, our tree) installed on the build host into a root,
-# configured for a read-only root on unkernel (tmpfs /tmp and /var, root
-# autologin on the kwcons console), made into UFS with page-sized blocks
+# configured for a read-only root on unkernel (distro/: a writable layer on
+# the data disk, root autologin on the kwcons console), made into UFS with page-sized blocks
 # (every buffer one page; docs/design-kva.md) and compressed with mkuzip
 # (zstd; geom_uzip decompresses on demand).
 #   scripts/mkdistro.sh   -> /Volumes/Optaine/fbsd-unkernel/distro/minimal.uzip
@@ -23,6 +23,7 @@ OUT=/Volumes/Optaine/fbsd-unkernel/distro
 LOG=/Volumes/Optaine/fbsd-unkernel/logs/mkdistro.log
 mkdir -p "$OUT" "$(dirname "$LOG")"
 
+rsync -a --delete -e "$SSH" "$TOP/distro/" "$HOST:fbsd-unkernel/world/overlay/"
 if ! $SSH "$HOST" sh -s > "$LOG" 2>&1 <<'EOT'
 set -eu
 B=$HOME/fbsd-unkernel/world
@@ -45,30 +46,15 @@ sudo pkg -o ABI=FreeBSD:16:aarch64 -o REPOS_DIR="$P/repos" \
     -o IGNORE_OSVERSION=yes -o ASSUME_ALWAYS_YES=yes \
     -r "$R" install -r local FreeBSD-set-minimal
 
-sudo sh -c "cat > $R/etc/fstab" <<'EOF2'
-# The root is a read-only image (geom_uzip on kwblk0); /tmp and /var are
-# memory (rc populates /var).
-/dev/kwblk0.uzip	/	ufs	ro	0	0
-tmpfs			/tmp	tmpfs	rw,mode=1777	0	0
-tmpfs			/var	tmpfs	rw	0	0
-EOF2
-sudo sh -c "cat > $R/etc/rc.conf" <<'EOF2'
-hostname="freebsd-unkernel"
-ifconfig_kwnet0="SYNCDHCP"
-root_rw_mount="NO"
-sendmail_enable="NONE"
-cron_enable="NO"
-dumpdev="NO"
-entropy_boot_file="NO"
-entropy_file="NO"
-update_motd="NO"
-EOF2
-sudo sh -c "cat > $R/etc/ttys" <<'EOF2'
-# The system console is unkernel's (kwcons); root logs in automatically.
-console	none				unknown	off secure
-kwcons	"/usr/libexec/getty al.Pc"	xterm	on  secure
-EOF2
-# dhclient writes resolv.conf through the link, onto the tmpfs /var.
+# The configuration (distro/ in the repository): fstab, rc.conf, ttys,
+# the pkg repositories and rc.d/kwdata, the writable layer.
+(cd "$B/overlay" && find . -type f) | while read -r f; do
+	sudo install -o root -g wheel -m 644 "$B/overlay/$f" "$R/$f"
+done
+sudo chmod 555 "$R/etc/rc.d/kwdata"
+# Mount points of the writable layer.
+sudo mkdir -p "$R/data" "$R/usr/local" "$R/home"
+# dhclient writes resolv.conf through the link, into /var (rc.d/kwdata).
 sudo ln -sf ../var/run/resolv.conf "$R/etc/resolv.conf"
 
 cd "$B"

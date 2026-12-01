@@ -5,17 +5,25 @@
 // console to a terminal. The root is the minimal distro image
 // (scripts/mkdistro.sh: UFS in geom_uzip), a read-only disk read lazily
 // with HTTP range requests; the kernel boots multi-user through rc, and
-// root is logged in on the console.
+// root is logged in on the console. The kernel runs in a Web Worker, which
+// lets the second disk, the data disk, live in the origin private file
+// system (OPFS: written through, no write cache): the guest's rc.d/kwdata
+// formats it on first use and keeps /etc changes, /root, /home, /usr/local
+// and /var on it, so they survive a reload. One tab at a time owns it;
+// another tab boots without it, and nothing it changes is kept.
 
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
-import { createKernelOn, type BootProgress, type KernelInstance } from "../../unkernel/js/core/instance.ts";
+import { createKernelOn, type BootProgress, type KernelHandle } from "../../unkernel/js/core/instance.ts";
 import { webPlatform } from "../../unkernel/js/web/platform.ts";
+import { kwsparseHeader } from "../../unkernel/js/core/kwsparse.ts";
 
 // Relative to the page, so the site can live under a path (GitHub Pages).
 const KERNEL = new URL("kernel.wasm", location.href);
 const ROOT = new URL("minimal.uzip", location.href);
 const MEMORY_MIB = 1024;
+const DATA_DISK = "fbsd-kwdata";
+const DATA_DISK_SIZE = 2 * 1024 * 1024 * 1024;
 const SHELL_PROMPT = "root@freebsd-unkernel:~ #";
 
 const $ = (id: string) => document.getElementById(id)!;
@@ -64,23 +72,49 @@ function progressText(p: BootProgress): string {
 	}
 }
 
-let vm: KernelInstance | null = null;
+let vm: KernelHandle | null = null;
 let inputHooked = false;
+
+// Whether this tab owns the data disk. Once taken, the lock is held until
+// the page goes away (the callback's promise never settles), so a reboot
+// in the same tab keeps the disk; a tab that did not get it tries again
+// at its next boot.
+let diskOwned = false;
+async function ownDataDisk(): Promise<boolean> {
+	if (diskOwned || !navigator.locks?.request) return diskOwned;
+	diskOwned = await new Promise<boolean>((resolve) => {
+		navigator.locks.request(`kwdisk:${DATA_DISK}`, { ifAvailable: true }, (lock) => {
+			resolve(lock !== null);
+			return lock ? new Promise<void>(() => {}) : undefined;
+		}).catch(() => resolve(false));
+	});
+	return diskOwned;
+}
 
 async function boot() {
 	rebootButton.disabled = true;
 	term.reset();
 	setStatus("Downloading");
 	const t0 = performance.now();
+	let owned = false;
 	try {
 		const platform = webPlatform(KERNEL);
-		vm = (await createKernelOn(platform, {
+		owned = await ownDataDisk();
+		vm = await createKernelOn(platform, {
 			kernel: KERNEL,
-			disks: [{ kind: "http", url: ROOT.href, readOnly: true }],
+			worker: true,
+			disks: [
+				{ kind: "http", url: ROOT.href, readOnly: true },
+				...(owned ? [{
+					kind: "data" as const, name: DATA_DISK, size: DATA_DISK_SIZE,
+					template: kwsparseHeader(DATA_DISK_SIZE, 4096, []),
+					backend: "opfs" as const,
+				}] : []),
+			],
 			cmdline: "vfs.root.mountfrom=ufs:/dev/kwblk0.uzip",
 			memoryMiB: MEMORY_MIB,
 			onProgress: (p) => setStatus(progressText(p)),
-		})) as KernelInstance;
+		});
 	} catch (e) {
 		setStatus("Boot failed", "err");
 		term.write(`\r\n\x1b[31m${String(e)}\x1b[0m\r\n`);
@@ -97,7 +131,7 @@ async function boot() {
 		seen = (seen + decoder.decode(bytes, { stream: true })).slice(-200);
 		if (seen.includes(SHELL_PROMPT)) {
 			answered = true;
-			setStatus(`Multi-user, booted in ${((performance.now() - t0) / 1000).toFixed(1)} s`, "ok");
+			setStatus(`Multi-user${owned ? "" : " (another tab has the data disk: changes are not kept)"}, booted in ${((performance.now() - t0) / 1000).toFixed(1)} s`, "ok");
 			term.focus();
 		}
 	});

@@ -90,11 +90,13 @@
   bios; nop, eli, label, mirror and others do not. Bounce through a
   contiguous buffer there instead of failing, so every class works.
 
+- [Medium] `sys/kern/vfs_bio.c` a mapped buffer of several pages gets
+  contiguous pages only when none is resident yet; otherwise
+  `bpmap_qenter()` panics. Images and the data disk use 4 KiB blocks, but
+  a UFS with larger blocks attached by hand can panic the kernel. Refuse
+  such a mount under `VM_KVA_FLAT` (`ffs_mountfs`), or bounce.
+
 ## Distro image (`scripts/mkdistro.sh`)
 
-- [Medium] the root is read-only and `/etc` is not writable: rc cannot
-  store `/etc/hostid` (a new host UUID every boot) and nothing in `/etc`
-  can be changed. Comes with the writable layer (a UFS data disk, or
-  unionfs over `/etc`).
 - [Low] the minimal set includes `/rescue` (18 MB uncompressed, of a
   339 MB root); kwbox covers it.

@@ -17,6 +17,7 @@
 	<div class="status"><span class="dot" id="dot"></span><span id="status">Starting</span></div>
 	<div class="actions">
 		<button id="about-open" type="button"><span class="long">How it works</span><span class="short">About</span></button>
+		<button id="system-open" type="button" title="Load, memory, disks and processes"><span class="long">System</span><span class="short">Sys</span></button>
 		<button id="klog-open" type="button" title="Kernel messages"><span class="long">Kernel log</span><span class="short">Log</span></button>
 		<button id="settings-open" type="button" title="Settings" aria-label="Settings"><span class="long">Settings</span><span class="short">&#9881;</span></button>
 		<button id="reset" type="button" disabled title="Erase the data disk: /etc changes, /root, /home, /usr/local and /var">Reset<span class="long"> disk</span></button>
@@ -41,6 +42,20 @@
 	network goes through a relay.
 	<span id="source"></span>
 </footer>
+<dialog id="system" aria-labelledby="system-title">
+	<form method="dialog" class="close"><button type="submit">Close</button></form>
+	<h2 id="system-title">System</h2>
+	<p id="sys-summary" class="hint"></p>
+	<p id="sys-status" class="hint"></p>
+	<div id="sys-meters"></div>
+	<div class="procs-head"><h3>Processes</h3><span id="sys-count" class="hint"></span></div>
+	<div class="procs-wrap">
+		<table class="procs">
+			<thead><tr><th class="n">PID</th><th>User</th><th class="n">CPU%</th><th class="n">RSS</th><th>State</th><th class="n">Time</th><th>Command</th></tr></thead>
+			<tbody id="sys-procs"></tbody>
+		</table>
+	</div>
+</dialog>
 <dialog id="klog" aria-labelledby="klog-title">
 	<form method="dialog" class="close"><button type="submit">Close</button></form>
 	<h2 id="klog-title">Kernel log</h2>

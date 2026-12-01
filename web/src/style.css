@@ -77,6 +77,24 @@ dialog a { color: var(--text); }
 dialog .close { float: right; margin: -4px -8px 0 8px; }
 #settings { max-width: 420px; }
 #klog { width: min(960px, calc(100vw - 32px)); }
+#system { width: min(960px, calc(100vw - 32px)); }
+#system .hint { color: var(--muted); margin: 4px 0; }
+#sys-meters { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px 24px; margin: 14px 0; }
+.meter-head { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; }
+.meter-value { color: var(--muted); font-variant-numeric: tabular-nums; }
+.meter-track { display: flex; height: 8px; margin: 6px 0 4px; background: var(--line); border-radius: 4px; overflow: hidden; }
+.meter-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 11px; color: var(--muted); }
+.seg.c1, .key.c1::before { background: #e5343a; }
+.seg.c2, .key.c2::before { background: #f0a23b; }
+.seg.c3, .key.c3::before { background: #5b8def; }
+.key::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 4px; vertical-align: 0; }
+.procs-head { display: flex; align-items: baseline; gap: 10px; }
+.procs-wrap { max-height: 45vh; overflow: auto; border: 1px solid var(--line); border-radius: 6px; }
+.procs { width: 100%; border-collapse: collapse; font: 12px/1.4 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+.procs th { position: sticky; top: 0; background: var(--bg); text-align: left; font-weight: 600; padding: 4px 8px; border-bottom: 1px solid var(--line); }
+.procs td { padding: 2px 8px; white-space: nowrap; }
+.procs .n { text-align: right; font-variant-numeric: tabular-nums; }
+.procs td.cmd { white-space: normal; word-break: break-all; min-width: 200px; }
 #klog-view { margin: 12px 0 0; height: min(70vh, 640px); overflow: auto; font: 12px/1.45 ui-monospace, "SF Mono", Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-all; color: var(--text); background: #0b0d10; border: 1px solid var(--line); border-radius: 6px; padding: 10px; }
 #settings .hint { color: var(--muted); }
 #settings .row { display: flex; align-items: center; gap: 10px; margin: 12px 0; }
@@ -111,4 +129,8 @@ footer a { color: var(--text); }
 	button { padding: 5px 8px; }
 	main { padding: 8px 6px; }
 	footer { display: none; }
+}
+/* A phone has room for the buttons and the logo, not the title. */
+@media (max-width: 480px) {
+	h1 { display: none; }
 }

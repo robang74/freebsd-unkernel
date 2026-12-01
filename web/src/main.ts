@@ -24,6 +24,7 @@ import { webPlatform } from "../../unkernel/js/web/platform.ts";
 import { kwsparseHeader } from "../../unkernel/js/core/kwsparse.ts";
 import { resetDataDisk } from "../../unkernel/js/web/disk.ts";
 import { ConsoleRouter } from "../../unkernel/js/core/console.ts";
+import { setupSystemPanel } from "./system-panel.ts";
 
 // Relative to the page, so the site can live under a path (GitHub Pages).
 const KERNEL = new URL("kernel.wasm", location.href);
@@ -115,7 +116,8 @@ function progressText(p: BootProgress): string {
 let vm: KernelHandle | null = null;
 // Each boot's number: output of a kernel stopped for a restart is dropped.
 let bootGen = 0;
-// FreeBSD's serious kernel messages (the router's IMPORTANT knows Linux's).
+// FreeBSD's serious kernel messages. The router's own (info.important) are
+// Linux's, and its "WARNING:" matches harmless FreeBSD boot messages.
 // A panic is not among them: the kernel holds the console then and writes
 // it unstamped, so it is in the terminal anyway.
 const KERNEL_IMPORTANT = /was killed:|out of swap|failed to reclaim memory/;
@@ -166,10 +168,10 @@ async function boot() {
 	klogClear();
 	const gen = ++bootGen;
 	const router = new ConsoleRouter({
-		onKernelLine: (line, info) => {
+		onKernelLine: (line) => {
 			if (gen !== bootGen) return;
 			klogAdd(line);
-			if (info.important || KERNEL_IMPORTANT.test(line.replace(/^\[[^\]]*\] /, "")))
+			if (KERNEL_IMPORTANT.test(line.replace(/^\[[^\]]*\] /, "")))
 				term.write(`\x1b[31m${line}\x1b[0m\r\n`);
 		},
 		onUserOutput: (text) => {
@@ -298,6 +300,7 @@ $("klog-open").addEventListener("click", () => {
 	klogView.scrollTop = klogView.scrollHeight;
 });
 klogDialog.addEventListener("close", () => term.focus());
+setupSystemPanel(() => vm, () => term.focus());
 
 // Settings: shown with the current choices; "Save and reboot" keeps them
 // and boots again with them (stopping the kernel, as a reset does).

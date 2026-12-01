@@ -382,11 +382,13 @@ it is; the guest side is new.
 - **Settings.** Memory, network on or off, and the data disk (reset,
   size) are page options kept in the browser and applied at the next
   boot. The CPU count waits for SMP (Phase 5).
-- **System panel.** Host counters come from the SDK (`vm.stats()`). The
-  guest's come from one `vm.exec` of a short sh script every few seconds
-  while the panel is open: `sysctl` (`vm.loadavg`, `kern.cp_time`,
-  `vm.stats.vm`, `hw.physmem`), `df` and `ps`, where unkernel's page
-  reads Linux's `/proc`.
+- **System panel.** One `vm.exec` of a short sh script
+  (`web/src/sysinfo.ts`) every 3 s while the panel is open, as `nobody`,
+  stopped after 10 s or when the panel closes: `sysctl` (`vm.loadavg`,
+  `kern.cp_time`, `vm.stats.vm`, `kern.boottime`) and the libxo JSON of
+  `df`, `netstat -i` and `ps`, where unkernel's page reads Linux's
+  `/proc`. The script's own processes are left out of the list; CPU and
+  network rates come from two samples of one boot.
 
 ---
 

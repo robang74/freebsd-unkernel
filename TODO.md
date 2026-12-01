@@ -233,11 +233,6 @@
   state that anyone can read from the artifact. Restart the daemons in
   `kwfirstrun`, or give libc a reseed generation in the shared page
   (`RANDOM_FENESTRASX`).
-- [Medium] `scripts/deploy-pages.sh` the unkernel commits for snapshots
-  (the build_id fingerprint, the refusal of an empty one) are local to
-  this checkout, and deploy refuses an unkernel commit that is not in
-  `origin` (pithings/unkernel). Publish them (a public fork, or upstream)
-  and point deploy at that repository.
 - [Low] `unkernel/js/core/wasi.ts` `fd_write` to stderr decodes the whole
   iovec before keeping its last 4 KiB: a kernel that writes a length near
   its memory size (a garbage `wasm_panic()` message) makes the host copy
@@ -246,6 +241,27 @@
   does not match allocates the snapshot's memory and instantiates the
   module before `loadSnapshot()` refuses it; with a build id the check
   needs only the module and could come first.
+- [Medium] `sys/kern/kern_umtx.c` and the socket and tty layers: besides
+  the six restart sites of PLAN.md section 3.12, a park makes untimed umtx
+  waits (`do_wait`, `do_cv_wait`) and timed ones (`do_lock_umutex`,
+  `do_sem_wait`, `do_sem2_wait`), `thr_suspend()` and `aio_waitcomplete()`
+  return EINTR, and restarts `SO_RCVTIMEO`/`SO_SNDTIMEO`, tty `VTIME` and
+  bpf read timeouts from the start, so with frequent cycles they never
+  fire. Consider keeping the deadline in the sleep itself (`_sleep()`,
+  `sleepq_set_timeout()`) instead of per call site.
+- [Low] `sys/wasm/wasm/park.c` a multithreaded process that starts
+  `thread_single()` (exit, exec) during a cycle waits for a sibling that
+  has parked (`weed_inhib()` does not see `IWAIT`), so the cycle fails
+  after 2 s; the next one passes.
+- [Low] `sys/wasm/wasm/park.c` the fork_exit() resume has been checked
+  under INVARIANTS only: WITNESS needs stack(9), which the wasm kernel does
+  not have. Give it one (a no-op `stack_save()`) and run
+  `scripts/test-park.sh` with WITNESS.
+- [Low] `sys/wasm/wasm/park.c` a real-time user thread (rtprio) outranks
+  `kwparkd` (`PRI_MIN_KERN`): one that spins starves cycles.
+- [Low] `sys/wasm/wasm/park.c` `machdep.park.result`, `users` and `usecs`
+  are read one by one and without the lock; with two requesters a reader
+  can pair one cycle's `done` with the next one's result.
 - [Low] `sys/wasm/wasm/park.c` a parked user thread resumes through
   `fork_exit()`, which calls `sv_schedtail` again. The native sysvec has
   none; the linuxulator's stores the child's tid a second time.

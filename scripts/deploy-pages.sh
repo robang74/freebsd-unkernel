@@ -13,6 +13,9 @@
 set -eu
 PAGES_REPO=${PAGES_REPO:-stass/freebsd-unkernel}
 KERNEL_REPO=${KERNEL_REPO:-stass/freebsd-src-wasm}
+# unkernel with this port's own commits (branch freebsd); upstream's
+# commits are in it too.
+UNKERNEL_REPO=${UNKERNEL_REPO:-stass/unkernel}
 TOP=$(cd "$(dirname "$0")/.." && pwd)
 SRC=$TOP/freebsd-src
 W=/Volumes/Optaine/fbsd-unkernel
@@ -29,11 +32,9 @@ public "$KERNEL_REPO" "$kernel" ||
 unkernel=$(git -C "$TOP/unkernel" rev-parse HEAD)
 [ -z "$(git -C "$TOP/unkernel" status --porcelain --untracked-files=no)" ] ||
     die "unkernel has local changes"
-unkernel_gh=$(git -C "$TOP/unkernel" remote get-url origin |
-    sed -e 's|^git@github.com:||' -e 's|^https://github.com/||' -e 's|\.git$||')
-public "$unkernel_gh" "$unkernel" ||
-    die "unkernel $unkernel is not in $unkernel_gh"
-unkernel_repo=https://github.com/$unkernel_gh
+public "$UNKERNEL_REPO" "$unkernel" ||
+    die "unkernel $unkernel is not in $UNKERNEL_REPO: push it first"
+unkernel_repo=https://github.com/$UNKERNEL_REPO
 
 "$TOP/scripts/kbuild.sh" kernel.full
 KB_FETCH_ONLY=1 "$TOP/scripts/kboot.sh"

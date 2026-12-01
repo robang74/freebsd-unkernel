@@ -330,12 +330,15 @@ it is; the guest side is new.
   `SOCK_STREAM`.
 - **Protocol and transport, one driver.** With a single transport the
   socket layer and the transport stay in one driver, `sys/wasm/dev/kwvsock`,
-  shaped like Hyper-V's `hv_sock.c` (a protosw and `DOMAIN_SET`, bound
-  and connected lists under one lock) but on ordinary socket buffers:
+  shaped like Hyper-V's `hv_sock.c` (a protosw and `DOMAIN_SET`, its
+  sockets on one list under one lock) but on ordinary socket buffers:
   sent data is appended to `so_snd` and leaves as packets while the
   peer's credit allows; received data is appended to `so_rcv`, and
   `pr_rcvd` advances `fwd_cnt` and returns credit. This avoids hv_sock's
-  own `soreceive`/`sosend`.
+  own `soreceive`/`sosend`. A connection holds a reference on its
+  socket until it ends, so `close(2)` keeps what was written: it leaves
+  within credit, then SHUTDOWN, and the host's RST ends it (or 8 s
+  without progress).
 - **Wire.** virtio-vsock stream packets through the imports
   `wasm_driver_vsock_{init,send,rx_len,recv}` and IRQ 6, as unkernel's
   Linux driver uses them: a 44-byte little-endian header (CIDs, ports,
@@ -350,7 +353,11 @@ it is; the guest side is new.
   with `<sys/vm_sockets.h>`, `<pty.h>` with `<libutil.h>`, and
   `/proc/cmdline` with kenv. It is built in the world, as kwbox is, and
   started by an rc.d script.
-- **Tests.** A test drives the guest from the SDK under Node: `vm.exec`
+- **Tests.** `scripts/test-vsock.sh` tests the family alone: a guest
+  program (`tests/vsocktest.c`) and the SDK (`tests/vsock-host.ts`) echo
+  1 MiB through a guest listener and through a host listener, the host
+  refusing packets now and then, and connects are refused both ways.
+  A test drives the guest from the SDK under Node: `vm.exec`
   of a few commands (output, exit status, stdin), a pty session, and
   `vm.connect` to a guest TCP port; plus a guest-initiated connection to
   a host listener.

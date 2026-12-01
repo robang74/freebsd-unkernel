@@ -143,3 +143,25 @@
 - [Low] `setup.sh` passes the origin and host name unescaped into sed and
   nginx's configuration, and supports one origin in nginx (the relay takes
   several).
+
+## vsock (`sys/wasm/dev/kwvsock/kwvsock.c`)
+
+- [Medium] Any local user can connect(2) to the host's vsock services
+  (9p 564, GL 1019, host commands 1020, WASI 1021), as on Linux. If a
+  service trusts the guest as its root, a user bypasses the guest's
+  permissions. Decide: document it, or have the host accept only
+  privileged source ports (< 1024, which bind(2) already guards) for its
+  ports below 1024, or a policy sysctl.
+- [Low] Control packets (RESPONSE, RST, CREDIT_UPDATE) are dropped when
+  the queue of packets the host refused is full (256) or `malloc` fails;
+  a lost RESPONSE leaves the host's connect pending. Only a host that
+  refuses packets (a test hook today) fills the queue.
+- [Low] The ephemeral port search walks the pcb list per candidate under
+  `kwvsock_mtx`: a user who binds many consecutive ports ahead of the
+  cursor makes the next one quadratic. A port hash or a random start.
+- [Low] `kwvsock_accept_req()` reads `sol_accept_filter` without the
+  listen lock; with accept filters (not configured) a connection could
+  stay incomplete, or `soabort()` would recurse on `kwvsock_mtx`.
+- [Low] For SMP: `kwvsock_detach()` frees the pcb after `callout_stop()`
+  under the callout's mutex only; `callout_drain()` would make it hold
+  by construction.

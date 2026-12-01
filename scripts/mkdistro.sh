@@ -2,8 +2,11 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com>
 #
-# Build the distro image: FreeBSD-set-minimal from the packages mkworld.sh
-# built (16-CURRENT, our tree) installed on the build host into a root,
+# Build the distro image: FreeBSD-set-minimal, and the shared libraries of
+# FreeBSD-set-optional (packages from the ports tree are built against the
+# whole base and need them: libexecinfo, libarchive, libsqlite3, ...),
+# from the packages mkworld.sh built (16-CURRENT, our tree), installed on
+# the build host into a root,
 # configured for a read-only root on unkernel (distro/: a writable layer on
 # the data disk, root autologin on the kwcons console), made into UFS with page-sized blocks
 # (every buffer one page; docs/design-kva.md) and compressed with mkuzip
@@ -45,6 +48,15 @@ sudo pkg -o ABI=FreeBSD:16:aarch64 -o REPOS_DIR="$P/repos" \
     -o PKG_DBDIR="$P/db" -o PKG_CACHEDIR="$P/cache" \
     -o IGNORE_OSVERSION=yes -o ASSUME_ALWAYS_YES=yes \
     -r "$R" install -r local FreeBSD-set-minimal
+# The libraries of set-optional: its FreeBSD-lib* and openssl packages,
+# without development files.
+OPT=$(ls "$B"/repo/FreeBSD:16:aarch64/latest/FreeBSD-set-optional-[0-9]*.pkg)
+LIBS=$(pkg query -F "$OPT" '%dn' |
+    grep -E '^FreeBSD-(lib|openssl)' | grep -vE -- '-(dev|dbg|lib32|man)$')
+sudo pkg -o ABI=FreeBSD:16:aarch64 -o REPOS_DIR="$P/repos" \
+    -o PKG_DBDIR="$P/db" -o PKG_CACHEDIR="$P/cache" \
+    -o IGNORE_OSVERSION=yes -o ASSUME_ALWAYS_YES=yes \
+    -r "$R" install -r local $LIBS
 
 # The configuration (distro/ in the repository): fstab, rc.conf, ttys,
 # the pkg repositories and rc.d/kwdata, the writable layer.

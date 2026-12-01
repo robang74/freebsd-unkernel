@@ -233,6 +233,19 @@
   state that anyone can read from the artifact. Restart the daemons in
   `kwfirstrun`, or give libc a reseed generation in the shared page
   (`RANDOM_FENESTRASX`).
+- [Medium] `scripts/deploy-pages.sh` the unkernel commits for snapshots
+  (the build_id fingerprint, the refusal of an empty one) are local to
+  this checkout, and deploy refuses an unkernel commit that is not in
+  `origin` (pithings/unkernel). Publish them (a public fork, or upstream)
+  and point deploy at that repository.
+- [Low] `unkernel/js/core/wasi.ts` `fd_write` to stderr decodes the whole
+  iovec before keeping its last 4 KiB: a kernel that writes a length near
+  its memory size (a garbage `wasm_panic()` message) makes the host copy
+  that much, or throw `RangeError`. Decode only the tail.
+- [Low] `unkernel/js/core/kernel.ts` `boot()` a restore whose fingerprint
+  does not match allocates the snapshot's memory and instantiates the
+  module before `loadSnapshot()` refuses it; with a build id the check
+  needs only the module and could come first.
 - [Low] `sys/wasm/wasm/park.c` a parked user thread resumes through
   `fork_exit()`, which calls `sv_schedtail` again. The native sysvec has
   none; the linuxulator's stores the child's tid a second time.

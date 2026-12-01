@@ -308,9 +308,11 @@ FreeBSD's kernel build is `config(8)`, then `make` with `sys/conf/kern.*.mk`.
   patch series. This mirrors unkernel's `kw-arm64-user` workflow:
   MI changes first (KVA, linker class, function-type fixes, poll hooks),
   then `sys/wasm`, then each driver, then the config.
-- A top-level repo, say `freebsd-unkernel`, that holds unkernel as a git
-  submodule (kwemu, `include/`, `js/`, `web/` used as they are) plus the
-  FreeBSD patch series, `build.sh`, guest image scripts and tests. Upstream
+- The top-level repo, `freebsd-unkernel`, with checkouts of unkernel
+  (kwemu, `include/`, `js/`, `web/` used as they are) and `freebsd-src` in
+  git-ignored directories, not submodules: nothing pins their commits
+  except the deployed page's `build.json` (`scripts/deploy-pages.sh`). It
+  holds the build scripts, guest image scripts and tests. Upstream
   changes to unkernel (generalising `linux_banner`, a FreeBSD profile in
   the SDK) are sent as separate commits.
 - Build outputs go on `/Volumes/Optaine` (`KW_BUILD`-style override).
@@ -426,9 +428,11 @@ arch patch), and this port takes that design. Asyncify is not used: with
 `PREEMPTION` nearly every function can reach `mi_switch()` and would need
 instrumenting.
 
-Today `machine/wasm.h` defines IRQ bits 8 and 11 and nothing handles them;
-the kernel exports neither `kw_resume` nor a banner, so the host's
-fingerprint of it is the empty string.
+Until parts 2 to 4 give it parking and a consistent point, the kernel has
+only the contract's shape (`sys/wasm/wasm/snapshot.c`, part 1): IRQ 8 is
+answered at once with `wasm_snapshot_point(-EOPNOTSUPP, ...)`, so
+`snapshot()` rejects without waiting, and the exported `kw_resume` stops
+the machine with a trap. IRQ 11 has no handler.
 
 **What the host expects.**
 
@@ -647,17 +651,24 @@ host's DHCP always hands out 10.0.2.15); TCP connections die by the new
 stack's RST. *Provisional:* part 5 checks a `fetch` after a restore; if the
 new stack wants a DHCP exchange first, the page restarts `dhclient`.
 
-**Fingerprint.** The host compares the snapshot's fingerprint with the
-string at the export `linux_banner`; without the export both are empty and
-any build's snapshot is accepted, although function pointers and data
-addresses differ. The fix is in the host (two unkernel commits, §3.9): the
-fingerprint is the module's `build_id` custom section, which
-`wasm-ld --build-id` writes as a hash of the link, with `linux_banner` as
-the fallback, and `snapshot()` and `loadSnapshot()` refuse an empty one.
-*Provisional:* part 1 checks that the section survives Binaryen's lowering
-and that `WebAssembly.Module.customSections()` returns it. If not, the
-kernel exports `linux_banner` from a file generated at each link, like
-`vers.c`.
+**Fingerprint.** A restore needs the build that took the snapshot, since
+function pointers and data addresses differ between builds. Upstream
+unkernel's host takes the string at the export `linux_banner` as the
+fingerprint, and without the export accepts any build's snapshot (both
+are empty). Two unkernel commits (§3.9) change that: the fingerprint is
+the hex of the module's `build_id` custom section, which
+`wasm-ld --build-id=sha1` writes as a hash of the link, with `linux_banner`
+as the fallback, and `snapshot()` and `loadSnapshot()` refuse an empty one.
+Binaryen's lowering (`wasm-opt --memory64-lowering -O2`, version 133) keeps
+the section and `WebAssembly.Module.customSections()` returns it;
+`scripts/test-snapshot.sh` checks both, so a Binaryen that dropped it
+would fail there rather than in a restore.
+The fingerprint catches mistakes, not forgeries: a build id is public, and
+a snapshot made by hand with the right one runs as this kernel with any
+memory it likes. A snapshot is therefore trusted as the kernel module is:
+it comes from the user's own storage or from the site's origin, pinned by
+its SHA-256 like the kernel (part 7), and the host's imports must
+withstand any kernel state anyway.
 
 **The page: save and resume.** unkernel's page has this already
 (`web/src/session.ts`, `autosuspend.ts`); ours adapts it.

@@ -1,0 +1,8 @@
+# The relay's monthly traffic budget (/usr/local/sbin/wisp-budget).
+[Unit]
+Description=Wisp relay traffic budget
+After=vnstat.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/wisp-budget enforce

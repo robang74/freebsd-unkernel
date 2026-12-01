@@ -1,0 +1,14 @@
+{
+  "name": "fbsd-unkernel-wisp",
+  "private": true,
+  "description": "The Wisp relay of the FreeBSD unkernel boot page",
+  "license": "BSD-2-Clause",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@mercuryworkshop/wisp-js": "0.5.4",
+    "ws": "8.23.1"
+  }
+}

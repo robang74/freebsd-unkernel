@@ -33,7 +33,9 @@ the minimal pkgbase image (UFS in geom_uzip on a host disk;
 `scripts/test-distro.sh`). With the host's network (kwnet) and a data
 disk for the writable layer, `pkg install python3` works and persists
 across reboots (`scripts/test-pkg.sh`, the Phase 3 exit test). The page
-keeps its data disk in the browser (OPFS); it has no network yet.
+keeps its data disk in the browser (OPFS), and its network goes through
+the project's Wisp relay (`deploy/wisp`: TCP to ports 80, 443, 22 and
+9418, rate and bandwidth limited).
 
 ## License
 

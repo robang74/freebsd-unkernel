@@ -1,0 +1,58 @@
+# The Wisp relay (/opt/wisp/server.mjs), as the user wisp. It starts only
+# with the firewall table loaded (wisp-firewall.service, checked again by
+# ExecStartPre) and stops with its unit. IPAddressDeny is a second,
+# independent filter (cgroup BPF, so a flushed nftables ruleset leaves it
+# in place): the host's own addresses (setup.sh fills in @HOST_ADDRS@),
+# loopback except nginx and the resolver, and private, link-local and
+# multicast ranges. WISP_ORIGINS comes from /etc/wisp/wisp.env. It does
+# not start once the month's traffic budget is spent (wisp-budget).
+[Unit]
+Description=Wisp relay for the FreeBSD unkernel page
+BindsTo=wisp-firewall.service
+After=wisp-firewall.service network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+User=wisp
+Group=wisp
+EnvironmentFile=/etc/wisp/wisp.env
+# getaddrinfo runs on libuv's thread pool: room for all concurrent lookups.
+Environment=UV_THREADPOOL_SIZE=12
+ExecStartPre=+/usr/sbin/nft list table inet wisp
+ExecCondition=+/usr/local/sbin/wisp-budget check
+ExecStart=/usr/bin/node --max-old-space-size=192 /opt/wisp/server.mjs
+Restart=always
+RestartSec=2
+MemoryMax=400M
+TasksMax=64
+LimitNOFILE=4096
+IPAddressAllow=127.0.0.1/32 127.0.0.53/32
+IPAddressDeny=localhost link-local multicast 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 172.16.0.0/12 192.0.0.0/24 192.168.0.0/16 198.18.0.0/15 fc00::/7 ::ffff:0:0/96 64:ff9b::/96 2002::/16 2001::/32 @HOST_ADDRS@
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

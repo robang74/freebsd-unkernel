@@ -1,0 +1,15 @@
+# The relay host's firewall (/etc/wisp/wisp.nft); wisp.service requires it.
+[Unit]
+Description=nftables table for the Wisp relay
+Before=network-pre.target wisp.service
+Wants=network-pre.target
+DefaultDependencies=no
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/wisp/wisp.nft
+ExecReload=/usr/sbin/nft -f /etc/wisp/wisp.nft
+
+[Install]
+WantedBy=multi-user.target

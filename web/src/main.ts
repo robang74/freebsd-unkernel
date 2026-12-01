@@ -11,6 +11,11 @@
 // formats it on first use and keeps /etc changes, /root, /home, /usr/local
 // and /var on it, so they survive a reload. One tab at a time owns it;
 // another tab boots without it, and nothing it changes is kept.
+//
+// The guest's network (kwnet0, DHCP) is unkernel's TCP/IP stack in the
+// worker; its TCP connections leave through the project's Wisp relay
+// (deploy/wisp), which accepts browsers only from this page's origin and
+// limits what anyone can do through it. ?net=0 boots without a network.
 
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
@@ -26,6 +31,8 @@ const MEMORY_MIB = 1024;
 const DATA_DISK = "fbsd-kwdata";
 const DATA_DISK_SIZE = 2 * 1024 * 1024 * 1024;
 const SHELL_PROMPT = "root@freebsd-unkernel:~ #";
+const WISP = "wss://wisp.deglitch.com/";
+const NET = new URLSearchParams(location.search).get("net") !== "0";
 
 const $ = (id: string) => document.getElementById(id)!;
 const dot = $("dot");
@@ -122,6 +129,7 @@ async function boot() {
 					backend: "opfs" as const,
 				}] : []),
 			],
+			...(NET ? { net: { kind: "net" as const, backend: { kind: "wisp" as const, servers: WISP } } } : {}),
 			cmdline: "vfs.root.mountfrom=ufs:/dev/kwblk0.uzip",
 			memoryMiB: MEMORY_MIB,
 			onProgress: (p) => setStatus(progressText(p)),

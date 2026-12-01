@@ -34,8 +34,8 @@
 <footer>
 	The FreeBSD kernel compiled to WebAssembly; FreeBSD 16-CURRENT/arm64
 	runs on kwemu, <a href="https://unkernel.dev">unkernel</a>'s AArch64
-	emulator. Changes are kept in your browser (one tab at a time); no
-	network yet.
+	emulator. Changes are kept in your browser (one tab at a time); the
+	network goes through a relay.
 	<span id="source"></span>
 </footer>
 <dialog id="about" aria-labelledby="about-title">
@@ -76,9 +76,13 @@
 
 	<h3>Network</h3>
 	<p>The kwnet driver hands Ethernet frames to unkernel's TCP/IP stack in
-	JavaScript, which serves DHCP and DNS. Run under Node it reaches the
-	Internet, and <code>pkg install</code> works; a browser needs a relay
-	server, which this page does not have yet.</p>
+	JavaScript, which serves DHCP and DNS. A page cannot open TCP
+	connections, so the stack sends each one over a WebSocket to a relay
+	speaking the Wisp protocol, which opens the real connection. The relay
+	allows web, ssh and git ports only (no mail, nothing private), limits
+	each visitor's connections and speed, and logs no destinations. That
+	is enough for <code>pkg install</code>, <code>fetch</code>,
+	<code>git</code> and <code>ssh</code>; ping and UDP do not work.</p>
 
 	<h3>Credits</h3>
 	<p>Built on <a href="https://unkernel.dev">unkernel</a> by Pooya Parsa

@@ -92,11 +92,30 @@
 
 - [Medium] `sys/kern/vfs_bio.c` a mapped buffer of several pages gets
   contiguous pages only when none is resident yet; otherwise
-  `bpmap_qenter()` panics. Images and the data disk use 4 KiB blocks, but
-  a UFS with larger blocks attached by hand can panic the kernel. Refuse
-  such a mount under `VM_KVA_FLAT` (`ffs_mountfs`), or bounce.
+  `bpmap_qenter()` panics. UFS refuses blocks larger than a page under
+  `VM_KVA_FLAT`; other file systems with larger buffers (msdosfs, ext2fs,
+  cd9660 with large logical blocks) do not, and can panic the kernel.
 
 ## Distro image (`scripts/mkdistro.sh`)
 
 - [Low] the minimal set includes `/rescue` (18 MB uncompressed, of a
   339 MB root); kwbox covers it.
+
+## Wisp relay (`deploy/wisp`)
+
+- [Medium] the per-client limits key on the IPv4 address or the IPv6 /48
+  that nginx sees; a client with many addresses can hold all 32 WebSocket
+  slots (idle ones are closed after 5 minutes, so it must keep them
+  busy). Keying in the relay (ipaddr.js on X-Real-IP) would be exact.
+- [Low] the budget allows 32 WebSockets at 2 MB/s, which spends the
+  monthly 15 TB in under three days of sustained abuse; there is no
+  per-client volume quota.
+- [Low] the port 22 meter is per destination and shared by all clients:
+  one client can use up `github.com:22`'s 3 connections a minute for
+  everyone.
+- [Low] `IPAddressAllow=127.0.0.1/32` lets the relay reach every loopback
+  port if both the nftables table and wisp-js's filter failed; a Unix
+  socket between nginx and the relay would remove that.
+- [Low] `setup.sh` passes the origin and host name unescaped into sed and
+  nginx's configuration, and supports one origin in nginx (the relay takes
+  several).

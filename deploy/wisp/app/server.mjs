@@ -35,8 +35,9 @@
 // remote sockets (download). wisp-budget.sh caps the month's total.
 //
 // Memory is bounded by construction. Upload: a WebSocket message is at most
-// MAX_PAYLOAD bytes, and each stream queues at most 2 * QUEUE of them
-// (wisp-js closes a stream whose client ignores flow control). Download:
+// MAX_PAYLOAD bytes, and each stream holds at most 2 * QUEUE of them (a
+// client that ignores flow control loses the stream). A closed stream's
+// remote socket is destroyed, so nothing is read for it. Download:
 // a remote socket is paused once RECV_QUEUE reads (at most 64 KiB each)
 // wait, and each WebSocket buffers at most about WS_BUFFER bytes towards
 // the client. In all, about STREAMS_TOTAL * (2 * QUEUE * MAX_PAYLOAD +
@@ -74,6 +75,7 @@ const TCP = 0x01;
 const HOST_BLOCKED = 0x48;
 const THROTTLED = 0x49;
 const TIMED_OUT = 0x43;
+const NETWORK_ERROR = 0x03;
 
 const [host, port] = (process.env.WISP_LISTEN ?? "127.0.0.1:6001").split(":");
 const origins = new Set((process.env.WISP_ORIGINS ?? "").split(",").map((s) => s.trim()).filter(Boolean));
@@ -100,6 +102,13 @@ async function lookup(hostname) {
 }
 
 logging.set_level(logging.ERROR);
+
+// wisp-js sends some packets without awaiting them (CONTINUE, CLOSE after
+// a refusal); a send to a socket that has just closed rejects, and an
+// unhandled rejection would end the process and every user's connection.
+process.on("unhandledRejection", (e) => {
+	console.error(`wisp: unhandled: ${e?.message ?? e}`);
+});
 Object.assign(wisp.options, {
 	allow_udp_streams: false,
 	allow_tcp_streams: true,
@@ -118,6 +127,48 @@ Object.assign(wisp.options, {
 
 const HOSTNAME = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/i;
 let streamsTotal = 0;
+
+// An in-order put for a wisp-js AsyncQueue. Its own put() inserts at once
+// when there is room but waits when the queue is full, and a waiting item
+// is inserted a microtask after a slot frees: a put in between (a socket
+// read that resume() delivers on nextTick, or the next WebSocket message)
+// overtakes it and the stream's bytes come out of order. Here each put
+// waits for the one before it. pending() counts the items not yet in.
+function orderedPut(q) {
+	const put = q.put.bind(q);
+	let chain = Promise.resolve(), pending = 0;
+	const f = (data) => {
+		pending++;
+		chain = chain.then(() => put(data)).then(() => { pending--; });
+		return chain;
+	};
+	f.pending = () => pending;
+	f.drained = () => chain;
+	return f;
+}
+
+// wisp-js closes a stream's receive queue when the remote socket closes,
+// and AsyncQueue.close() discards what is queued: the end of every
+// download the client had not yet taken would be lost. Here close waits
+// until the queued data has been taken, then closes.
+function closeWhenDrained(q, put) {
+	const close = q.close.bind(q), get_now = q.get_now.bind(q);
+	let closing = false;
+	const maybe = () => {
+		if (closing && !q.closed && q.size === 0 && put.pending() === 0)
+			close();
+	};
+	q.close = () => {
+		closing = true;
+		void put.drained().then(maybe);
+	};
+	q.closeNow = close;
+	q.get_now = () => {
+		const data = get_now();
+		queueMicrotask(maybe);
+		return data;
+	};
+}
 
 // A token bucket of bytes: take(n) waits until n bytes fit the rate.
 class Bucket {
@@ -204,31 +255,58 @@ class Connection extends wisp.ServerConnection {
 		this.tokens--;
 		if (type !== TCP || !PORTS.has(port) ||
 		    (!net.isIP(hostname) && !HOSTNAME.test(hostname))) {
-			void this.send_close_packet(stream_id, HOST_BLOCKED);
+			this.send_close_packet(stream_id, HOST_BLOCKED).catch(() => {});
 			return;
 		}
 		const streams = Object.values(this.streams);
 		if (streams.length >= STREAMS_PER_CONN || streamsTotal >= STREAMS_TOTAL ||
 		    streams.filter((s) => !s.socket.connected).length >= PENDING_PER_CONN) {
-			void this.send_close_packet(stream_id, THROTTLED);
+			this.send_close_packet(stream_id, THROTTLED).catch(() => {});
 			return;
 		}
 		streamsTotal++;
 		super.create_stream(stream_id, type, hostname, port);
 		const stream = this.streams[stream_id];
 
-		// wisp-js reads the remote socket into an unbounded queue and pauses
-		// it only between sends: pause it as soon as RECV_QUEUE reads wait.
-		const sock = stream.socket, q = sock.data_queue, put = q.put.bind(q);
+		// Download: wisp-js reads the remote socket into its queue and
+		// pauses it only between sends: pause it as soon as RECV_QUEUE
+		// reads wait, in order.
+		const sock = stream.socket, q = sock.data_queue, down = orderedPut(q);
+		closeWhenDrained(q, down);
+		// wisp-js pauses it after each read: not once the remote closed.
+		const pause = sock.pause.bind(sock);
+		sock.pause = () => {
+			if (sock.socket)
+				pause();
+		};
 		q.max_size = RECV_QUEUE;
 		q.put = (data) => {
-			const done = put(data);
-			if (q.size + q.put_callbacks.length >= RECV_QUEUE && sock.socket && !sock.paused) {
+			const done = down(data);
+			if (q.size + down.pending() >= RECV_QUEUE && sock.socket && !sock.paused) {
 				sock.socket.pause();
 				sock.paused = true;
 			}
 			return done;
 		};
+
+		// Upload: the client's DATA, in order; a client that ignores flow
+		// control (2 * QUEUE packets held) loses the stream, as wisp-js
+		// itself would. Once the remote has closed (the end of a download
+		// still going out), there is nowhere to write: dropped.
+		const up = orderedPut(stream.send_buffer);
+		stream.put_data = async (data) => {
+			if (sock.connected && !sock.socket)
+				return;
+			if (stream.send_buffer.size + up.pending() >= 2 * QUEUE) {
+				await stream.close(THROTTLED);
+				return;
+			}
+			await up(data);
+		};
+		// wisp-js closes a failed stream without a reason, and then sends
+		// the client no CLOSE: say it was the network.
+		const close = stream.close.bind(stream);
+		stream.close = (reason = NETWORK_ERROR) => close(reason);
 
 		setTimeout(() => {
 			if (this.streams[stream_id] !== stream || stream.socket.connected)
@@ -238,9 +316,17 @@ class Connection extends wisp.ServerConnection {
 		}, CONNECT_TIMEOUT).unref();
 	}
 
+	// However a stream ends, its remote connection and receive queue go
+	// with it: wisp-js only half-closes the socket, and a remote that keeps
+	// sending would fill the queue of a stream nobody reads. (When the
+	// remote ended it, the queue has already been delivered.)
 	async close_stream(stream_id, reason = null, send_packet = true) {
-		if (this.streams[stream_id] != null)
+		const stream = this.streams[stream_id];
+		if (stream != null) {
 			streamsTotal--;
+			stream.socket.socket?.destroy();
+			stream.socket.data_queue.closeNow?.();
+		}
 		await super.close_stream(stream_id, reason, send_packet);
 	}
 }

@@ -101,6 +101,13 @@
 - [Low] the minimal set includes `/rescue` (18 MB uncompressed, of a
   339 MB root); kwbox covers it.
 
+## Page (`web/`, `scripts/deploy-pages.sh`)
+
+- [Medium] the image is always `minimal.uzip`: for a while after a deploy
+  GitHub's CDN can answer without Range support (BootError), or serve
+  blocks of the old image and the new one to the same boot. A
+  content-hashed name per build would make a deploy switch atomically.
+
 ## Wisp relay (`deploy/wisp`)
 
 - [Medium] the per-client limits key on the IPv4 address or the IPv6 /48

@@ -2,9 +2,11 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com>
 #
-# Build the distro image: FreeBSD-set-minimal, and the shared libraries of
+# Build the distro image: FreeBSD-set-minimal, the shared libraries of
 # FreeBSD-set-optional (packages from the ports tree are built against the
-# whole base and need them: libexecinfo, libarchive, libsqlite3, ...),
+# whole base and need them: libexecinfo, libarchive, libsqlite3, ...) and a
+# few of its programs (EXTRA: csh, ee; base packages cannot be added later,
+# since the image's base is our own build),
 # from the packages mkworld.sh built (16-CURRENT, our tree), installed on
 # the build host into a root,
 # configured for a read-only root on unkernel (distro/: a writable layer on
@@ -53,10 +55,12 @@ sudo pkg -o ABI=FreeBSD:16:aarch64 -o REPOS_DIR="$P/repos" \
 OPT=$(ls "$B"/repo/FreeBSD:16:aarch64/latest/FreeBSD-set-optional-[0-9]*.pkg)
 LIBS=$(pkg query -F "$OPT" '%dn' |
     grep -E '^FreeBSD-(lib|openssl)' | grep -vE -- '-(dev|dbg|lib32|man)$')
+# Programs of set-optional, without its daemons and their rc scripts.
+EXTRA="FreeBSD-csh FreeBSD-ee"
 sudo pkg -o ABI=FreeBSD:16:aarch64 -o REPOS_DIR="$P/repos" \
     -o PKG_DBDIR="$P/db" -o PKG_CACHEDIR="$P/cache" \
     -o IGNORE_OSVERSION=yes -o ASSUME_ALWAYS_YES=yes \
-    -r "$R" install -r local $LIBS
+    -r "$R" install -r local $LIBS $EXTRA
 
 # The configuration (distro/ in the repository): fstab, rc.conf, ttys,
 # the pkg repositories and rc.d/kwdata, the writable layer.

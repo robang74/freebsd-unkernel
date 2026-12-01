@@ -12,7 +12,8 @@
  * the end the kernel's count of resumed threads must equal its count of
  * parked ones, and every worker must have made progress. Then a stopped
  * process must fail a cycle, named, and a cycle after it is killed must
- * pass. Sleeps cut by a cycle end in EINTR (nanosleep) or restart.
+ * pass. Sleeps cut by a cycle restart (tests/parksleep.c has the timed
+ * ones).
  * Prints "parktest: <result>" lines, ending with PASS or FAIL.
  */
 
@@ -95,7 +96,6 @@ msleep_ms(long ms)
 
 	ts.tv_sec = ms / 1000;
 	ts.tv_nsec = (ms % 1000) * 1000000;
-	/* A cycle cuts the sleep with EINTR; the caller loops anyway. */
 	(void)nanosleep(&ts, NULL);
 }
 

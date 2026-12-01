@@ -221,10 +221,6 @@
   suspended on their stacks inside `ast()`. Parking them needs a hook in
   `thread_suspend_check()` that leaves the stop pending and lets the
   thread park at the head of the user-mode loop.
-- [Medium] `sys/kern/kern_umtx.c`, `vfs_aio.c`, `uipc_syscalls.c` a park
-  makes umtx timed waits, `aio_suspend()` and a blocking `connect()`
-  return EINTR though no signal came. Give them the restart hook (umtx
-  must keep its `umtx_abs_timeout`), or show that libthr's callers retry.
 - [Low] `sys/wasm/wasm/park.c` IRQ 11 only syncs: clean file pages stay in
   the snapshot. Measure the sizes (part 5); if the instant-boot artifact
   is over 32 MiB compressed, free the clean pages that no pmap maps.
@@ -241,14 +237,27 @@
   does not match allocates the snapshot's memory and instantiates the
   module before `loadSnapshot()` refuses it; with a build id the check
   needs only the module and could come first.
-- [Medium] `sys/kern/kern_umtx.c` and the socket and tty layers: besides
-  the six restart sites of PLAN.md section 3.12, a park makes untimed umtx
-  waits (`do_wait`, `do_cv_wait`) and timed ones (`do_lock_umutex`,
-  `do_sem_wait`, `do_sem2_wait`), `thr_suspend()` and `aio_waitcomplete()`
-  return EINTR, and restarts `SO_RCVTIMEO`/`SO_SNDTIMEO`, tty `VTIME` and
+- [Medium] `sys/kern/kern_umtx.c`, `vfs_aio.c`, `uipc_syscalls.c`, the
+  socket and tty layers: besides the six calls of PLAN.md section 3.12
+  that restart with their deadline, a park makes untimed umtx waits
+  (`do_wait`, `do_cv_wait`) and timed ones (`do_lock_umutex`,
+  `do_sem_wait`, `do_sem2_wait`), `thr_suspend()`, `aio_suspend()`,
+  `aio_waitcomplete()` and a blocking `connect()` return EINTR though no
+  signal came, and restarts `SO_RCVTIMEO`/`SO_SNDTIMEO`, tty `VTIME` and
   bpf read timeouts from the start, so with frequent cycles they never
-  fire. Consider keeping the deadline in the sleep itself (`_sleep()`,
-  `sleepq_set_timeout()`) instead of per call site.
+  fire. umtx can take `KPARK_DEADLINE()` once, in
+  `umtx_abs_timeout_init()`, and `KPARK_RESTART()` at its conversions,
+  unless libthr's callers are shown to retry. A blocking `connect()`
+  cannot restart (it would fail with EALREADY) and keeps EINTR.
+- [Low] `sys/kern/kern_sig.c`, `sys_generic.c` a restart after a park
+  cycle puts the caller's mask back (`TDA_SIGSUSPEND`, `TDA_PSELECT`), so
+  a pending signal that only the temporary mask of `sigsuspend()`,
+  `pselect()` or `ppoll()` blocks is delivered and ends the call with
+  EINTR, where without the cycle it stays pending. Keep the temporary
+  mask across the restart if a program is found to care.
+- [Low] `sys/wasm/wasm/park.c` a debugger that changes x8 or pc of a
+  thread between a park restart and its svc hands the restart mark and
+  deadline to another call of that thread.
 - [Low] `sys/wasm/wasm/park.c` a multithreaded process that starts
   `thread_single()` (exit, exec) during a cycle waits for a sibling that
   has parked (`weed_inhib()` does not see `IWAIT`), so the cycle fails

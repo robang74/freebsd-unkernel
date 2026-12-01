@@ -522,7 +522,8 @@ the data disk park all users too (29 threads each, a one-off run), and
 the install succeeds. A thread unparked by one cycle parks in the next as
 soon as it runs, so cycles back to back starve user code; cycles are
 rare. A sleep that swallows the abort (`kern_sigsuspend()`) gets the
-restart hook below; the blocker is readable with `PRIV_KMEM_READ` only,
+restart hook below, and a process in `sigsuspend()` or `pause()` parks;
+the blocker is readable with `PRIV_KMEM_READ` only,
 since it names another user's process.
 
 **Restarted calls keep their deadline.** An aborted sleep returns
@@ -532,37 +533,72 @@ places differ: `kern_clock_nanosleep()`, `kern_select()`,
 `ERESTART` into `EINTR` (a relative timeout would otherwise start over),
 and `kern_sigsuspend()` sleeps again and would never park. Each of the
 five computes one absolute uptime deadline and sleeps with `C_ABSOLUTE`,
-so each gets two hooks (`<sys/kpark.h>`, empty on other architectures):
+so each gets two hooks (`<sys/kpark.h>`, empty on other architectures);
+`kern_sigsuspend()` has no deadline and takes the second only:
 
 ```c
 	KPARK_DEADLINE(td, &asbt);	/* a restarted call takes its deadline back */
 	...
-	if (error == ERESTART && !KPARK_RESTART(td, asbt))
+	if (error == ERESTART && !KPARK_RESTART(td))
 		error = EINTR;
 ```
 
-`KPARK_RESTART()` is true while a cycle parks users. It stores the deadline
-and the address of the `svc` in `struct mdthread` and puts the argument
-registers back from `td_sa` (`kern_sigsuspend()` has written its result
-over the first by then). The call returns `ERESTART`, parks at the loop
-head, and when it runs again `KPARK_DEADLINE()` finds its own address and
-sleeps to the stored deadline, or without one. Uptime does not advance
-while a machine is saved, so a `sleep 60` saved at 20 s sleeps 40 s more
-after a restore, as with Linux's `restart_syscall`.
+`KPARK_DEADLINE()` keeps the call's deadline in `struct mdthread`.
+`KPARK_RESTART()` is true when `kwparkd` cut this call's sleep (it marks
+the thread before `sleepq_abort()`), so a sleep a signal cut while no
+cycle runs gives `EINTR` as before. The callers of these calls pass
+`ERESTART` up; `sigwait()`, whose error goes in the return value, turns
+it into `EINTR`, which its callers retry. The call then returns `ERESTART`:
+`cpu_set_syscall_retval()` records the address of the `svc` and puts the
+first argument register back from `td_sa` (`kern_sigsuspend()` has
+written its result over it). The thread parks at the loop head, and when
+that `svc` runs again the call is marked restarted and `KPARK_DEADLINE()`
+gives it the stored deadline. Every syscall entry clears the marks, so a
+call that never reaches its hook leaves nothing behind. Uptime does not
+advance while a machine is saved, so a `sleep 60` saved at 20 s sleeps
+40 s more after a restore, as with Linux's `restart_syscall`.
 
 - A signal with a handler that arrives before the restart ends the call
   with `EINTR`, as Linux does for `ERESTART_RESTARTBLOCK`: `sendsig()`
-  undoes a recorded restart. So `KPARK_RESTART()` need not tell a park's
-  abort from a restartable signal's.
+  undoes a recorded restart (the `svc` is skipped, `x0` is `EINTR` and
+  the carry set), unless a trap raised the signal. `nanosleep()` writes
+  the time remaining when the cycle cut it, longer than the truth by the
+  time the thread was parked; it writes it also when the restarted call
+  then ends normally, as Linux's `restart_syscall` does. A signal that only the call's temporary
+  mask blocks (`sigsuspend()`, `pselect()`, `ppoll()`) is delivered when
+  the restart puts the old mask back, and ends the call; without the
+  cycle it would have stayed pending (TODO.md).
 - `kevent()` applies its changelist before it sleeps; a restarted call
   skips it (`KPARK_RESTARTED(td)`), or an `EV_DELETE` would fail and a
   timer start over.
 - `TIMER_ABSTIME` sleeps take no stored deadline: their argument is
   absolute already, and the wall clock may have been stepped.
+- `kern_sigsuspend()` returns `ERESTART` only when no signal came; the
+  `TDA_SIGSUSPEND` AST puts the old mask back on the way out, and the
+  restarted call sets the new one again.
 
-Other conversions (umtx timed waits, `aio_suspend()`, a blocking
-`connect()`) still give `EINTR`, as for a signal without `SA_RESTART`
-(TODO.md).
+*Settled (part 2b):* `scripts/test-park-sleep.sh` runs 20 cycles during
+3 s waits in `nanosleep`, `select`, `pselect` and `ppoll` with a mask,
+`poll`, two `kevent`s (a timeout, and a timer the call adds) and
+`sigtimedwait`, and during waits that a signal ends after 3 s in
+`sigsuspend` (also through `syscall(2)`) and `sigwait`: every cycle
+parks them all and each call ends as it would have, between 3 s and
+3.25 s, none with `EINTR`. A `SIGALRM` with a handler that comes while
+the sleeper is parked still ends its `nanosleep` with `EINTR` and a time
+remaining. It passes on `UNKERNEL` and `UNKERNEL-DEBUG`; on 2a's kernel
+`nanosleep` ends with `EINTR` at the first cycle.
+
+A deadline kept in the sleep itself (`sleepq_set_timeout()`) instead of
+at each call was weighed and rejected. Which calls may restart is a
+choice per call (a blocking `connect()` must not), so the six sites
+change anyway. And the sleep layer cannot tell which sleep of the
+restarted call stands for the cut one, while a call that keeps its own,
+later deadline (umtx's `umtxq_sleep()` for a clock it cannot make
+absolute) sleeps again until it. Other conversions still give `EINTR`,
+as for a signal without `SA_RESTART`, and timeouts held in the sleep
+(`SO_RCVTIMEO`, tty `VTIME`) start over (TODO.md); umtx's timed waits
+would take `KPARK_DEADLINE()` in `umtx_abs_timeout_init()`, one place
+for all of them.
 
 **Kernel threads** park at `KPARK_POINT(fn, arg)`, one per loop, where the
 thread holds no lock and nothing on its stack is linked anywhere; `fn(arg)`

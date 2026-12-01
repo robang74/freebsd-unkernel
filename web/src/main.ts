@@ -17,6 +17,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { createKernelOn, type BootProgress, type KernelHandle } from "../../unkernel/js/core/instance.ts";
 import { webPlatform } from "../../unkernel/js/web/platform.ts";
 import { kwsparseHeader } from "../../unkernel/js/core/kwsparse.ts";
+import { resetDataDisk } from "../../unkernel/js/web/disk.ts";
 
 // Relative to the page, so the site can live under a path (GitHub Pages).
 const KERNEL = new URL("kernel.wasm", location.href);
@@ -29,6 +30,8 @@ const SHELL_PROMPT = "root@freebsd-unkernel:~ #";
 const $ = (id: string) => document.getElementById(id)!;
 const dot = $("dot");
 const rebootButton = $("reboot") as HTMLButtonElement;
+const resetButton = $("reset") as HTMLButtonElement;
+const about = $("about") as HTMLDialogElement;
 
 function setStatus(text: string, state: "busy" | "ok" | "err" | "idle" = "busy") {
 	$("status").textContent = text;
@@ -91,8 +94,16 @@ async function ownDataDisk(): Promise<boolean> {
 	return diskOwned;
 }
 
+// One boot or reset at a time: both buttons follow this state.
+let busy = false;
+function setBusy(b: boolean) {
+	busy = b;
+	rebootButton.disabled = b;
+	resetButton.disabled = b || !diskOwned;
+}
+
 async function boot() {
-	rebootButton.disabled = true;
+	setBusy(true);
 	term.reset();
 	setStatus("Downloading");
 	const t0 = performance.now();
@@ -118,9 +129,11 @@ async function boot() {
 	} catch (e) {
 		setStatus("Boot failed", "err");
 		term.write(`\r\n\x1b[31m${String(e)}\x1b[0m\r\n`);
-		rebootButton.disabled = false;
+		setBusy(false);
 		return;
 	}
+	if (!owned)
+		term.write("\x1b[33mAnother tab has the data disk: changes made here are not kept.\x1b[0m\r\n");
 
 	const decoder = new TextDecoder();
 	let seen = "";
@@ -139,7 +152,7 @@ async function boot() {
 		inputHooked = true;
 		term.onData((d) => vm?.write(d));
 	}
-	rebootButton.disabled = false;
+	setBusy(false);
 
 	const r = await vm.exited;
 	vm = null;
@@ -175,6 +188,45 @@ void showSource();
 rebootButton.addEventListener("click", () => {
 	if (vm) vm.write("reboot\r");
 	else void boot();
+});
+
+$("about-open").addEventListener("click", () => about.showModal());
+about.addEventListener("close", () => term.focus());
+
+// Erase the data disk and boot on a blank one. Only the tab that owns the
+// disk offers it. The kernel stops first; the worker closes the disk just
+// after the exit, so removing it may need a moment.
+resetButton.addEventListener("click", async () => {
+	if (busy || !diskOwned)
+		return;
+	if (!confirm("Erase the data disk (your /etc changes, /root, /home, /usr/local and /var) and boot again?"))
+		return;
+	setBusy(true);
+	if (vm) {
+		setStatus("Stopping");
+		await vm.stop({ reason: "data disk reset" });
+	}
+	setStatus("Erasing the data disk");
+	let error: unknown;
+	for (let i = 0; i < 20; i++) {
+		try {
+			await resetDataDisk({ name: DATA_DISK, backend: "opfs" });
+			error = undefined;
+			break;
+		} catch (e) {
+			error = e;
+			if ((e as Error)?.name !== "DiskInUseError")
+				break;
+			await new Promise((r) => setTimeout(r, 250));
+		}
+	}
+	if (error !== undefined) {
+		setStatus("Reset failed", "err");
+		term.write(`\r\n\x1b[31mcould not erase the data disk: ${String(error)}\x1b[0m\r\n`);
+		setBusy(false);
+		return;
+	}
+	void boot();
 });
 
 const why = supported();

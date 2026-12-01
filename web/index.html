@@ -14,7 +14,11 @@
 		<h1>FreeBSD <span>unkernel</span></h1>
 	</div>
 	<div class="status"><span class="dot" id="dot"></span><span id="status">Starting</span></div>
-	<button id="reboot" type="button" disabled>Reboot</button>
+	<div class="actions">
+		<button id="about-open" type="button"><span class="long">How it works</span><span class="short">About</span></button>
+		<button id="reset" type="button" disabled title="Erase the data disk: /etc changes, /root, /home, /usr/local and /var">Reset<span class="long"> disk</span></button>
+		<button id="reboot" type="button" disabled>Reboot</button>
+	</div>
 </header>
 <main>
 	<div id="term"></div>
@@ -30,9 +34,62 @@
 <footer>
 	The FreeBSD kernel compiled to WebAssembly; FreeBSD 16-CURRENT/arm64
 	runs on kwemu, <a href="https://unkernel.dev">unkernel</a>'s AArch64
-	emulator, from a minimal image read on demand. Multi-user, no network.
+	emulator. Changes are kept in your browser (one tab at a time); no
+	network yet.
 	<span id="source"></span>
 </footer>
+<dialog id="about" aria-labelledby="about-title">
+	<form method="dialog" class="close"><button type="submit">Close</button></form>
+	<h2 id="about-title">How it works</h2>
+	<p>This is FreeBSD 16-CURRENT running entirely in your browser: the real
+	FreeBSD kernel, compiled to WebAssembly, running real FreeBSD/arm64
+	programs. No server runs anything; the page only downloads files.</p>
+
+	<h3>The kernel</h3>
+	<p>FreeBSD's kernel gains a new architecture, <code>wasm</code>, built
+	with LLVM from FreeBSD's source as 64-bit WebAssembly and lowered to
+	32-bit memory with Binaryen so every browser can run it. WebAssembly has
+	no MMU, so kernel addresses are offsets into its memory: kernel memory
+	is physically contiguous, and disk I/O works on lists of pages instead
+	of mapped buffers. Each kernel thread has its own stack, switched with
+	JSPI (WebAssembly JavaScript Promise Integration); interrupts are bits
+	the host sets and the kernel polls.</p>
+
+	<h3>Programs</h3>
+	<p>User space is an unmodified FreeBSD/arm64 world built from the same
+	tree. Its programs run on kwemu, an AArch64 emulator linked into the
+	kernel: the kernel runs a process until it makes a system call or
+	faults, then handles that the usual way. Each process has its own
+	address space, walked through software page tables.</p>
+
+	<h3>Disks</h3>
+	<p>The root file system is FreeBSD's minimal base set: UFS, compressed
+	with mkuzip (about 50&nbsp;MB) and read-only, fetched piece by piece
+	with HTTP range requests as the kernel reads it.</p>
+	<p>Your changes go to a second disk, kept in the browser's private file
+	system (OPFS). On first boot <code>rc.d/kwdata</code> formats it and
+	mounts it on <code>/data</code>; <code>/usr/local</code>,
+	<code>/root</code>, <code>/home</code> and <code>/var</code> live there
+	(nullfs), and <code>/etc</code> is a union of the image's files and the
+	ones you changed (unionfs). They survive reloads; <b>Reset disk</b>
+	erases them. One tab at a time owns the disk.</p>
+
+	<h3>Network</h3>
+	<p>The kwnet driver hands Ethernet frames to unkernel's TCP/IP stack in
+	JavaScript, which serves DHCP and DNS. Run under Node it reaches the
+	Internet, and <code>pkg install</code> works; a browser needs a relay
+	server, which this page does not have yet.</p>
+
+	<h3>Credits</h3>
+	<p>Built on <a href="https://unkernel.dev">unkernel</a> by Pooya Parsa
+	(<a href="https://github.com/pithings/unkernel">source</a>), which runs
+	Linux the same way: this port reuses its AArch64 emulator, its
+	JavaScript host and SDK, and its device protocols. And on the
+	<a href="https://www.freebsd.org">FreeBSD</a> project. The port:
+	<a href="https://github.com/stass/freebsd-unkernel">freebsd-unkernel</a>
+	and its <a href="https://github.com/stass/freebsd-src-wasm">kernel
+	source</a>.</p>
+</dialog>
 <script type="module" src="./src/main.ts"></script>
 </body>
 </html>

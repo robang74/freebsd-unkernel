@@ -45,11 +45,6 @@ function supported(): string | null {
 	const w = WebAssembly as unknown as Record<string, unknown>;
 	if (typeof w.Suspending !== "function" || typeof w.promising !== "function")
 		return "JSPI (WebAssembly.Suspending / promising) is missing.";
-	try {
-		new WebAssembly.Memory({ initial: 1n, address: "i64" } as unknown as WebAssembly.MemoryDescriptor);
-	} catch {
-		return "64-bit WebAssembly memory (memory64) is missing.";
-	}
 	return null;
 }
 

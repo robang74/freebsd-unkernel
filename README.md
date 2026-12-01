@@ -6,7 +6,7 @@ is a wasm64 module, and FreeBSD/arm64 user space runs on kwemu, unkernel's
 AArch64 user-mode emulator. It boots in Node and in the browser on
 unkernel's host.
 
-**Try it:** https://stass.github.io/freebsd-unkernel/ (Chrome or Edge 137+)
+**Try it:** https://stass.github.io/freebsd-unkernel/ (a browser with JSPI: recent Chrome, Edge or Safari)
 
 The kernel source is the `wasm` branch of
 [stass/freebsd-src-wasm](https://github.com/stass/freebsd-src-wasm)

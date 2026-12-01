@@ -25,7 +25,7 @@ All line numbers refer to `freebsd-src/sys` at commit `b7e02b2d1f59`.
 | Address kind | What it is on wasm | Who uses it |
 |---|---|---|
 | DMAP address | linear-memory address of a physical page (VA == PA, `DMAP_MIN_ADDRESS` 0) | all memory the kernel touches |
-| Phantom KVA | range handed out by `kernel_arena` / `kernel_map`, placed above the largest possible linear memory; any access traps (out of bounds) | bookkeeping only: `unmapped_buf`, buffer and transient arenas, pbuf `b_kvabase`, `md` vnode window |
+| Phantom KVA | range handed out by `kernel_arena` / `kernel_map`: 1 GiB at 2^40 + 3 GiB, above the largest linear memory (3 GiB, checked at boot); any access traps (out of bounds), also in the kernel lowered to 32-bit memory, whose loads drop the high 32 bits: the low 32 bits still lie above memory | bookkeeping only: `unmapped_buf`, buffer and transient arenas, pbuf `b_kvabase`, `md` vnode window |
 
 The machine-dependent rules (`sys/wasm`, not part of the MI hunks):
 

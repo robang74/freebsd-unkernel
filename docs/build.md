@@ -38,6 +38,15 @@ under any path, and needs no special headers: any static host serving
 `.wasm` as `application/wasm` and answering range requests (GitHub Pages
 does).
 
+## The 32-bit kernel
+
+`kboot.sh` lowers the wasm64 kernel it fetches to 32-bit memory with
+Binaryen (`wasm-opt --memory64-lowering --table64-lowering -O2`, Homebrew's
+`binaryen`), as unkernel ships Linux, so browsers without memory64 (Safari)
+run it. The lowered kernel (`kernel-main.wasm`) is what the tests boot and
+the page serves; `KB_WASM64=1` boots the wasm64 original
+(`kernel-main.wasm64`).
+
 ## User space
 
 `scripts/mkworld.sh` builds, on the build host, a FreeBSD/arm64 world from

@@ -29,12 +29,14 @@ for kbuild.sh:
 `scripts/web.sh` serves `web/`, a page that boots the kernel in the
 browser on unkernel's SDK (imported from `unkernel/js` as source) with an
 xterm.js console. It serves the kernel `kboot.sh` last fetched
-(`/Volumes/Optaine/fbsd-unkernel/kernel-main.wasm`) and the root from
-`mkroot.sh`, boots single-user and answers init's shell prompt. `npx vite
-build` in `web/` makes a static site in `web/dist/` with both images
-copied in (the kernel stripped of DWARF, about 4 MB). The site is
-relative, so it works under any path, and needs no special headers: any
-static host serving `.wasm` as `application/wasm` (GitHub Pages does).
+(`/Volumes/Optaine/fbsd-unkernel/kernel-main.wasm`) and the minimal
+image from `mkdistro.sh` as a read-only disk, read lazily with HTTP range
+requests, and boots multi-user to a root shell. `npx vite build` in
+`web/` makes a static site in `web/dist/` with both images copied in (the
+kernel stripped of DWARF, about 4 MB). The site is relative, so it works
+under any path, and needs no special headers: any static host serving
+`.wasm` as `application/wasm` and answering range requests (GitHub Pages
+does).
 
 ## User space
 

@@ -2,8 +2,10 @@
 // Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com>
 //
 // Boot the FreeBSD wasm kernel on unkernel's browser host and connect its
-// console to a terminal. The kernel boots single-user on the tarfs root
-// (the host's initrd), and the page answers init's shell prompt.
+// console to a terminal. The root is the minimal distro image
+// (scripts/mkdistro.sh: UFS in geom_uzip), a read-only disk read lazily
+// with HTTP range requests; the kernel boots multi-user through rc, and
+// root is logged in on the console.
 
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
@@ -12,9 +14,9 @@ import { webPlatform } from "../../unkernel/js/web/platform.ts";
 
 // Relative to the page, so the site can live under a path (GitHub Pages).
 const KERNEL = new URL("kernel.wasm", location.href);
-const ROOT = new URL("root.tar", location.href);
+const ROOT = new URL("minimal.uzip", location.href);
 const MEMORY_MIB = 1024;
-const SHELL_PROMPT = "Enter full pathname of shell or RETURN";
+const SHELL_PROMPT = "root@freebsd-unkernel:~ #";
 
 const $ = (id: string) => document.getElementById(id)!;
 const dot = $("dot");
@@ -76,12 +78,11 @@ async function boot() {
 	setStatus("Downloading");
 	const t0 = performance.now();
 	try {
-		const root = new Uint8Array(await (await fetch(ROOT)).arrayBuffer());
 		const platform = webPlatform(KERNEL);
 		vm = (await createKernelOn(platform, {
 			kernel: KERNEL,
-			initrd: root,
-			cmdline: "-s",
+			disks: [{ kind: "http", url: ROOT.href, readOnly: true }],
+			cmdline: "vfs.root.mountfrom=ufs:/dev/kwblk0.uzip",
 			memoryMiB: MEMORY_MIB,
 			onProgress: (p) => setStatus(progressText(p)),
 		})) as KernelInstance;
@@ -101,8 +102,7 @@ async function boot() {
 		seen = (seen + decoder.decode(bytes, { stream: true })).slice(-200);
 		if (seen.includes(SHELL_PROMPT)) {
 			answered = true;
-			vm?.write("\r");
-			setStatus(`Single-user shell, booted in ${((performance.now() - t0) / 1000).toFixed(1)} s`, "ok");
+			setStatus(`Multi-user, booted in ${((performance.now() - t0) / 1000).toFixed(1)} s`, "ok");
 			term.focus();
 		}
 	});

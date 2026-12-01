@@ -37,7 +37,7 @@ unkernel_repo=https://github.com/$unkernel_gh
 
 "$TOP/scripts/kbuild.sh" kernel.full
 KB_FETCH_ONLY=1 "$TOP/scripts/kboot.sh"
-[ -f "$W/rootfs/root.tar" ] || "$TOP/scripts/mkroot.sh"
+"$TOP/scripts/mkdistro.sh"
 
 cd "$TOP/web"
 [ -d node_modules ] || npm install

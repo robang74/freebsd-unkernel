@@ -54,6 +54,7 @@ tmpfs			/var	tmpfs	rw	0	0
 EOF2
 sudo sh -c "cat > $R/etc/rc.conf" <<'EOF2'
 hostname="freebsd-unkernel"
+ifconfig_kwnet0="SYNCDHCP"
 root_rw_mount="NO"
 sendmail_enable="NONE"
 cron_enable="NO"
@@ -67,6 +68,8 @@ sudo sh -c "cat > $R/etc/ttys" <<'EOF2'
 console	none				unknown	off secure
 kwcons	"/usr/libexec/getty al.Pc"	xterm	on  secure
 EOF2
+# dhclient writes resolv.conf through the link, onto the tmpfs /var.
+sudo ln -sf ../var/run/resolv.conf "$R/etc/resolv.conf"
 
 cd "$B"
 sudo makefs -t ffs -B little -Z -o version=2,bsize=4096,fsize=4096 \

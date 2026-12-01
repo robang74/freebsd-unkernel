@@ -18,14 +18,19 @@ the plan, the build and test scripts and the boot page:
 - [docs/design-kva.md](docs/design-kva.md): kernel memory without an MMU.
 - [TODO.md](TODO.md): open work.
 - `scripts/`: `kbuild.sh` (build), `kboot.sh` (boot under Node),
-  `mkroot.sh` (the /rescue root), `test-shell.sh` (the shell test),
-  `web.sh` and `deploy-pages.sh` (the page).
+  `mkworld.sh` (the arm64 world, its packages and kwbox), `mkroot.sh`
+  (the kwbox initrd), `mkdistro.sh` (the minimal image), `test-shell.sh`,
+  `test-kwblk.sh` and `test-distro.sh` (the tests), `web.sh` and
+  `deploy-pages.sh` (the page).
 - `web/`: the boot page.
 
-Status: the kernel boots to a single-user `/rescue/sh` on a read-only
-tarfs root, and `tests/fbtest.c` (fork, exec, signals and the signal
-frame, mmap, COW, libthr threads) passes in the guest
-(`scripts/test-shell.sh`).
+Status: user space is a 16-CURRENT FreeBSD/arm64 world built from the
+same tree. The kernel boots single-user on kwbox (a busybox-like crunched
+binary) from a tarfs initrd, where `tests/fbtest.c` (fork, exec, signals
+and the signal frame, mmap, COW, libthr threads) passes
+(`scripts/test-shell.sh`), and multi-user through rc to a root login on
+the minimal pkgbase image (UFS in geom_uzip on a host disk;
+`scripts/test-distro.sh`). Networking to the outside is next.
 
 ## License
 

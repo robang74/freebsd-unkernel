@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com>
 #
-# Phase 2 exit test: boot the kernel single-user on the tarfs /rescue root
+# Phase 2 exit test: boot the kernel single-user on the tarfs base root
 # (scripts/mkroot.sh, rebuilt first so the tests are current), run commands
-# in FreeBSD/arm64's /rescue/sh on kwemu, run /root/fbtest (tests/fbtest.c:
+# in its FreeBSD/arm64 sh on kwemu, run /root/fbtest (tests/fbtest.c:
 # fork, exec, pipes, the signal frame, signals, mmap, COW, threads) and
 # reboot. Passes if every expected line appears and the kernel halts
 # through reboot.
@@ -35,8 +35,8 @@ feed() {
 	await 'Enter full pathname of shell' 60
 	printf '\n'
 	await '^# ' 20
-	printf 'echo shell-ok; echo os=$(sysctl -n kern.ostype); sysctl -n hw.machine; ls /rescue/sh\n'
-	await '^/rescue/sh' 20
+	printf 'echo shell-ok; echo os=$(sysctl -n kern.ostype); sysctl -n hw.machine; ls /bin/sh\n'
+	await '^/bin/sh' 20
 	printf 'mount; echo year=$(date +%%Y)\n'
 	await '^year=' 20
 	printf '/root/fbtest; echo fbtest-rc=$?\n'
@@ -50,7 +50,7 @@ feed | KB_INITRD=$ROOT timeout 420 "$TOP/scripts/kboot.sh" \
 
 fail=0
 for want in 'Enter full pathname of shell' '^shell-ok' '^os=FreeBSD' \
-    '^arm64' '^/rescue/sh' '/dev/md0 on / (tarfs, local, read-only)' \
+    '^arm64' '^/bin/sh' '/dev/md0 on / (tarfs, local, read-only)' \
     '^year=20[0-9][0-9]' '^fbtest: 0 failure(s)' '^fbtest-rc=0' \
     'All buffers synced' 'kernel exited: halt'; do
 	if ! grep -q -- "$want" "$LOG"; then

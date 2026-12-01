@@ -35,3 +35,24 @@ build` in `web/` makes a static site in `web/dist/` with both images
 copied in (the kernel stripped of DWARF, about 4 MB). The site is
 relative, so it works under any path, and needs no special headers: any
 static host serving `.wasm` as `application/wasm` (GitHub Pages does).
+
+## User space
+
+`scripts/mkworld.sh` builds, on the build host, a FreeBSD/arm64 world from
+the same tree (16-CURRENT; production malloc, no compiler or debug files),
+its pkgbase packages as a local repository, and kwbox
+(`rescue/kwbox`), which it copies back as
+`/Volumes/Optaine/fbsd-unkernel/kwbox.tar`. `MKW_STEPS=kwbox` rebuilds only
+kwbox. The first world build takes about an hour on 128 cores; later
+builds are incremental.
+
+`scripts/mkroot.sh` makes the initrd from kwbox (all names are links in
+`/bin`; `/sbin`, `/usr/bin` and `/usr/sbin` link to it) and the test
+programs. `scripts/mkdistro.sh` installs `FreeBSD-set-minimal` into a
+root with `pkg` (as root on the build host), configures it for a
+read-only root (tmpfs `/tmp` and `/var`, root logged in on the console)
+and makes `minimal.uzip`: UFS with 4 KiB blocks, compressed by mkuzip
+with zstd. Boot it with
+
+    scripts/kboot.sh --disk /Volumes/Optaine/fbsd-unkernel/distro/minimal.uzip:ro \
+        --append "vfs.root.mountfrom=ufs:/dev/kwblk0.uzip"

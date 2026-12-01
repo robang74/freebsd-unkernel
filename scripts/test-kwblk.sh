@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com>
 #
-# kwblk test: boot single-user with the root on kwblk0 (the /rescue tar,
+# kwblk test: boot single-user with the root on kwblk0 (the base root tar,
 # tarfs, read-only, no initrd), read the whole disk, check that writes to
 # it fail, write random data to kwblk1 (a writable scratch image) and
 # compare the guest's md5 of it with the host file's.

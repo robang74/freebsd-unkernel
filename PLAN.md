@@ -71,7 +71,7 @@ simply does not exist.
 | Linux drivers (kwblk, kwnet, kwfb, …) | **copy the protocol code, rewrite the KPI glue** | Onto GEOM `disk(9)`, `ifnet`, `vt_fb`, `evdev`, `sound(4)`, a FreeBSD `virtio` transport. |
 | Parking and snapshots (park.c, kthread park points) | **later** | Every kthread needs a park point. FreeBSD's `kthread_suspend_check()` (ACPI suspend) is in only a few loops, so most need new points. |
 | SMP build and kpatch | **later** | Same model (one instance per CPU on shared memory), with ULE in place of CFS. |
-| Guest images (busybox initramfs, Alpine/Debian erofs) | **replace** | Use FreeBSD/aarch64 `base.txz` and the official `pkg` repos. aarch64 is Tier 1, so the full package set is available. `/rescue/rescue` is static, which makes it the first user-space target. |
+| Guest images (busybox initramfs, Alpine/Debian erofs) | **replace** | The kernel is 16-CURRENT, so user space is a FreeBSD/arm64 world built from the same tree (`scripts/mkworld.sh`). The busybox initramfs becomes kwbox, a crunchgen(1) multi-call binary (`rescue/kwbox`) on a tarfs initrd. The distro image is the pkgbase `FreeBSD-set-minimal` in UFS compressed by mkuzip (`scripts/mkdistro.sh`), the counterpart of the erofs images. Third-party packages come from the official arm64 `pkg` repos. |
 
 **From FreeBSD itself:**
 
@@ -370,12 +370,16 @@ unkernel's abitest/kwtest ideas covers them as a FreeBSD test binary, plus
 - kwblk as a GEOM `disk(9)` driver with unmapped bios.
 - kwnet as an `ifnet` Ethernet driver.
 - UFS data disk under the mapped-buffer rules of §3.3.
-- Boot the full `base.txz` with `/sbin/init` and rc, then `pkg bootstrap`
-  and `pkg install` over the JS TCP/IP stack and Wisp.
+- kwbox, the base shell: one static crunched binary with about 90 tools
+  (`rescue/kwbox`), the default initrd.
+- The minimal pkgbase set of a 16-CURRENT arm64 world built from our tree,
+  as UFS in geom_uzip on a read-only kwblk disk, booted multi-user with
+  `/sbin/init` and rc; tmpfs `/tmp` and `/var`.
+- `pkg install` over the JS TCP/IP stack and Wisp; a UFS data disk for
+  changes.
 
-**Exit:** multi-user FreeBSD boots under Node from a FreeBSD/aarch64 15.x
-`base.txz` image, `pkg install python3` works, and changes persist across
-reboots.
+**Exit:** multi-user FreeBSD boots under Node from the minimal image,
+`pkg install python3` works, and changes persist across reboots.
 
 ### Phase 4: SDK, browser, devices
 

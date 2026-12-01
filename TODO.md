@@ -13,9 +13,10 @@
 
 ## Function types
 
-- [Low] `sys/sys/kernel.h` SYSINIT: nothing stops a new SYSINIT naming a
-  `void (void)` function, which traps on wasm when called. Add a
-  compile-time type check of the function to the SYSINIT macro.
+- [Medium] `sys/sys/kernel.h` SYSINIT: nothing stops a new SYSINIT naming
+  a `void (void)` function, which traps on wasm when called (six netinet
+  handlers did). Add a compile-time type check of the function to the
+  SYSINIT macro, or make the castfn scan below a build gate.
 
 ## pmap and user access (`sys/wasm/wasm/pmap.c`, `uaccess.c`)
 
@@ -78,3 +79,21 @@
 - [Low] the host's write-zeroes op has no GEOM bio; unused.
 - [Low] uniprocessor only: with SMP, route requests to CPU 0 as the Linux
   driver does, and make `wasm_intr_establish` atomic.
+
+## GEOM
+
+- [Medium] `sys/geom/geom_io.c` `g_io_transient_map_bio`: without an MMU
+  an unmapped bio reaches a GEOM class that lacks `G_PF_ACCEPT_UNMAPPED`
+  only if its pages are physically contiguous; otherwise it fails with
+  EDEADLK, intermittently (fragmentation). geom_uzip accepts unmapped
+  bios; nop, eli, label, mirror and others do not. Bounce through a
+  contiguous buffer there instead of failing, so every class works.
+
+## Distro image (`scripts/mkdistro.sh`)
+
+- [Medium] the root is read-only and `/etc` is not writable: rc cannot
+  store `/etc/hostid` (a new host UUID every boot) and nothing in `/etc`
+  can be changed. Comes with the writable layer (a UFS data disk, or
+  unionfs over `/etc`).
+- [Low] the minimal set includes `/rescue` (18 MB uncompressed, of a
+  339 MB root); kwbox covers it.

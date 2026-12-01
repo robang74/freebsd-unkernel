@@ -212,8 +212,8 @@ t_exec(void)
 	}
 	CHECK(exited(reap(pid), 3));
 
-	keep = open("/rescue/rescue", O_RDONLY);
-	cloexec = open("/rescue/rescue", O_RDONLY | O_CLOEXEC);
+	keep = open("/bin/sh", O_RDONLY);
+	cloexec = open("/bin/sh", O_RDONLY | O_CLOEXEC);
 	CHECK(keep >= 0 && cloexec >= 0);
 	snprintf(fdkeep, sizeof(fdkeep), "%d", keep);
 	snprintf(fdclose, sizeof(fdclose), "%d", cloexec);
@@ -646,8 +646,8 @@ t_mmap(void)
 		munmap((void *)shared, pg);
 	}
 
-	/* A file on the tarfs root, paged in through the vnode pager. */
-	fd = open("/rescue/rescue", O_RDONLY);
+	/* A file on the root (a large binary), paged in by the vnode pager. */
+	fd = open("/bin/sh", O_RDONLY);
 	CHECK(fd >= 0);
 	f = mmap(NULL, 1 << 20, PROT_READ, MAP_SHARED, fd, 0);
 	CHECK(f != MAP_FAILED);

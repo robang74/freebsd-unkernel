@@ -1,0 +1,98 @@
+#
+# SPDX-License-Identifier: BSD-2-Clause
+# Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com>
+#
+# UNKERNEL-ARM64: the arm64 kernel the qemu side of the benchmark
+# (scripts/bench-qemu.sh) runs. It mirrors sys/wasm/conf/UNKERNEL so that
+# the comparison is between the same kernel on two machines, not between
+# UNKERNEL and GENERIC. scripts/mkbench-qemu.sh builds it with
+# KERNCONFDIR pointing here, so it stays out of the freebsd-src tree.
+#
+# Differences from UNKERNEL, and why:
+#  - cpu ARM64 and the arm64 DEFAULTS (GEOM_PART_{BSD,MBR,GPT}, mem)
+#    instead of cpu WASM and LINK_WASM.
+#  - The devices of qemu's virt machine instead of the host's: PCI and
+#    virtio (block, entropy) for kwblk, pl011 for the kernel console,
+#    ACPI and FDT to find them, EFIRT and efirtc for the clock, the
+#    armv8 RNDR entropy source. No network device: the benchmark runs
+#    without a network on both sides (kwnet and kwvsock have no
+#    counterpart here).
+#  - VFP (arm64 user floating point; kwemu has it unconditionally).
+#  - No MD_ROOT_MEM, MD_ROOT_FSTYPE, MD_ROOT_READONLY: the wasm host's
+#    initrd. The root is the distro image in geom_uzip, as on unkernel.
+#  - The device frameworks the FDT code needs (clk, gpio, ...).
+#  - Two build workarounds for an arm64 kernel without HWPMC_HOOKS and
+#    KTRACE (no effect on the code): WERROR without
+#    unused-but-set-variable, and sys/uio.h included into trap.c.
+#  - INCLUDE_CONFIG_FILE, so kern.conftxt shows this file in the guest.
+# Like UNKERNEL it has no SMP, no SOFTUPDATES or UFS_DIRHASH, and no
+# debugging: no INVARIANTS, WITNESS, DIAGNOSTIC, KDB, DDB, KTR or
+# std.debug (which arm64's std.arm64 and so GENERIC include).
+#
+
+cpu		ARM64
+ident		UNKERNEL-ARM64
+
+makeoptions	DEBUG=-g		# debug information only, as UNKERNEL
+makeoptions	WITH_CTF=0
+makeoptions	MODULES_OVERRIDE=""
+# sys/arm/arm/pmu.c sets a variable it reads only with HWPMC_HOOKS.
+makeoptions	WERROR="-Werror -Wno-error=unused-but-set-variable"
+# sys/kern/subr_syscall.c (in trap.c) includes sys/uio.h, which declares
+# exterr_copyout(), only with KTRACE: mkbench-qemu.sh adds it to trap.c's
+# CFLAGS on make's command line (config has no per-file makeoptions).
+
+options 	INCLUDE_CONFIG_FILE
+
+# As UNKERNEL.
+options 	SCHED_ULE
+options 	PREEMPTION
+options 	TMPFS
+options 	PSEUDOFS
+options 	PROCFS
+options 	MD_ROOT
+options 	TARFS
+options 	FFS
+options 	NULLFS
+options 	UNIONFS
+options 	GEOM_UZIP
+options 	ZSTDIO
+device		xz
+options 	COMPAT_FREEBSD15
+options 	SYSVSHM
+options 	SYSVMSG
+options 	SYSVSEM
+options 	_KPOSIX_PRIORITY_SCHEDULING
+options 	KBD_INSTALL_CDEV
+device		md
+options 	INET
+options 	INET6
+options 	CC_CUBIC
+device		loop
+device		ether
+device		bpf
+options 	INTRNG
+options 	NETLINK
+
+# arm64 and qemu's virt machine.
+options 	VFP
+options 	FDT
+device		clk			# frameworks the FDT code needs
+device		phy
+device		hwreset
+device		nvmem
+device		regulator
+device		syscon
+device		gpio
+device		acpi
+options 	EFIRT
+device		efirtc
+device		pci
+device		virtio
+device		virtio_pci
+device		virtio_mmio
+device		virtio_blk
+device		virtio_random
+device		armv8_rng
+device		uart
+device		pl011

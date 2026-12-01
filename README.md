@@ -21,7 +21,8 @@ the plan, the build and test scripts and the boot page:
   `mkworld.sh` (the arm64 world, its packages and kwbox), `mkroot.sh`
   (the kwbox initrd), `mkdistro.sh` (the minimal image), `test-shell.sh`,
   `test-kwblk.sh`, `test-distro.sh` and `test-pkg.sh` (the tests), `web.sh` and
-  `deploy-pages.sh` (the page).
+  `deploy-pages.sh` (the page), `bench-*.sh` (a benchmark against the
+  same FreeBSD on qemu; [docs/build.md](docs/build.md#benchmark-against-qemu)).
 - `web/`: the boot page.
 
 Status: user space is a 16-CURRENT FreeBSD/arm64 world built from the

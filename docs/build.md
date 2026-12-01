@@ -75,3 +75,32 @@ a union of the image's files and the changed ones (unionfs). Without it
 `/var` is a tmpfs and nothing persists. `KB_NET=1` adds the network, for
 `pkg install`; `scripts/test-pkg.sh` installs python3 and checks that it
 persists across a reboot.
+
+## Benchmark against qemu
+
+`scripts/bench.sh` is a guest-side benchmark (POSIX sh, base tools only):
+sha256 and xz for the CPU, 1-byte `dd` for syscalls, fork and exec of
+`/usr/bin/true`, a pipe, untarring a tree of small files into a tmpfs, and
+1500 MB written with fsync to the data disk on `/data`. Before the tests it
+prints the kernel's `uname -v` and refuses a kernel with debugging
+(INVARIANTS, WITNESS, DDB, ...; `kern.conftxt` and `kern.features`) or
+with malloc options set.
+
+It compares the same FreeBSD on two machines: unkernel under Node, and
+FreeBSD/arm64 on `qemu-system-aarch64` with TCG (one CPU, 1 GiB, both):
+
+    scripts/bench-unkernel.sh    # the distro image under kboot.sh
+    scripts/mkbench-qemu.sh      # once per world: the qemu images
+    scripts/bench-qemu.sh        # the same image on qemu (brew's qemu)
+    scripts/bench-compare.sh     # the side-by-side table
+
+The qemu side runs `bench/UNKERNEL-ARM64`, UNKERNEL's options built for
+arm64 with qemu virt's devices (the file lists the differences), from the
+same tree and with the same world's toolchain, loader and distro image
+(`mkbench-qemu.sh` changes only fstab, rc.conf, ttys and gettytab for qemu's device
+names and serial console); run `mkworld.sh` and `mkdistro.sh` first. Each
+run boots with a fresh blank data disk and a small disk carrying
+`bench.sh`, times the boot (to the kernel banner and to the root prompt)
+on the host and writes `results.txt` under
+`/Volumes/Optaine/fbsd-unkernel/bench/<side>-<date>/` (`<side>-latest`
+is the last run). The results stay there, not in the repository.

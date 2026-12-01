@@ -179,3 +179,37 @@
   `/var/run`, and the handover checks the peer is root).
 - [Low] `become` sets the groups, uid and login name but not the login
   class (`setusercontext`: login.conf limits, umask, priority).
+
+## Build (`scripts/kbuild.sh`, `bench/UNKERNEL-ARM64`)
+
+- [Low] `scripts/kbuild.sh` exits 1 whenever make reaches the `kernel`
+  target: `llvm-objcopy --strip-debug --add-gnu-debuglink` refuses a wasm
+  file ("only flags for section dumping, removal, and addition are
+  supported"). `kernel.full`, the file kboot.sh boots, is built; build
+  only that target, or strip with wasm tools, so a real failure shows.
+- [Low] `sys/arm/arm/pmu.c` `pmu_intr()` sets `r` and reads it only under
+  HWPMC_HOOKS, so an arm64 kernel without HWPMC_HOOKS fails -Werror
+  (`bench/UNKERNEL-ARM64` relaxes that one warning). Upstream bug.
+- [Low] `sys/kern/subr_syscall.c` includes `sys/uio.h` (which declares
+  `exterr_copyout()`) only under KTRACE, so arm64's trap.c without KTRACE
+  does not compile (`bench/UNKERNEL-ARM64` force-includes it). Include it
+  unconditionally. Upstream bug.
+
+## Benchmark (`scripts/bench*.sh`)
+
+- [Medium] `sys/wasm/conf/UNKERNEL` has no INCLUDE_CONFIG_FILE, so
+  bench.sh's debugging check on unkernel sees only `kern.features` and
+  `debug.kdb`: DIAGNOSTIC or DEBUG_VFS_LOCKS would pass. Add it (it costs
+  a few KB) so both sides are checked the same way.
+- [Medium] `disk-write` times `dd conv=fsync`, but whether the guest's
+  flush reaches the Mac's disk differs: qemu turns a virtio flush into
+  fsync (not F_FULLFSYNC), and kwblk's flush under Node is unchecked.
+  Find out what each does and say so in the results.
+- [Low] the qemu side boots a copy of the distro image with fstab, rc.conf,
+  ttys and gettytab edited (sudo mdconfig and mount on the build host).
+  The same image could boot unchanged on both sides: root from
+  `/dev/ufs/kwroot`, both consoles `onifconsole` in ttys, and kwdata
+  probing kwblk1 and vtbd2.
+- [Low] a run checks only that each test exited 0, not the work done
+  (dd's byte counts are dropped), and a run with every test FAIL still
+  completes.

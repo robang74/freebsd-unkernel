@@ -69,7 +69,7 @@ sudo pkg -o ABI=FreeBSD:16:aarch64 -o REPOS_DIR="$P/repos" \
 (cd "$B/overlay" && find . -type f) | while read -r f; do
 	sudo install -o root -g wheel -m 644 "$B/overlay/$f" "$R/$f"
 done
-sudo chmod 555 "$R/etc/rc.d/kwdata" "$R/etc/rc.d/kwtty"
+sudo chmod 555 "$R/etc/rc.d/kwdata" "$R/etc/rc.d/kwtty" "$R/usr/libexec/kwfirstrun"
 # kwtty, the host's agent (guest/kwtty), with the world's compiler and
 # against its libraries (WORLDTMP, as make buildenv uses them).
 W=$(cd "$B" && pwd -P)

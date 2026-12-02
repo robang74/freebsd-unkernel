@@ -1,0 +1,29 @@
+#!/bin/sh
+#
+# SPDX-License-Identifier: BSD-2-Clause
+#
+# Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com>
+#
+# Give a machine started from the site's shipped snapshot (the page's
+# instant boot) what its first boot would have made for it alone.  Every
+# visitor starts from the same snapshot and data disk template, whose rc
+# ran once, at deploy time.  The page runs this right after such a
+# restore, before it passes input on.
+#
+# The kernel has already reseeded random(4), drawn its own secrets again
+# and told libc's arc4random(3) in each process to rekey.  What is left is
+# the host's identity: a new hostuuid and hostid (rc.d/hostid generates a
+# random one when /etc/hostid is missing), saved to /etc/hostid and
+# /etc/machine-id (rc.d/hostid_save).  The deploy refuses a template with
+# ssh host keys or entropy files, so there is nothing else to replace.
+
+set -e
+old=$(sysctl -n kern.hostuuid)
+rm -f /etc/hostid /etc/machine-id
+/etc/rc.d/hostid onestart > /dev/null
+new=$(sysctl -n kern.hostuuid)
+if [ "${new}" = "${old}" ]; then
+	echo "kwfirstrun: the hostuuid could not be changed" >&2
+	exit 1
+fi
+/etc/rc.d/hostid_save onestart

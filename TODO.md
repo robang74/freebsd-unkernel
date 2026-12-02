@@ -420,6 +420,22 @@
   this kernel's number, not FreeBSD's; a generic FreeBSD `wlandr` would
   carry it. Ask upstream whether `--link vsock` on FreeBSD should be a
   build option until FreeBSD has a vsock family of its own.
+- [Medium] `wland/server/src/os/freebsd.zig` (W1b) the libc wrappers must
+  fold errno into the returned usize themselves (`-errno` on -1), so
+  `errno(rc)` stays stateless; and the SIGBUS handler in `shm.zig`, which
+  calls `os.mmap`, must save and restore errno once that is libc.
+- [Medium] `wland/server/src/shm.zig` the SIGBUS guard reaches the OS
+  through `std.posix` (`sigaction`, `SIG` as an enum) and reads
+  `info.fields.sigfault.addr`, Linux's `siginfo_t`; FreeBSD's has `addr`
+  at the top. Move the fault address read into the layer (W1b).
+- [Medium] `wland/server/src/os.zig` nothing checks that every layer
+  offers every name `os/linux.zig` does: Zig analyses lazily, so a name
+  used only in a test or a rare option fails late. With `os/freebsd.zig`,
+  add a test that walks `os/linux.zig`'s decls and asserts `@hasDecl` on
+  the other layer (W1b).
+- [Low] `wland/server/src` tests that FreeBSD lacks as written:
+  `harness.zig` readlinks `/proc/self/fd`, `pipe_writer.zig` opens
+  `/dev/ptmx`; W1b runs `zig build test` on the build host and adapts them.
 - [Medium] `web/src/wayland.ts` wland's keyboard layout is fixed to US,
   and wland has not run in Safari (its README, Known limits). Check the
   Display tab on a Mac and an iPad once W2a lands; say so on the page if

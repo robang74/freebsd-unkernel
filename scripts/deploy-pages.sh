@@ -17,9 +17,17 @@
 # SHA-256, and the default machine saved at its shell prompt
 # (scripts/mkinstant.ts), which a first load starts from (web/src/instant.ts);
 # build.json names them all.
+# The previous deploy's files stay on the site for one more deploy
+# (scripts/pages-carry.ts), so that a tab still running it, or a load that
+# got its build.json from the CDN's cache, finds them: the root image is
+# read lazily, and a file gone answers 404 (the page then asks for a
+# reload). The site is then two deploys' files, about 135 MB (each file
+# well under GitHub's 100 MiB limit; Pages allows 1 GB). Two deploys
+# within the CDN's ten minutes can still strand a load of the first.
 #   DEPLOY_DRY_RUN=1 scripts/deploy-pages.sh
 # builds web/dist as a deploy would, without the source checks and without
-# publishing it.
+# publishing it; DEPLOY_PREVIOUS=DIR takes the previous deploy's tree from
+# DIR instead of the gh-pages branch (a dry run without it keeps nothing).
 set -eu
 PAGES_REPO=${PAGES_REPO:-stass/freebsd-unkernel}
 # The page's own domain (a CNAME record to OWNER.github.io): the page gets
@@ -43,6 +51,8 @@ SRC=$TOP/freebsd-src
 W=/Volumes/Optaine/fbsd-unkernel
 
 DRY=${DEPLOY_DRY_RUN:-}
+prev=${DEPLOY_PREVIOUS:-}
+[ -z "$prev" ] || prev=$(cd "$prev" && pwd) || exit 1
 
 die() { echo "deploy-pages: $*" >&2; exit 1; }
 
@@ -93,8 +103,10 @@ name=${PAGES_REPO#*/}
 # (the build strips the kernel's DWARF). mkinstant refuses a machine with
 # ssh host keys or entropy files on its data disk: everyone would get them.
 mkdir -p "$W"
-inst=$(mktemp -d "$W/deploy-instant.XXXXXX")
-trap 'rm -rf "$inst"' EXIT
+tmp=$(mktemp -d "$W/deploy.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+inst=$tmp/instant
+mkdir "$inst"
 node "$TOP/scripts/mkinstant.ts" dist/kernel.wasm dist/minimal.uzip "$inst" ||
     die "scripts/mkinstant.ts failed: no instant boot artifact"
 sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
@@ -130,6 +142,29 @@ fs.writeFileSync("dist/build.json", JSON.stringify(b, null, 1) + "\n");
 ' || exit 1
 touch dist/.nojekyll
 [ -z "$PAGES_DOMAIN" ] || printf '%s\n' "$PAGES_DOMAIN" > dist/CNAME
+# The previous deploy: the gh-pages branch as it is (none before the first
+# deploy; any other failure to read it stops the deploy). The push
+# replaces only that commit (or no branch), so two deploys at once cannot
+# drop each other's files.
+lease=
+if [ -z "$prev" ] && [ -z "$DRY" ]; then
+	rc=0
+	git ls-remote -q --exit-code "https://github.com/$PAGES_REPO.git" \
+	    refs/heads/gh-pages > /dev/null || rc=$?
+	case $rc in
+	0)
+		prev=$tmp/prev
+		git clone -q --depth 1 --single-branch --branch gh-pages \
+		    "https://github.com/$PAGES_REPO.git" "$prev" ||
+		    die "cannot fetch the gh-pages branch of $PAGES_REPO"
+		lease=--force-with-lease=gh-pages:$(git -C "$prev" rev-parse HEAD)
+		;;
+	2) lease=--force-with-lease=gh-pages: ;;
+	*) die "cannot read the branches of $PAGES_REPO" ;;
+	esac
+fi
+node "$TOP/scripts/pages-carry.ts" "${prev:--}" dist ||
+    die "cannot keep the previous deploy's files"
 if [ -n "$DRY" ]; then
 	echo "deploy-pages: dry run: $TOP/web/dist is not published"
 	exit 0
@@ -141,7 +176,7 @@ git add -A
 git -c user.name="$(git -C "$TOP" config user.name)" \
     -c user.email="$(git -C "$TOP" config user.email)" \
     commit -q -m "Boot page: kernel $kernel, unkernel $unkernel, wland $wland"
-git push -q -f "https://github.com/$PAGES_REPO.git" gh-pages
+git push -q ${lease:--f} "https://github.com/$PAGES_REPO.git" gh-pages
 rm -rf .git
 # Pushing gh-pages usually turns Pages on by itself; turn it on if not.
 gh api "repos/$PAGES_REPO/pages" >/dev/null 2>&1 ||

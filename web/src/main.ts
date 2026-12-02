@@ -30,7 +30,7 @@ import { createKernelOn, type BootProgress, type KernelHandle } from "../../unke
 import { SnapshotCommitError, type KernelSnapshot } from "../../unkernel/js/core/snapshot.ts";
 import { webPlatform } from "../../unkernel/js/web/platform.ts";
 import { kwsparseHeader } from "../../unkernel/js/core/kwsparse.ts";
-import { resetDataDisk } from "../../unkernel/js/web/disk.ts";
+import { dataDiskInfo, resetDataDisk } from "../../unkernel/js/web/disk.ts";
 import { ConsoleRouter } from "../../unkernel/js/core/console.ts";
 import { setupSystemPanel } from "./system-panel.ts";
 import { createTerminals } from "./terminals.ts";
@@ -38,10 +38,23 @@ import { APPLE, installShortcuts, PREFIX } from "./keys.ts";
 import { setTheme, THEME_CHOICES, type ThemeChoice } from "./theme.ts";
 import { clearSession, loadSession, resumePlan, saveSession, ScreenTail, sessionInfo, type SessionMeta } from "./session.ts";
 import { AutoSuspend, AUTO_SUSPEND_DELAY_S, AUTO_SUSPEND_HOLD_MS, SuspendSaveError } from "./autosuspend.ts";
+import { instantManifest, plainName, loadInstant, type BuildInfo } from "./instant.ts";
 
+// A deployed site's build.json (scripts/deploy-pages.sh): its sources, the
+// kernel's and the root's file names (named by content hash), and the
+// shipped snapshot (instant.ts). A development server has none, or only
+// the snapshot (FBSD_INSTANT).
+// Never a cached one: each deploy replaces the hashed names it lists.
+const buildInfo: Promise<BuildInfo | null> = fetch(new URL("build.json", location.href), { cache: "no-cache" })
+    .then((r) => r.ok ? r.json() as Promise<BuildInfo> : null).catch(() => null);
 // Relative to the page, so the site can live under a path (GitHub Pages).
-const KERNEL = new URL("kernel.wasm", location.href);
-const ROOT = new URL("minimal.uzip", location.href);
+async function images(): Promise<{ kernel: URL; root: URL }> {
+	const f = (await buildInfo)?.files;
+	return {
+		kernel: new URL(plainName(f?.kernel) ?? "kernel.wasm", location.href),
+		root: new URL(plainName(f?.root) ?? "minimal.uzip", location.href),
+	};
+}
 // The settings dialog's choices, kept in the browser and applied at the next
 // boot, but for the theme and suspending a hidden tab, applied at once;
 // ?net=0 turns the network off for one load. index.html reads the theme
@@ -192,6 +205,8 @@ function progressText(p: BootProgress): string {
 // it unstamped, so it is in the terminal anyway.
 const KERNEL_IMPORTANT = /was killed:|out of swap|failed to reclaim memory/;
 let inputHooked = false;
+// Console input held while the page runs a program in the guest first.
+let inputHeld: string[] | null = null;
 
 // Whether this tab owns the data disk. Once taken, the lock is held until
 // the page goes away (the callback's promise never settles), so a reboot
@@ -242,7 +257,8 @@ async function boot(resume = false, note = "") {
 		pageNote(note);
 	setStatus("Downloading");
 	const t0 = performance.now();
-	const platform = webPlatform(KERNEL);
+	const { kernel, root } = await images();
+	const platform = webPlatform(kernel);
 	const had = diskOwned;
 	const owned = settings.keep && await ownDataDisk();
 	const net = settings.net && !NET_OFF;
@@ -269,12 +285,29 @@ async function boot(resume = false, note = "") {
 			await clearSession().catch(() => {});
 		}
 	}
+	// A load of the default machine whose data disk was never made starts
+	// from the deploy's snapshot (instant.ts), on a disk made from the
+	// snapshot's: a saved session wins, and a disk that exists fits no
+	// shipped snapshot. Once the disk exists this is not tried again.
+	let instant: Awaited<ReturnType<typeof loadInstant>> | null = null;
+	const im = instantManifest(await buildInfo);
+	if (resume && !snap && owned && im && net === im.net && settings.mem === im.memoryMiB &&
+	    im.dataDiskSize === DATA_DISK_SIZE &&
+	    !(await dataDiskInfo({ name: DATA_DISK, backend: "opfs" }).catch(() => ({ exists: true }))).exists) {
+		setStatus("Downloading the snapshot");
+		instant = await loadInstant(im, location.href).catch((e: unknown) => {
+			pageNote(`The shipped snapshot was not used: ${(e as Error)?.message ?? e}.`);
+			return null;
+		});
+	}
 	const unkept = !settings.keep ? "Changes are not kept (Settings)." :
 	    !owned ? "Another tab has the data disk: changes made here are not kept." : "";
 	if (unkept)
 		pageNote(unkept);
 	if (meta)
 		conWrite(meta.screen);
+	else if (instant)
+		conWrite(im!.screen);
 
 	// The kernel stamps its own lines; unkernel's router tells them from
 	// user output. Kernel lines go to the log view with their stamps, and
@@ -311,26 +344,39 @@ async function boot(resume = false, note = "") {
 	});
 	try {
 		vm = await createKernelOn(platform, {
-			kernel: KERNEL,
+			kernel,
 			worker: true,
 			disks: [
-				{ kind: "http", url: ROOT.href, readOnly: true },
+				{ kind: "http", url: root.href, readOnly: true },
 				...(owned ? [{
 					kind: "data" as const, name: DATA_DISK, size: DATA_DISK_SIZE,
-					template: kwsparseHeader(DATA_DISK_SIZE, 4096, []),
+					template: instant?.template ?? kwsparseHeader(DATA_DISK_SIZE, 4096, []),
 					backend: "opfs" as const,
 				}] : []),
 			],
 			...(net ? { net: { kind: "net" as const, backend: { kind: "wisp" as const, servers: WISP } } } : {}),
 			...(snap ? { restore: snap, transferRestore: true } : {}),
+			// The snapshot's disk records are Node's: the disks are the
+			// ones build.json names, so they are taken on the page's word.
+			...(instant ? { restore: instant.snap, transferRestore: true, adoptDisks: true } : {}),
 			cmdline: "vfs.root.mountfrom=ufs:/dev/kwblk0.uzip",
 			memoryMiB: settings.mem,
 			consoleSize: { cols: term.cols, rows: term.rows },
 			onProgress: (p) => setStatus(progressText(p)),
 			onOutput: (bytes) => router.write(bytes),
+			log: (m) => { if (gen === bootGen) klogAdd(m); },
 		});
 	} catch (e) {
 		const why = (e as Error)?.message ?? String(e);
+		if (instant && /\bsnapshot: /.test(why)) {
+			// Refused (another kernel build, another machine): boot cold,
+			// on a blank disk rather than the one made from the template,
+			// whose /etc (hostid) every such visitor would share.
+			const left = await eraseDataDisk();
+			void boot(false, `The shipped snapshot was not used: ${why}.` +
+			    (left === undefined ? "" : ` Its data disk could not be erased: ${String(left)}`));
+			return;
+		}
 		if (meta && /\bsnapshot: /.test(why)) {
 			// The SDK refused it (another kernel build, a data disk written
 			// since): it can never resume, so boot cold.
@@ -358,7 +404,35 @@ async function boot(resume = false, note = "") {
 	terminals.update();
 	if (!inputHooked) {
 		inputHooked = true;
-		term.onData((d) => vm?.write(d));
+		term.onData((d) => {
+			if (inputHeld)
+				inputHeld.push(d);
+			else
+				vm?.write(d);
+		});
+	}
+	if (instant) {
+		// Every visitor's machine would have the deploy's hostuuid and
+		// hostid: kwfirstrun makes new ones before input passes on.
+		answered = true;
+		setStatus("Starting from the shipped snapshot");
+		inputHeld = [];
+		const k = vm;
+		const r = await k.exec("/usr/libexec/kwfirstrun", [], { signal: AbortSignal.timeout(30_000) }).then(
+		    (x) => x.exitCode === 0 ? "" : `exit ${x.exitCode}: ${String(x.stderr).trim()}`,
+		    (x: unknown) => (x as Error)?.message ?? String(x));
+		if (r)
+			pageNote(`kwfirstrun failed (${r}): this machine has the shipped snapshot's hostuuid and hostid.`);
+		const typed = inputHeld;
+		inputHeld = null;
+		for (const d of typed)
+			k.write(d);
+		up = true;
+		userSpace.resolve();
+		const secs = ((performance.now() - t0) / 1000).toFixed(1);
+		klogAdd(`[page] started from the shipped snapshot in ${secs} s`);
+		setStatus(`Started from the shipped snapshot in ${secs} s`, "ok");
+		terminals.focus();
 	}
 	if (meta) {
 		// The guest's first write makes the record stale: it goes now.
@@ -372,7 +446,7 @@ async function boot(resume = false, note = "") {
 		terminals.focus();
 	}
 	setBusy(false);
-	if (meta)
+	if (meta || instant)
 		auto.update();
 
 	// A restart (settings, reset) stops this kernel and boots another, and a
@@ -535,24 +609,20 @@ $("terms").addEventListener("paste", () => { interacted = true; }, true);
 // scripts/deploy-pages.sh); the kernel contains GPL code (kwemu and parts
 // of unkernel), so its source is linked from the page.
 async function showSource() {
-	try {
-		const r = await fetch(new URL("build.json", location.href));
-		if (!r.ok) return;
-		const b = (await r.json()) as { kernel: string; kernelRepo: string; unkernel: string; unkernelRepo: string; site: string };
-		const a = (href: string, text: string) => {
-			const e = document.createElement("a");
-			e.href = href;
-			e.textContent = text;
-			return e;
-		};
-		const el = $("source");
-		el.append(" Source: ",
-			a(`${b.kernelRepo}/tree/${b.kernel}`, `kernel ${b.kernel.slice(0, 12)}`), ", ",
-			a(`${b.unkernelRepo}/tree/${b.unkernel}`, `unkernel ${b.unkernel.slice(0, 12)}`), ", ",
-			a(b.site, "this page"), ".");
-	} catch {
-		/* No build.json: a development server. */
-	}
+	const b = await buildInfo;
+	// A development server has no sources to name.
+	if (!b?.kernel || !b.kernelRepo || !b.unkernel || !b.unkernelRepo || !b.site)
+		return;
+	const a = (href: string, text: string) => {
+		const e = document.createElement("a");
+		e.href = href;
+		e.textContent = text;
+		return e;
+	};
+	$("source").append(" Source: ",
+		a(`${b.kernelRepo}/tree/${b.kernel}`, `kernel ${b.kernel.slice(0, 12)}`), ", ",
+		a(`${b.unkernelRepo}/tree/${b.unkernel}`, `unkernel ${b.unkernel.slice(0, 12)}`), ", ",
+		a(b.site, "this page"), ".");
 }
 void showSource();
 
@@ -693,6 +763,24 @@ for (const d of document.querySelectorAll("dialog")) {
 // Erase the data disk and boot on a blank one. Only the tab that owns the
 // disk offers it. The kernel stops first; the worker closes the disk just
 // after the exit, so removing it may need a moment.
+// Erase the data disk; the error if that failed. The stopped kernel's
+// worker may still hold it for a moment.
+async function eraseDataDisk(): Promise<unknown> {
+	let error: unknown;
+	for (let i = 0; i < 20; i++) {
+		try {
+			await resetDataDisk({ name: DATA_DISK, backend: "opfs" });
+			return undefined;
+		} catch (e) {
+			error = e;
+			if ((e as Error)?.name !== "DiskInUseError")
+				break;
+			await new Promise((r) => setTimeout(r, 250));
+		}
+	}
+	return error;
+}
+
 resetButton.addEventListener("click", async () => {
 	if (busy || saving || !diskOwned)
 		return;
@@ -701,19 +789,7 @@ resetButton.addEventListener("click", async () => {
 	setBusy(true);
 	await stopKernel("data disk reset");
 	setStatus("Erasing the data disk");
-	let error: unknown;
-	for (let i = 0; i < 20; i++) {
-		try {
-			await resetDataDisk({ name: DATA_DISK, backend: "opfs" });
-			error = undefined;
-			break;
-		} catch (e) {
-			error = e;
-			if ((e as Error)?.name !== "DiskInUseError")
-				break;
-			await new Promise((r) => setTimeout(r, 250));
-		}
-	}
+	const error = await eraseDataDisk();
 	if (error !== undefined) {
 		setStatus("Reset failed", "err");
 		term.write(`\r\n\x1b[31mcould not erase the data disk: ${String(error)}\x1b[0m\r\n`);

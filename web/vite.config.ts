@@ -10,8 +10,13 @@
 // dist/, the kernel without its DWARF (llvm-strip --strip-debug keeps the
 // name section, so traces still name functions). The site is relative
 // (base "./"), so it can be served under any path, e.g. GitHub Pages.
+// With FBSD_INSTANT=DIR (scripts/mkinstant.ts's output), the dev server
+// also answers /build.json with the shipped snapshot's manifest
+// (DIR/instant.json) and the files it names, as a deploy does
+// (scripts/deploy-pages.sh), so the page can start from it.
 import { execFileSync } from "node:child_process";
-import { createReadStream, copyFileSync, existsSync, mkdirSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { createReadStream, copyFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { defineConfig, type Plugin } from "vite";
 
@@ -21,6 +26,39 @@ const files: Record<string, string> = {
 	"/kernel.wasm": process.env.FBSD_KERNEL ?? `${W}/kernel-main.wasm`,
 	"/minimal.uzip": process.env.FBSD_ROOT ?? `${W}/distro/minimal.uzip`,
 };
+const INSTANT = process.env.FBSD_INSTANT;
+
+// The FBSD_INSTANT manifest and files: read at each request, so a new
+// artifact is served without a restart.
+const manifest = () => JSON.parse(readFileSync(path.join(INSTANT!, "instant.json"), "utf8"));
+function instantFile(url: string): string | undefined {
+	if (!INSTANT)
+		return undefined;
+	const m = manifest();
+	const name = url.slice(1);
+	return name === m.snapshot?.file || name === m.template?.file ? path.join(INSTANT, name) : undefined;
+}
+// A snapshot restored over another root image than its own would give the
+// kernel caches that do not match the disk: build.json offers it only for
+// the kernel and root served (as deploy-pages.sh checks), else none.
+const hashes = new Map<string, [string, string]>();
+function sha256(file: string): string {
+	const st = statSync(file);
+	const key = `${st.size}-${st.mtimeMs}`;
+	const h = hashes.get(file);
+	if (h?.[0] === key)
+		return h[1];
+	const sum = createHash("sha256").update(readFileSync(file)).digest("hex");
+	hashes.set(file, [key, sum]);
+	return sum;
+}
+function buildJson(): string {
+	const m = manifest();
+	if (m.kernel === sha256(files["/kernel.wasm"]) && m.root === sha256(files["/minimal.uzip"]))
+		return JSON.stringify({ instant: m });
+	console.warn(`${INSTANT}/instant.json was made from another kernel or root image: not offered`);
+	return "{}";
+}
 
 function images(): Plugin {
 	let outDir = "dist";
@@ -31,7 +69,14 @@ function images(): Plugin {
 		},
 		configureServer(server) {
 			server.middlewares.use((req, res, next) => {
-				const file = files[(req.url ?? "").split("?")[0]];
+				const url = (req.url ?? "").split("?")[0];
+				if (INSTANT && url === "/build.json") {
+					res.setHeader("content-type", "application/json");
+					res.setHeader("cache-control", "no-cache");
+					res.end(buildJson());
+					return;
+				}
+				const file = files[url] ?? instantFile(url);
 				if (!file) return next();
 				if (!existsSync(file)) {
 					res.statusCode = 404;

@@ -1497,6 +1497,29 @@ virtgpu` needs three of these (below).
   With the device absent, or offered without `gl`, no node exists and
   Mesa picks what it picks today.
 
+*Settled (G1):* `scripts/test-kwvirtio.sh` (`tests/kwvirtio-host.ts`,
+under Node) passes: `kwgpu0` attaches on `kwvirtio0` with `Version1,VIRGL`
+negotiated, reads `num_capsets` 2 and both capsets' information, a
+snapshot of the machine is accepted and the restored kernel reads
+`num_capsets` again; without the 3D side the host offers `EDID` alone and
+`kwgpu` refuses to attach; without `gpu` there is no `kwvirtio0`. Node has
+no WebGL2, so the test gives the device unkernel's `VirglGpuBackend` with
+a renderer whose loader only counts its calls ("not fetched" is a count of
+0). What G1 found: virtio(4)'s `virtqueue.c` allocates its rings through
+busdma, so the kernel gained busdma as the identity over the direct map
+(`sys/wasm/wasm/busdma_machdep.c`, as §3.1 states); the transport's IRQ
+filter only schedules a task on a fast taskqueue of its own (a filter may
+take only spin locks), which reads each device's interrupt status; the snapshot point waits for an empty queue
+through a `wasm_virtio_busy` hook beside kwblk's. `kwgpu_submit()` builds
+a command's two descriptors by hand, because `sglist_append()` merges a
+response that follows its command in one block into the command's
+segment (the first version did, and the host wrote the answer through an
+uninitialized descriptor). The capset information is asked after
+`DRIVER_OK` (`VIRTIO_ATTACH_COMPLETED`); the host answers during the
+notification, so the attach never sleeps, and a command that is not
+answered so while the kernel is cold fails at once (interrupts and
+timeouts are off until `configure_final()`) instead of hanging the boot.
+
 What follows from it:
 
 - **Nothing is held when no file is open.** The driver has no

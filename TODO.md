@@ -419,6 +419,29 @@
 
 ## Graphics (PLAN.md section 3.13)
 
+- [Medium] `sys/wasm/dev/kwvirtio/kwvirtio.c` a restore onto a host
+  without the same device (no `gpu`, no `gl`, another device at the
+  index) or a device the host stopped (`#broken` in virtio.ts) leaves
+  kwgpu attached to nothing: a later command times out, its abandoned
+  descriptor keeps `kwvirtio_busy()` true and every snapshot fails with
+  `kwvirtio:in flight`. Add a kwvirtio `wasm_restore` handler, run before
+  the drivers', that checks `wasm_driver_virtio_init(index)` and the
+  features against the attach's and marks the device gone (busy skips it,
+  kwgpu refuses commands and opens with ENXIO); test it by restoring the
+  `gl` snapshot under `nogl` and `nogpu`. Needed before G2 sends commands
+  after the attach.
+- [Medium] `sys/wasm/dev/kwvirtio/kwvirtio.c` `kwvirtio_busy()` calls a
+  device busy while any of its queues has a buffer posted, which suits
+  request/answer queues only; a driver that keeps buffers posted (an
+  event or receive queue) would block every snapshot. Make "answers are
+  owed" a per-queue property set at `alloc_virtqueues` before such a
+  driver is added.
+- [Low] `sys/wasm/dev/kwgpu/kwgpu.c` the restore handler drops the capset
+  information and nothing reads it again: G2's `GETPARAM`/`GET_CAPS`
+  must refill it on first use. No test yet covers an answer that comes
+  through IRQ 10 (not during the notify), a timeout or an abandoned
+  request: G2's `kwgputest` should.
+
 - [Medium] `wland/server/src/os/freebsd.zig` (the fork) `AF_VSOCK` is a
   build option (`-Daf-vsock`, default 45, this kernel's number, not
   FreeBSD's), so a generic FreeBSD `wlandr` carries ours. Ask upstream

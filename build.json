@@ -1,0 +1,32 @@
+{
+ "kernel": "005767e422da91a0f05ef0bd3cf4f3a42d36e99c",
+ "kernelRepo": "https://github.com/stass/freebsd-src-wasm",
+ "unkernel": "b1f375d7a173a2a6d2bbc1903a6c8cfa72b914f4",
+ "unkernelRepo": "https://github.com/stass/unkernel",
+ "wland": "a7f676bd3fa0c20c2b68bd3c7ec3fd50cddf0cca",
+ "wlandRepo": "https://github.com/stass/wland",
+ "site": "https://github.com/stass/freebsd-unkernel",
+ "built": "2026-12-02T09:56:52Z",
+ "files": {
+  "kernel": "kernel-9c1e64d7ec7cb2bf.wasm",
+  "root": "minimal-7e0c48364a4edbc4.uzip"
+ },
+ "instant": {
+  "kernel": "9c1e64d7ec7cb2bfc111bee38108bc0d9b84c0622b9a37dbba4e5d666374b5d8",
+  "root": "7e0c48364a4edbc4a3fa70087f677f6ee47b37d907b5643e0985f6b451b32d18",
+  "memoryMiB": 1024,
+  "net": true,
+  "dataDiskSize": 8589934592,
+  "snapshot": {
+   "file": "instant-1a4e4a42eabc8985.snap.gz",
+   "sha256": "1a4e4a42eabc8985a7d399a18d55322ab54091bf79904103305c0beca2feb127",
+   "bytes": 8139497
+  },
+  "template": {
+   "file": "instant-85a965d7e063292a.kwsparse.gz",
+   "sha256": "85a965d7e063292ad1d674f0ef13239e6015bc3bda9286e55db2a127e8cb0893",
+   "bytes": 65995
+  },
+  "screen": "[    0.001394] Copyright (c) 1992-2026 The FreeBSD Project.\r\n[    0.001550] Copyright (c) 1979, 1980, 1983, 1986, 1988, 1989, 1991, 1992, 1993, 1994\r\n[    0.001656] \tThe Regents of the University of California. All rights reserved.\r\n[    0.001772] FreeBSD is a registered trademark of The FreeBSD Foundation.\r\n[    0.001881] FreeBSD 16.0-CURRENT #69: Tue Dec  1 19:27:06 PST 2026\r\n[    0.001942]     stas@p620:/home/stas/fbsd-unkernel/main/obj/UNKERNEL arm64\r\n[    0.001987] clang version 23.1.3\r\n[    0.016128] real memory  = 1073737728 (1023 MB)\r\n[    0.018109] avail memory = 1035550720 (987 MB)\r\n[    0.019220] random: registering fast source Snapshot restore\r\n[    0.019469] arc4random: WARNING: initial seeding bypassed the cryptographic random device because it was not yet seeded and the knob 'bypass_before_seeding' was enabled.\r\n[    0.026087] random: entropy device external interface\r\n[    0.028244] kwblk0: <Host block device> on nexus0\r\n[    0.028415] kwblk0: 50 MB, 512-byte blocks, read-only, flush\r\n[    0.028493] kwblk1: <Host block device> on nexus0\r\n[    0.028539] kwblk1: 8192 MB, 512-byte blocks, flush\r\n[    0.028603] kwnet0: <Host network interface> on nexus0\r\n[    0.029142] kwnet0: Ethernet address: 52:54:00:12:34:56\r\n[    0.029390] wasmrtc0: <Host realtime clock> on nexus0\r\n[    0.029488] wasmrtc0: registered as a time-of-day clock, resolution 0.000001s\r\n[    0.033348] Timecounter \"wasm\" frequency 1000000 Hz quality 1000\r\n[    0.033481] Event timer \"wasm\" frequency 1000000000 Hz quality 1000\r\n[    0.033732] Timecounters tick every 1.000 msec\r\n[    0.037561] kwnet0: link state changed to UP\r\n[    0.044596] Trying to mount root from ufs:/dev/kwblk0.uzip []...\r\nkwdata: new file system on blank /dev/kwblk1\r\n[    0.501737] random: randomdev_wait_until_seeded unblock wait\r\n[    4.510990] random: unblocking device.\r\n/dev/kwblk1: FILE SYSTEM CLEAN; SKIPPING CHECKS\r\n/dev/kwblk1: clean, 2030783 free (0 frags, 2030783 blocks, 0.0% fragmentation)\r\nkwdata: changes persist on /dev/kwblk1\r\nSetting hostuuid: 9ba0291e-b7dd-4e2b-9dde-a044e55d5e0b.\r\nSetting hostid: 0x14698157.\r\nStarting file system checks:\r\nMounting local filesystems:.\r\ndevmatch: Can't read linker hints file.\r\nELF ldconfig path: /lib /usr/lib\r\nSetting hostname: freebsd-unkernel.\r\nSetting up harvesting: PURE_VMGENID,RANDOMDEV,[CALLOUT],[UMA],[FS_ATIME],SWI,INTERRUPT,NET_NG,[NET_ETHER],NET_TUN,MOUSE,KEYBOARD,ATTACH,CACHED\r\nFeeding entropy: .\r\n[    6.495550] lo0: link state changed to UP\r\nStarting dhclient.\r\nDHCPDISCOVER on kwnet0 to 255.255.255.255 port 67 interval 5\r\nDHCPOFFER from 10.0.2.2\r\nDHCPREQUEST on kwnet0 to 255.255.255.255 port 67\r\nDHCPACK from 10.0.2.2\r\nbound to 10.0.2.15 -- renewal in 43200 seconds.\r\nStarting Network: lo0 kwnet0.\r\nlo0: flags=1008049<UP,LOOPBACK,RUNNING,MULTICAST,LOWER_UP> metric 0 mtu 65535\r\n\toptions=680003<RXCSUM,TXCSUM,LINKSTATE,RXCSUM_IPV6,TXCSUM_IPV6>\r\n\tinet 127.0.0.1 netmask 0xff000000\r\n\tinet6 ::1 prefixlen 128\r\n\tinet6 fe80::1%lo0 prefixlen 64 scopeid 0x2\r\n\tgroups: lo\r\n\tnd6 options=21<PERFORMNUD,AUTO_LINKLOCAL>\r\nkwnet0: flags=8843<UP,BROADCAST,RUNNING,SIMPLEX,MULTICAST> metric 0 mtu 1500\r\n\toptions=68002b<RXCSUM,TXCSUM,VLAN_MTU,JUMBO_MTU,LINKSTATE,RXCSUM_IPV6,TXCSUM_IPV6>\r\n\tether 52:54:00:12:34:56\r\n\tinet 10.0.2.15 netmask 0xffffff00 broadcast 10.0.2.255\r\n\tnd6 options=829<PERFORMNUD,IFDISABLED,AUTO_LINKLOCAL,STABLEADDR>\r\nStarting devd.\r\nadd net fe80::: gateway ::1\r\nadd net ff02::: gateway ::1\r\nadd net ::ffff:0.0.0.0: gateway ::1\r\nadd net ::0.0.0.0: gateway ::1\r\nClearing /tmp (X related).\r\nCreating and/or trimming log files.\r\nUpdating /var/run/os-release done.\r\nStarting syslogd.\r\nStarting kwtty.\r\nStarting wlandr.\r\nMounting late filesystems:.\r\nStarting background file system checks in 60 seconds.\r\n\r\nWed Dec  2 09:55:33 UTC 2026\r\n\r\r\nFreeBSD/arm64 (freebsd-unkernel) (kwcons)\r\r\n\r\r\n\u001b7\u001b[r\u001b[999;999H\u001b[6n\u001b8resizewin: timeout reading from terminal\r\nroot@freebsd-unkernel:~ # "
+ }
+}

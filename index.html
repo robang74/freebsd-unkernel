@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="google-site-verification" content="tqefO4WrrZMgLiRZLvu2ARQabUYJkz-_L6YzXyq9L0E">
+<title>FreeBSD unkernel</title>
+<meta name="description" content="The FreeBSD kernel compiled to WebAssembly, running FreeBSD/arm64 user space in your browser.">
+<script>
+// The theme chosen in Settings (main.ts, theme.ts), before the page draws.
+(function () {
+	try {
+		var t = JSON.parse(localStorage.getItem("fbsd-unkernel-settings") || "{}").theme;
+		if (t === "light" || t === "dark") document.documentElement.dataset.theme = t;
+	} catch (e) {}
+})();
+</script>
+  <script type="module" crossorigin src="./assets/index-k6NLMa98.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-BLchJ5bU.css">
+</head>
+<body>
+<header>
+	<div class="brand">
+		<span class="logo" aria-hidden="true"></span>
+		<h1>FreeBSD <span>unkernel</span></h1>
+	</div>
+	<nav class="tabbar" aria-label="Terminals">
+		<div class="tabs" id="tabs" role="tablist" aria-label="Terminals"></div>
+		<button id="tab-new" class="icon" type="button" aria-label="New terminal" disabled>
+			<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9"/></svg>
+		</button>
+		<span id="prefix" class="prefix" hidden></span>
+	</nav>
+	<div class="status"><span class="dot" id="dot"></span><span id="status">Starting</span></div>
+	<div class="actions">
+		<button id="system-open" class="icon" type="button" title="System: load, memory, disks and processes" aria-label="System">
+			<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8.5h3l2-5 3 9 2-4h3"/></svg>
+		</button>
+		<button id="klog-open" class="icon" type="button" title="Kernel log" aria-label="Kernel log">
+			<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3.5h10M3 6.5h10M3 9.5h10M3 12.5h6"/></svg>
+		</button>
+		<button id="settings-open" class="icon" type="button" title="Settings" aria-label="Settings">
+			<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h6.5m3 0H14M2 8h1.5m3 0H14M2 12h8.5m3 0h.5"/><circle cx="10" cy="4" r="1.5"/><circle cx="5" cy="8" r="1.5"/><circle cx="12" cy="12" r="1.5"/></svg>
+		</button>
+		<button id="suspend" class="icon" type="button" title="Pause: save this session and hold it (the tab can then be closed; windows in the Display tab are not saved)" aria-label="Pause" disabled>
+			<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4.5v7M10 4.5v7"/></svg>
+		</button>
+		<button id="reboot" class="icon" type="button" title="Reboot" aria-label="Reboot" disabled>
+			<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8.5A5 5 0 1 1 11.3 4.3"/><path d="M12 1.5v3.3H8.7"/></svg>
+		</button>
+		<button id="more" class="icon" type="button" title="More" aria-label="More" popovertarget="menu">
+			<svg viewBox="0 0 16 16" aria-hidden="true"><circle class="fill" cx="3.5" cy="8" r="1.2"/><circle class="fill" cx="8" cy="8" r="1.2"/><circle class="fill" cx="12.5" cy="8" r="1.2"/></svg>
+		</button>
+	</div>
+</header>
+<div id="menu" popover aria-label="More">
+	<button type="button" data-click="system-open" class="narrow">System</button>
+	<button type="button" data-click="klog-open" class="narrow">Kernel log</button>
+	<button type="button" id="about-open">How it works</button>
+	<button type="button" id="reset" disabled title="Erase the data disk: /etc changes, /root, /home, /usr/local and /var">Reset the data disk&hellip;</button>
+</div>
+<main>
+	<div id="terms"><div id="display" class="term display" role="tabpanel" aria-labelledby="tab-display" tabindex="-1"></div></div>
+	<div id="notice" role="status" hidden><span id="notice-text"></span><button id="notice-action" type="button" hidden></button></div>
+	<div id="suspended" hidden>
+		<h2>Suspended</h2>
+		<p>This session (<span id="suspended-size"></span>) is saved in this
+		browser: its programs, terminals and screen. Resume it now, or at your
+		next visit; Reboot discards it.</p>
+		<button id="resume" type="button">Resume</button>
+	</div>
+	<div id="unsupported" hidden>
+		<h2>This browser cannot run the kernel</h2>
+		<p>The kernel switches threads with JSPI (WebAssembly JavaScript
+		Promise Integration). Use a recent Chrome, Edge or Safari, or Firefox
+		with <code>javascript.options.wasm_js_promise_integration</code>
+		enabled.</p>
+		<p id="why"></p>
+	</div>
+</main>
+<footer>
+	The FreeBSD kernel compiled to WebAssembly; FreeBSD 16-CURRENT/arm64
+	runs on kwemu, <a href="https://unkernel.dev">unkernel</a>'s AArch64
+	emulator. Changes are kept in your browser (one tab at a time); the
+	network goes through a relay.
+	<span id="source"></span>
+</footer>
+<dialog id="system" aria-labelledby="system-title">
+	<form method="dialog" class="close"><button type="submit">Close</button></form>
+	<h2 id="system-title">System</h2>
+	<p id="sys-summary" class="hint"></p>
+	<p id="sys-status" class="hint"></p>
+	<div id="sys-meters"></div>
+	<div class="procs-head"><h3>Processes</h3><span id="sys-count" class="hint"></span></div>
+	<div class="procs-wrap">
+		<table class="procs">
+			<thead><tr><th class="n">PID</th><th>User</th><th class="n">CPU%</th><th class="n">RSS</th><th>State</th><th class="n">Time</th><th>Command</th></tr></thead>
+			<tbody id="sys-procs"></tbody>
+		</table>
+	</div>
+</dialog>
+<dialog id="klog" aria-labelledby="klog-title">
+	<form method="dialog" class="close"><button type="submit">Close</button></form>
+	<h2 id="klog-title">Kernel log</h2>
+	<pre id="klog-view"></pre>
+</dialog>
+<dialog id="settings" aria-labelledby="settings-title">
+	<form method="dialog" id="settings-form">
+		<h2 id="settings-title">Settings</h2>
+		<label class="row">Theme
+			<select id="set-theme">
+				<option value="system">System</option>
+				<option value="light">Light</option>
+				<option value="dark">Dark</option>
+			</select>
+		</label>
+		<label class="row"><input type="checkbox" id="set-auto"> Suspend when the tab is hidden (<span id="set-auto-when">after 30&nbsp;s</span>; it goes on when shown)</label>
+		<label class="row"><input type="checkbox" id="set-askleave"> Ask before closing a running session</label>
+		<p class="hint">The theme, suspending and the question apply at once; the rest when the system boots again, which discards a suspended session.</p>
+		<label class="row">Memory
+			<select id="set-mem">
+				<option value="512">512 MB</option>
+				<option value="1024">1 GB</option>
+				<option value="2048">2 GB</option>
+				<option value="3072">3 GB</option>
+			</select>
+		</label>
+		<label class="row"><input type="checkbox" id="set-net"> Network (through the relay)</label>
+		<label class="row"><input type="checkbox" id="set-keep"> Keep changes in this browser (the data disk; turned off, it is left as it is, not erased)</label>
+		<div class="buttons">
+			<button type="submit" value="cancel">Cancel</button>
+			<button type="submit" value="apply" id="settings-apply">Save and reboot</button>
+		</div>
+	</form>
+</dialog>
+<dialog id="about" aria-labelledby="about-title">
+	<form method="dialog" class="close"><button type="submit">Close</button></form>
+	<h2 id="about-title">How it works</h2>
+	<p>This is FreeBSD 16-CURRENT running entirely in your browser: the real
+	FreeBSD kernel, compiled to WebAssembly, running real FreeBSD/arm64
+	programs. No server runs anything; the page only downloads files.</p>
+	<div class="about-cols">
+	<section>
+		<h3>The kernel</h3>
+		<p>FreeBSD's kernel gains a new architecture, <code>wasm</code>, built
+		with LLVM from FreeBSD's source as 64-bit WebAssembly and lowered to
+		32-bit memory with Binaryen so every browser can run it. WebAssembly has
+		no MMU, so kernel addresses are offsets into its memory: kernel memory
+		is physically contiguous, and disk I/O works on lists of pages instead
+		of mapped buffers. Each kernel thread has its own stack, switched with
+		JSPI (WebAssembly JavaScript Promise Integration); interrupts are bits
+		the host sets and the kernel polls.</p>
+	</section>
+	<section>
+		<h3>Programs</h3>
+		<p>User space is an unmodified FreeBSD/arm64 world built from the same
+		tree. Its programs run on kwemu, an AArch64 emulator linked into the
+		kernel: the kernel runs a process until it makes a system call or
+		faults, then handles that the usual way. Each process has its own
+		address space, walked through software page tables.</p>
+	</section>
+	<section>
+		<h3>Terminals</h3>
+		<p>The Console tab is the kernel's console. <b>+</b> opens up to nine
+		more terminals, each a root login shell on a pty of its own, served by
+		<code>kwtty</code>, a small agent in the guest that the page reaches
+		over a virtual socket (AF_VSOCK). Shortcuts: <span class="kbd-prefix">Ctrl-A</span>
+		then <b>n</b> opens one, <b>1</b>&ndash;<b>9</b> and <b>0</b> switch,
+		<b>x</b> closes<span id="prefix-note">; Ctrl-A twice sends Ctrl-A
+		itself</span>. Ctrl-Shift and a digit switches too.</p>
+	</section>
+	<section>
+		<h3>Display</h3>
+		<p>Graphical (Wayland) programs started in the guest open their
+		windows in the <b>Display</b> tab, which appears with the first one;
+		<span class="kbd-prefix">Ctrl-A</span> <b>w</b> shows it. The
+		compositor is wland, compiled to WebAssembly and running in this
+		page; its relay in the guest, <code>wlandr</code>, sends the windows'
+		pixels over the virtual socket. Windows are not saved: a session
+		resumed after closing the tab comes back without them.</p>
+	</section>
+	<section>
+		<h3>Disks</h3>
+		<p>The root file system is FreeBSD's minimal base set: UFS, compressed
+		with mkuzip (about 50&nbsp;MB) and read-only, fetched piece by piece
+		with HTTP range requests as the kernel reads it.</p>
+		<p>Your changes go to a second disk, kept in the browser's private file
+		system (OPFS). On first boot <code>rc.d/kwdata</code> formats it and
+		mounts it on <code>/data</code>; <code>/usr/local</code>,
+		<code>/root</code>, <code>/home</code> and <code>/var</code> live there
+		(nullfs), and <code>/etc</code> is a union of the image's files and the
+		ones you changed (unionfs). They survive reloads; <b>Reset the data
+		disk</b> (in the menu) erases them. One browser tab at a time owns the
+		disk.</p>
+	</section>
+	<section>
+		<h3>Network</h3>
+		<p>The kwnet driver hands Ethernet frames to unkernel's TCP/IP stack in
+		JavaScript, which serves DHCP and DNS. A page cannot open TCP
+		connections, so the stack sends each one over a WebSocket to a relay
+		speaking the Wisp protocol, which opens the real connection. The relay
+		allows web, ssh and git ports only (no mail, nothing private), limits
+		each visitor's connections and speed, and logs no destinations. That
+		is enough for <code>pkg install</code>, <code>fetch</code>,
+		<code>git</code> and <code>ssh</code>; ping and UDP do not work.</p>
+	</section>
+	<section>
+		<h3>Pause and suspend</h3>
+		<p>Pause (the pause button, or <span class="kbd-prefix">Ctrl-A</span>
+		<b>z</b>) parks every thread of the kernel where its state is all in
+		memory, saves that memory in the browser (IndexedDB) and holds the
+		machine there. Continue, or a key typed into a terminal, lets it go
+		on where it was; or close the tab, and the next visit resumes it
+		instead of booting: programs, terminals and the console's screen as
+		they were. Paused for ten minutes, it stops to free its memory, and
+		Resume restores it. A new kernel, other settings, or a data disk
+		written since boots afresh.</p>
+		<p>A hidden tab is suspended the same way, and goes on when shown: on
+		phones and tablets by default, since they discard background tabs,
+		elsewhere if Settings say so. A saved session (the machine's memory,
+		with anything typed into it) stays in this browser until it resumes
+		or the machine boots afresh. Closing the tab while a machine you used
+		runs asks first; stay, and the page offers Pause.</p>
+	</section>
+	<section>
+		<h3>Credits</h3>
+		<p>Built on <a href="https://unkernel.dev">unkernel</a> by Pooya Parsa
+		(<a href="https://github.com/pithings/unkernel">source</a>), which runs
+		Linux the same way: this port reuses its AArch64 emulator, its
+		JavaScript host and SDK, and its device protocols. And on the
+		<a href="https://www.freebsd.org">FreeBSD</a> project. The Display
+		tab's compositor and the guest's relay are
+		<a href="https://github.com/pithings/wland">wland</a> by Pooya Parsa
+		(<a id="wland-source" href="https://github.com/stass/wland/tree/freebsd">source</a>
+		with this port's relay; its wasm and relay under the MPL 2.0, the
+		rest MIT). The port:
+		<a href="https://github.com/stass/freebsd-unkernel">freebsd-unkernel</a>
+		and its <a href="https://github.com/stass/freebsd-src-wasm">kernel
+		source</a>.</p>
+	</section>
+	</div>
+</dialog>
+</body>
+</html>

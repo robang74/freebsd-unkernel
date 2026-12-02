@@ -10,7 +10,7 @@
 //   * libdrm is ours; `eglinfo -B -p surfaceless` with no GALLIUM_DRIVER
 //     names virgl (without -p eglinfo tries every platform, and the
 //     result of each is logged, not checked);
-//   * glread (tests/glread.c) passes on virgl, and fails when told to
+//   * glread (tests/gl/glread.c) passes on virgl, and fails when told to
 //     expect another colour;
 //   * a snapshot while `glread -h` holds its context is refused and names
 //     virtio-gpu; after it exits one is taken;
@@ -65,6 +65,9 @@ const guest = (cmd, input) => page.evaluate(async ([cmd, input]) => {
 }, [cmd, input ? [...input] : null]);
 const rows = () => page.evaluate(() => document.querySelector("#term-1 .xterm-rows")?.textContent ?? "");
 // A long command typed into terminal tab 1; its status from "MARK-<status>".
+// The tab goes away when its shell exits, the kernel stops or the page
+// reloads (the dev server reloads it on an edit under web/, and the guest
+// boots again): that fails at once, naming a reload when there was one.
 async function shell(cmd, mark, timeout) {
 	await page.click("#tab-1");
 	await page.click("#term-1 .xterm-screen");
@@ -75,10 +78,13 @@ async function shell(cmd, mark, timeout) {
 		const m = (await rows()).match(re);
 		if (m)
 			return Number(m[1]);
+		if (!(await page.$("#term-1")))
+			throw new Error(`terminal tab 1 closed during ${mark}: ${await page.evaluate(() => performance.timeOrigin) === origin ?
+			    "its shell exited or the kernel stopped" : "the page reloaded"}`);
 		if (Date.now() > end)
-			throw new Error(`no ${mark} line: ${(await rows()).slice(-300)}`);
+			throw new Error(`no ${mark} line: ${(await rows()).trimEnd().slice(-300)}`);
 		if (i % 60 === 0)
-			console.log(`progress ${mark}: ${(await rows()).slice(-120)}`);
+			console.log(`progress ${mark}: ${(await rows()).trimEnd().slice(-120)}`);
 		await sleep(1000);
 	}
 }
@@ -91,12 +97,17 @@ const snapshot = () => page.evaluate(async () => {
 		return `refused: ${e?.message ?? e}`;
 	}
 });
+// kwgpu's wired bytes, buffers and open files.
+const counts = async () => (await guest("sysctl -n dev.kwgpu.0.wired dev.kwgpu.0.buffers dev.kwgpu.0.files | tr '\\n' ' '")).slice(2);
+// The page's start, to tell a reload from a closed tab.
+let origin;
 const renderer = (out) => out.match(/renderer: (.*)/)?.[1] ?? "(none)";
 
 try {
 	await page.goto(url);
 	await page.waitForFunction(() => /booted in/.test(document.getElementById("status").textContent), null, { timeout: BOOT_MS });
 	ok("boot");
+	origin = await page.evaluate(() => performance.timeOrigin);
 	console.log(`motd: ${(await guest("head -3 /etc/motd")).slice(2).trim().split("\n")[0]}`);
 	check(/^0 /.test(await guest("test -c /dev/dri/renderD128")), "render node", "no /dev/dri/renderD128");
 
@@ -152,9 +163,19 @@ try {
 	// What Mesa asked of the node: each ioctl command with its count, and
 	// the ones that failed with their errno.
 	const kd = await guest(`${ENV} truss -o /tmp/glread.truss /tmp/glread > /dev/null 2>&1; ` +
+	    "[ -s /tmp/glread.truss ] || echo 'no truss output'; " +
 	    "grep '^ioctl(' /tmp/glread.truss | sed -E 's/^ioctl\\([0-9]+,(0x[0-9a-f]+).*(= [0-9]+|ERR#[0-9]+).*/\\1 \\2/' | " +
 	    "sort | uniq -c | tr -s ' \\n' ' '");
 	console.log(`ioctls (count, command, result): ${kd.slice(2).trim()}`);
+	// One GET_CAPS fails: pipe_loader_drm.c's native-context probe asks
+	// for capset 6 (VIRTGPU_DRM_CAPSET_DRM), which the host lacks; the one
+	// that passes is virgl's capset 2 (a refusal there would show a second,
+	// for its fallback to capset 1). Nothing else fails.
+	// truss shows no ioctl's argument, so the capsets are Mesa's source's.
+	const calls = kd.slice(2).match(/\d+ 0x[0-9a-f]+ (= \d+|ERR#\d+)/g) ?? [];
+	const refused = calls.filter((c) => /ERR#/.test(c));
+	check(calls.includes("1 0xc0186449 = 0") && refused.length === 1 && refused[0] === "1 0xc0186449 ERR#22",
+	    "only the native-context probe fails", kd.slice(0, 400));
 	const bad = await guest(`${ENV} /tmp/glread -e 00ff00 2>&1`);
 	check(!/^0 /.test(bad) && /glread: FAIL/.test(bad), "glread expecting 00ff00 fails", bad.slice(0, 300));
 
@@ -165,6 +186,7 @@ try {
 	const held = await guest("cat /tmp/hold.out");
 	if (!/holding/.test(held))
 		throw new Error(`glread -h did not hold: ${held}`);
+	console.log(`held: wired buffers files ${await counts()}`);
 	const s1 = await snapshot();
 	console.log(`snapshot while held: ${s1.slice(0, 200)}`);
 	check(/^refused: .*virtio-gpu/.test(s1), "snapshot refused while glread holds its context", s1);
@@ -173,7 +195,7 @@ try {
 	for (let i = 0; i < 20 && (s2 = await snapshot()) !== "taken"; i++)
 		await sleep(500);
 	check(s2 === "taken", "snapshot taken after glread exits", s2);
-	console.log(`after: ${(await guest("sysctl -n dev.kwgpu.0.wired dev.kwgpu.0.buffers dev.kwgpu.0.files | tr '\\n' ' '")).slice(2)}`);
+	console.log(`after: wired buffers files ${await counts()}`);
 
 	// With the node removed Mesa falls back to llvmpipe.
 	await guest("rm /dev/dri/renderD128");

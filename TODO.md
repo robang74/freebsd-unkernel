@@ -520,32 +520,32 @@
   virglrenderer (tested there with Mesa 25.0), and that the package's
   vtest winsys works is read from Mesa's `meson.build`, not from a run.
   G0 settles both; G1 does not start before it.
-- [High] `scripts/test-kwgpu-mesa.sh` (part G2b) has not passed yet. Seen
-  on one run: our libdrm installs, glread renders on virgl (the host's
-  renderer logs its WebGL calls; a snapshot while `glread -h` holds its
-  context is refused with "virtio-gpu resources in flight", and after it
-  exits one is taken with `dev.kwgpu.0.wired`, `buffers`, `files` 0), and
-  `glread -e 00ff00` fails as it must. `eglinfo -B` (every platform)
-  exits with no status and no renderer line ("MESA-LOADER: failed to
-  retrieve device information", "failed to get driver name for fd -1",
-  "ZINK: failed to choose pdev"), even with the node removed: the test
-  now asks `-p surfaceless` and logs the all-platform run, unverified.
-  The image has no KTRACE (`ktrace`: ENOSYS); the test records ioctls with
-  truss, unverified. A second run lost the machine during
-  `pkg install mesa-dri mesa-demos` (the page rebooted it: fsck SALVAGE
-  on the next boot); find out why. Notes in
-  /Volumes/Optaine/fbsd-unkernel/g2b-notes.md.
-- [Medium] `distro/patches/libdrm` (part G2) owner decision: how a guest
-  that installs Mesa from pkg.FreeBSD.org gets our libdrm (the image
-  carrying it installed and locked, or a repository of ours beside the
-  page with a higher priority). Today only the test's local repository
-  has it (`scripts/mklibdrm.sh`, `mkpkgcache.sh`). Offer the patch to
-  libdrm and to graphics/libdrm.
+- [Medium] `distro/patches/libdrm` (part G2) delivery to the live site.
+  The owner decided: a small pkg repository of ours served beside the
+  page, holding only our libdrm, configured in the image with a higher
+  priority than FreeBSD's, so `pkg install` and `pkg upgrade` take our
+  libdrm and everything else from FreeBSD's mirrors (PLAN.md 3.13). To
+  build: the repository's contents (`mklibdrm.sh`'s package, a `pkg repo`
+  catalog listing libdrm alone) in `deploy-pages.sh` and the dev server;
+  its signing key (ours; the public half in the image); the image's
+  `/usr/local/etc/pkg/repos/` entry with its priority; keeping ours one
+  port revision ahead when FreeBSD's libdrm moves. Confirm on a guest
+  what a guest that already has FreeBSD's libdrm needs (pkg.conf's
+  `CONSERVATIVE_UPGRADE` keeps a package on the repository it came from;
+  `pkg install -f libdrm` should switch it). Offer the patch to libdrm and
+  to graphics/libdrm.
+- [Medium] `scripts/test-kwgpu-mesa.sh`, `test-wlapps.sh` and the other
+  browser tests serve the page with the vite dev server on the working
+  tree, which reloads the page (and boots the guest again) on an edit
+  under `web/`: an edit during a run loses the run (an install cut off
+  that way leaves the data disk to fsck's SALVAGE). The Mesa test fails
+  at once naming the reload; serving a built page (`vite build`, then a
+  static server) would make it impossible.
 - [Low] `scripts/test-kwgpu-mesa.sh` the renderer (virgl.mjs, virgl.wasm)
   comes from unkernel's `gl/wasm/build.sh` run by hand in the container
   (it needs meson, installed there with apt) and copied to
   /Volumes/Optaine/fbsd-unkernel/gl-wasm; a script should do it. The
-  default `mkpkgcache.sh` run now needs mkworld.sh's world and the build
+  default `mkpkgcache.sh` run needs mkworld.sh's world and the build
   host's /usr/ports at the catalog's libdrm version.
 - [Medium] `sys/wasm/dev/kwgpu` the limits (64 MiB a buffer, a quarter of
   memory wired, the `EXECBUFFER` size and list bounds) are guesses; set

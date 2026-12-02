@@ -1601,8 +1601,27 @@ and so one descriptor (`kwgpu_submit()` asserts it is one physical range).
 The capsets' information is read again at the first `GETPARAM` or
 `GET_CAPS` after a restore. A mapping keeps the object, not the buffer:
 after `GEM_CLOSE` the pages stay mapped and the host no longer has them.
-G2b (Mesa, `eglinfo`, `glread`, the libdrm patch) follows W3's package
-cache.
+*Settled (G2b):* `scripts/test-kwgpu-mesa.sh` passes with Mesa 26.2.2
+from the local repository of `scripts/mkpkgcache.sh` (our libdrm in place
+of the official one; the install takes about 310 s on the page). With no
+`GALLIUM_DRIVER`, `eglinfo -B -p surfaceless` names virgl on
+SwiftShader's WebGL2 (`eglinfo -B` without `-p` also walks platforms the
+image has no server for and ends with no status; it is logged, not
+checked); `tests/gl/glread.c` draws and reads back its colours on virgl and
+fails when told to expect another; with the node removed `eglinfo` names
+llvmpipe. With the official libdrm first in the library path the virgl
+checks fail (the must-fail run). The ioctls glread makes, from truss:
+`VERSION` 10, `GETPARAM` 7, `GET_CAP` 1, `GET_CAPS` 2, `RESOURCE_CREATE`
+2, `MAP` 2, `EXECBUFFER` 3, `TRANSFER_TO_HOST` 1, `TRANSFER_FROM_HOST` 1,
+`WAIT` 2, `GEM_CLOSE` 2. One fails, as it must: the Gallium loader's
+native-context probe asks `GET_CAPS` for capset 6
+(`VIRTGPU_DRM_CAPSET_DRM`) and gets `EINVAL`; virgl's own `GET_CAPS` of
+capset 2 succeeds, so Mesa runs on the version-2 caps. While glread holds
+its context the driver has 1064960 bytes (1040 KiB) wired in 2 buffers;
+Mesa's command buffer is at most 266240 bytes. Both are far inside the
+limits above, which stay as they are. A snapshot while glread holds its
+context is refused naming virtio-gpu; after it exits one is taken with
+nothing wired.
 
 What follows from it:
 
@@ -1633,10 +1652,16 @@ What follows from it:
   `mkpkgcache.sh` puts it in the local repository in place of the
   official one. It is offered to libdrm upstream and to the port; ours
   goes when the official package has it. Mesa's surfaceless EGL needs
-  nothing else (G2b). *Open (owner):* how a guest that installs Mesa from
-  pkg.FreeBSD.org gets it: the image carrying it installed and locked,
-  or a repository of ours served beside the page with a higher priority
-  (TODO.md).
+  nothing else (G2b). *Decision (owner):* a guest that installs Mesa
+  from pkg.FreeBSD.org gets ours from a small pkg repository of ours
+  served beside the page, holding only our libdrm, which the image
+  configures with a higher priority than FreeBSD's; a guest installing
+  Mesa then takes our libdrm and everything else from FreeBSD's mirrors.
+  The higher priority makes the repository authoritative for every name
+  its catalog lists, so its catalog lists libdrm alone and is signed with
+  a key of ours whose public half is in the image (pkg checks it as it
+  checks FreeBSD's); the guest trusts it no further than the page that
+  served its kernel. Not built (TODO.md).
 - **Kernel memory is flat (§3.3)**, so a command, its reply and a
   buffer's page list are each one contiguous `malloc(9)` block and one
   descriptor; the 256-entry control queue never needs a long chain.
@@ -1856,7 +1881,7 @@ exit test.
 | W3 | `gtk3-demo`, xeyes through satellite, chocolate-doom with freedoom; the numbers | `test-wlapps.sh`: each window's title appears and Doom's title screen matches; frames, bytes and CPU recorded here | xeyes with `DISPLAY` unset fails to start |
 | W4a | `sys/wasm/dev/kwshm` (wired pages of the shm object, the five imports, IRQ 7), if W3 asks | `test-kwshm.sh`: the host reads a guest pattern in place; restore forgets exports | a descriptor that is not shm is refused; `nobody` cannot open the device |
 | W4b | the relay's `--buffers kwshm` on FreeBSD; the page's `handleSource` | `test-display.sh` in both modes | link bytes per frame fall from the frame's size to its messages' |
-| G0 | virpipe, no kernel code: `vtest-bridge` for FreeBSD and its `rc.d` script, `tests/glread.c` (draws known colours offscreen, reads them back), the page built with the renderer | `test-virpipe.sh` (headless Chromium, software WebGL2): with `GALLIUM_DRIVER=virpipe`, `EGL_PLATFORM=surfaceless eglinfo -B` names virgl and `glread` passes; the renderer is requested at that first use | before it no `virgl.wasm` request was made; with the forwarder stopped `eglinfo` does not name virgl; `glread` told to expect another colour fails |
+| G0 | virpipe, no kernel code: `vtest-bridge` for FreeBSD and its `rc.d` script, `tests/gl/glread.c` (draws known colours offscreen, reads them back), the page built with the renderer | `test-virpipe.sh` (headless Chromium, software WebGL2): with `GALLIUM_DRIVER=virpipe`, `EGL_PLATFORM=surfaceless eglinfo -B` names virgl and `glread` passes; the renderer is requested at that first use | before it no `virgl.wasm` request was made; with the forwarder stopped `eglinfo` does not name virgl; `glread` told to expect another colour fails |
 | G1 | `kwvirtio`; `kwgpu` attach only (features, config, capset info) | `test-kwvirtio.sh`: the boot log has `kwgpu0` on `kwvirtio0` with `VERSION_1` and `VIRGL` negotiated, `num_capsets` 2, capset 1 (version 1, 308 bytes) and 2 (version 2, 1408 bytes); the renderer was not fetched; a save and restore with the device attached passes and the restored kernel reads the config again | with `gpu` and no `gl` `VIRGL` is not offered and `kwgpu` does not attach; without `gpu` there is no `kwvirtio0` |
 | G2 | the render node: buffers, contexts, `mmap`, fences, limits; `tests/kwgputest.c`; the libdrm patch | `test-kwgpu.sh`: surfaceless `eglinfo -B` names virgl with no `GALLIUM_DRIVER`; `glread` passes; `kwgputest` gets the stated errno for each bad handle, offset, box, size and over-limit request; after the last close the host's device has no resource and no context, the wired total is back at its start and a snapshot is accepted | `nobody` cannot open the node; a snapshot taken while `glread` holds its context is refused and names virtio-gpu; with the node removed `eglinfo` names llvmpipe and the name check fails |
 | G3 | dmabuf files and the two PRIME ioctls; the fork's `--dmabuf virtgpu` on FreeBSD; `rc.d/wlandr`; the page's resolver | `test-display.sh`, GL case: a short `glmark2-es2-wayland` scene shows in a wland window with the expected picture; the page counts commits that name a resource, and link bytes per frame are the messages'; frames per second recorded here beside llvmpipe's and virpipe's | without `--dmabuf` the same run sends each frame's bytes over the link; `PRIME_FD_TO_HANDLE` of a memfd is refused; importing one dmabuf twice returns one handle |

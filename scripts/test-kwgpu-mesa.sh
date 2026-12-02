@@ -80,7 +80,7 @@ PW=$PW timeout 7200 node "$TOP/tests/kwgpu-mesa-browser.mjs" \
 fail=0
 for want in 'boot ok' 'render node ok' 'mesa installed ok' 'is ours ok' \
     'eglinfo names virgl ok' 'glread passes ok' 'glread renders on virgl ok' \
-    'glread expecting 00ff00 fails ok' \
+    'glread expecting 00ff00 fails ok' 'only the native-context probe fails ok' \
     'snapshot refused while glread holds its context ok' \
     'snapshot taken after glread exits ok' \
     'without the node eglinfo names llvmpipe ok' 'kwgpu-mesa-browser: PASS'; do
@@ -89,7 +89,7 @@ for want in 'boot ok' 'render node ok' 'mesa installed ok' 'is ours ok' \
 		fail=1
 	fi
 done
-grep -a '^time \|^eglinfo\|^ioctls\|^snapshot while\|^motd\|^console' "$LOG" | cut -c1-300 || true
+grep -a '^time \|^eglinfo\|^ioctls\|^held\|^after\|^snapshot while\|^motd\|^console' "$LOG" | cut -c1-300 || true
 if [ $fail -ne 0 ]; then
 	grep -a 'FAILED\|Error' "$LOG" | head -8 | cut -c1-400
 	echo "FAIL ($LOG)"

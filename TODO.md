@@ -478,13 +478,8 @@
   and wland has not run in Safari (its README, Known limits). Check the
   Display tab on a Mac and an iPad once W2a lands; say so on the page if
   it does not work there.
-- [Low] `rc.d/wlandr` installing xwayland-satellite after boot needs a
-  relay restart, which closes the open apps: `wlandr` refuses a
-  `--xwayland PATH` that is not executable at start. Looking the path up
-  at the first X client, as it does for Xwayland, would remove the case
-  (an upstream change).
-- [Medium] `distro/etc/rc.d/wlandr` with xwayland-satellite installed,
-  X display `:0` lives in the shared `/tmp`: while the relay is down (a
+- [Medium] `distro/etc/rc.d/wlandr` X display `:0` (claimed by the relay
+  at every start) lives in the shared `/tmp`: while the relay is down (a
   `service wlandr restart`, daemon's restart delay) a user can take
   `/tmp/.X0-lock` and `X0`, the relay then starts without X, and root's
   X clients (`DISPLAY=:0`) connect to that user's server. Move the
@@ -497,6 +492,30 @@
   the start of a line.
 - [Low] Packages: whether mesa-dri's aarch64 package has llvmpipe is
   unverified; W3 checks it.
+- [Medium] Packages: X apps need `xwayland-satellite`, whose `xwayland`
+  depends on `mesa-libs`, and that on `spirv-llvm-translator-llvm19` and
+  `llvm19`: 115 packages, 259 MiB of llvm19 to download and 1.75 GiB
+  installed on the data disk (225 to 252 s to install in `test-wlapps.sh`),
+  for X apps that draw with `wl_shm`. foot and gtk3 do not pull
+  mesa-libs; SDL apps are not checked. Owner decision pending between:
+  accept it; build our own mesa without the SPIR-V/OpenCL parts into a
+  package repository of ours; or find a lighter flavor of mesa-libs in
+  the catalog (none checked yet).
+- [Low] Packages: weston has no FreeBSD:16:aarch64 package, so there is
+  no reference compositor to compare the relay against in the guest.
+- [Medium] `scripts/test-wlapps.sh` (part W3) does not yet run
+  chocolate-doom with doom-freedoom (an SDL app, its title screen) nor
+  record frames per second, link bytes per second and the relay's CPU
+  share (PLAN.md section 3.13, Performance), which decide whether W4
+  (kwshm) is built. Add both to the package cache and the test.
+- [Low] wland's relay refuses the X clients waiting on `:0` only when its
+  X program exits within 3 s. `/usr/libexec/wlandr-x11` is a sh script:
+  if xwayland-satellite were present but slow to fail (after 3 s), each
+  waiting client would start it again, a respawn loop. Measure the
+  failure time, or have the relay refuse on any early exit.
+- [Low] wland's relay, when its X program exits 127, logs "is Xwayland
+  installed?", which is wrong for `wlandr-x11` (its own message names
+  xwayland-satellite). Make the relay's message name the program it ran.
 - [Medium] Part G0: FreeBSD's Mesa 26.2 has not run against unkernel's
   virglrenderer (tested there with Mesa 25.0), and that the package's
   vtest winsys works is read from Mesa's `meson.build`, not from a run.
@@ -573,11 +592,18 @@
   then sees preen's output, not `-y`'s).
 - [Medium] `tests/display-browser.mjs` copies `tests/wlfixture` into the
   guest through the page's development-only hook (`fbsd.kernel().exec`):
-  the image has no test clients. `foot` (PLAN.md W2a's demo) was not tried:
-  from the development server (`localhost`) the Wisp relay refuses the
-  page's connections, so `pkg install` cannot fetch. Try it from the
-  deployed page, and add `foot`'s typing check to `test-display.sh` once
-  the image or the test can install it.
+  the image has no test clients. Real apps (foot, gtk3-demo, xeyes) run
+  in `scripts/test-wlapps.sh`, from a local package repository.
+- [Low] `web/src/wayland.ts` showing the Display tab raises the window
+  that has or last had the keyboard (`focus()`), so an app started from a
+  terminal after that window opens under it: in `test-wlapps.sh` foot
+  covered gtk3-demo and xeyes. Raise the newest window instead when the
+  tab was marked by a new window, if that is the wanted behaviour.
+- [Low] `scripts/test-wlapps.sh` and `scripts/test-display.sh` wait for
+  the page server by fetching its port, which does not confirm that the
+  server answering is the one the script started (another one on the
+  port would pass, `--strictPort` makes ours exit). Check that the
+  started process is alive, or that the page served is this tree's.
 - [Low] `web/tsconfig.json` cannot resolve `wland/client` (a Vite alias to
   the relay commit's `lib/` on the scratch volume), so wayland.ts's wland
   types are not checked in an editor. A stable path (a symlink to the

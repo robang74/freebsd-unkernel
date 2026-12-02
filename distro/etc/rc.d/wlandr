@@ -15,10 +15,11 @@
 # --link-on-demand it dials the page only when an app connects, so it
 # starts before any page listens; an app that finds no page is turned
 # away. The socket's directory is root's, 0700, so only root's apps reach
-# it. Where xwayland-satellite is installed X clients are served on :0
-# too; installing it later takes `service wlandr restart`, which closes
-# the open apps. daemon(8) restarts the relay should it exit, and sends
-# its messages to syslog.
+# it. X clients are served on :0 too: the relay starts
+# /usr/libexec/wlandr-x11 with the first one, which runs
+# xwayland-satellite once it is installed (no restart needed); before
+# that it fails and the relay refuses the waiting clients. daemon(8)
+# restarts the relay should it exit, and sends its messages to syslog.
 
 . /etc/rc.subr
 
@@ -34,17 +35,13 @@ load_rc_config $name
 : ${wlandr_enable:="NO"}
 
 xdg=/var/run/xdg
-satellite=/usr/local/bin/xwayland-satellite
 wlandr_env="XDG_RUNTIME_DIR=${xdg}/root"
 # Its sockets are root's alone, also X's in /tmp/.X11-unix (rc.d/cleartmp
 # makes that directory), whose mode the relay leaves to the umask.
 wlandr_umask="077"
 command_args="-r -S -T ${name} -P ${pidfile} /usr/libexec/wlandr \
-    --link vsock:2:1023 --link-on-demand --buffers copy"
-if [ -x "${satellite}" ]; then
-	command_args="${command_args} --xwayland ${satellite} --lodpi \
-	    --xwayland-display 0"
-fi
+    --link vsock:2:1023 --link-on-demand --buffers copy \
+    --xwayland /usr/libexec/wlandr-x11 --lodpi --xwayland-display 0"
 
 # pam_xdg(8)'s directories: /var/run/xdg searchable, root's own private
 # (the image's pam_xdg lingers, so a console logout leaves it).

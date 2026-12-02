@@ -1223,12 +1223,14 @@ Our machine is one user of it.
   processes (the relay always) instead of removing the socket. The socket is
   `/var/run/xdg/root/wayland-0`. With `--link-on-demand` the relay dials
   the page only when an app connects, so it starts at boot before any page
-  listens. Where `/usr/local/bin/xwayland-satellite` is installed the
-  script adds `--xwayland` with that path, `--lodpi` and
-  `--xwayland-display 0` (cleartmp makes `/tmp/.X11-unix`); the relay refuses
-  to start with a path that is not there, so installing satellite later
-  takes `service wlandr restart`, which closes the open apps. Xwayland
-  itself is looked up when the first X client connects.
+  listens. The script always adds `--xwayland /usr/libexec/wlandr-x11`,
+  `--lodpi` and `--xwayland-display 0` (cleartmp makes `/tmp/.X11-unix`):
+  the relay claims `:0` at start and runs `wlandr-x11` with the first X
+  client, which execs `/usr/local/bin/xwayland-satellite` with
+  `/usr/local/bin` on PATH (where satellite looks for Xwayland; rc(8)'s
+  PATH lacks it). Before `pkg install xwayland-satellite` it exits 127 and
+  the relay refuses the waiting clients, so installing it needs no relay
+  restart and closes no app.
 - **Environment.** kwtty adds `XDG_RUNTIME_DIR=/var/run/xdg/<user>` to the
   environment it builds for every session and `vm.exec` (`account_env()`),
   and `DISPLAY=:0`; the console's login gets the same from `login.conf`'s
@@ -1380,6 +1382,32 @@ is maximized: it fills the panel (382x795 CSS px, a 764x1590 canvas) and
 the fixture drew that size at scale 2. Screenshots: `shots/display-*.png`
 (1280 px and 390 px, light and dark). `wl-copy` and `foot` are not on the
 image (TODO.md): the fixture stands in for them.
+
+*Settled (W3):* `scripts/test-wlapps.sh` (`tests/wlapps-browser.mjs`,
+Playwright at device scale 2, no network) installs real apps from a local
+package repository (`scripts/mkpkgcache.sh`: the catalog's packages for
+FreeBSD:16:aarch64 with their dependencies, one tar copied into the
+guest) from a terminal tab, as a user would, and times each step on the
+Mac: copying the 410 MB repository 38 s, pkg itself 5 s; `foot dejavu`
+(53 packages, python312 among them through glib) 137 s, its window 1.0 s
+after the command, and a command typed into it ran 1.9 s after the first
+key (1.8 s of that is the test's typing), so `foot` at scale 2 is not
+sluggish and the page keeps the device's scale; `gtk3` 71 s, `gtk3-demo`'s
+window 5.1 s; `xeyes` 3 s; `xwayland-satellite` 225 to 252 s (115 packages:
+Xwayland pulls `mesa-libs`, and through `spirv-llvm-translator` llvm19,
+1.75 GiB installed; foot and gtk3 do not; TODO.md), then xeyes's window
+2.5 s, and its eyes follow the pointer. Before satellite is installed the
+relay's X program (`wlandr-x11`) fails and xeyes on `:0` fails at once
+("Can't open display"); with `DISPLAY` unset it fails too; after the
+install the next X client works with the relay as booted. Must fail: on
+the image before `wlandr-x11` (the relay started without X, as satellite
+was missing at boot) xeyes still fails after the install. Keys reach a
+window by `KeyboardEvent.code`, modifiers by their own key events: a
+test that types `>` without Shift gets `.`, a real keyboard does not.
+The owner ran `foot` and Emacs by hand on the deployed site. weston has
+no FreeBSD:16:aarch64 package. Not done here: chocolate-doom with
+freedoom, the frame, link-byte and relay CPU numbers that decide W4, and
+whether mesa-dri has llvmpipe (TODO.md).
 
 #### Snapshots (§3.12)
 

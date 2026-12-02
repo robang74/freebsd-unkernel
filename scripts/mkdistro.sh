@@ -95,12 +95,14 @@ sudo pkg -o ABI=FreeBSD:16:aarch64 -o REPOS_DIR="$P/repos" \
 # The configuration (distro/ in the repository): fstab, rc.conf, ttys,
 # the pkg repositories, rc.d/kwdata, the writable layer, rc.d/kwtty,
 # kwfirstrun (rc.d and /usr/libexec), the instant-boot copy's new identity,
-# and rc.d/wlandr.
+# rc.d/wlandr and the program it runs for X clients (/usr/libexec/wlandr-x11),
+# and the motd (rc.conf's update_motd is off: /etc/motd as it is).
 (cd "$B/overlay" && find . -type f) | while read -r f; do
 	sudo install -o root -g wheel -m 644 "$B/overlay/$f" "$R/$f"
 done
 sudo chmod 555 "$R/etc/rc.d/kwdata" "$R/etc/rc.d/kwfirstrun" "$R/etc/rc.d/kwtty" \
-    "$R/etc/rc.d/wlandr" "$R/usr/libexec/kwfirstrun"
+    "$R/etc/rc.d/wlandr" "$R/usr/libexec/kwfirstrun" \
+    "$R/usr/libexec/wlandr-x11"
 sudo install -o root -g wheel -m 555 "$B/wlandr" "$R/usr/libexec/wlandr"
 # The console's login (getty, login(1)) gets what kwtty gives its sessions
 # (account_env()): XDG_RUNTIME_DIR, where rc.d/wlandr puts root's Wayland

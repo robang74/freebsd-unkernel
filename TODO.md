@@ -233,6 +233,31 @@
   `&ump->softdep_flushtd` under `LOCK_PTR(ump)`, with the setup before
   the loop split off. The same holds for the pageout helper threads
   (`vm_pageout_helper()`, more than one CPU per domain) and aio daemons.
+- [Medium] `sys/wasm/wasm/park.c` the point waits for kwblk only: the
+  host also refuses a point with network frames, a vsock 9p request, shm
+  requests or virtio resources in flight (`kernel.ts` `snapshotPoint()`),
+  so a snapshot during network traffic fails at once instead of waiting.
+  A host answer "busy, try again" that the point treats as it treats
+  kwblk would make the host's list the only one (an unkernel change).
+- [Medium] `sys/wasm/wasm/snapshot.c` a restore reseeds Fortuna and the
+  kernel's arc4random, but not what was drawn from them once: the TCP ISN
+  secret (`tcp_isn_reseed_interval` 0 never renews it), siphash keys and
+  the stack guard if SSP is on. libc in running processes never learns of
+  the reseed: its generation word is FenestrasX's
+  (`kern_sharedpage.c`), and this kernel runs Fortuna.
+- [Low] `sys/wasm/wasm/snapshot.c` after a restore, interrupt threads
+  that run before kwparkd (they outrank it) may draw from the snapshot's
+  random state before `snapshot_reseed()`.
+- [Low] `sys/wasm/wasm/park.c` `park_sync()` skips a mount it cannot busy
+  or start a write on without a word, and has no time bound.
+- [Low] `sys/wasm/wasm/park.c` a failed cycle prints "%s did not park"
+  also when the blocker is not a thread ("kwblk:in flight", "irq N",
+  "host:busy").
+- [Low] `sys/wasm/dev/kwvsock/kwvsock.c` after a restore, packets of reset
+  connections still queued go to the new host, which answers with a RST;
+  they could be dropped.
+- [Low] `scripts/test-restore.sh` nothing tests a snapshot cycle that
+  times out at the point (the host must get one refusal).
 - [Low] `sys/wasm/wasm/park.c` once kwparkd has parked itself only the
   idle thread wakes it; a runnable thread that never lets the idle thread
   run (a spinning new kernel thread) wedges the machine with everything

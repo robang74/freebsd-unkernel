@@ -428,11 +428,10 @@ arch patch), and this port takes that design. Asyncify is not used: with
 `PREEMPTION` nearly every function can reach `mi_switch()` and would need
 instrumenting.
 
-Until parts 2 to 4 give it parking and a consistent point, the kernel has
-only the contract's shape (`sys/wasm/wasm/snapshot.c`, part 1): IRQ 8 is
-answered at once with `wasm_snapshot_point(-EOPNOTSUPP, ...)`, so
-`snapshot()` rejects without waiting, and the exported `kw_resume` stops
-the machine with a trap. IRQ 11 has no handler.
+The kernel's side of the contract is `sys/wasm/wasm/snapshot.c`: IRQ 8
+asks `kwparkd` for a snapshot cycle (IRQ 11 beside it for a sync first),
+the idle thread takes the snapshot at the cycle's point, and the exported
+`kw_resume` (`swtch.S`) enters a restored machine.
 
 **What the host expects.**
 
@@ -669,20 +668,25 @@ the full cycle passes everywhere the users-only one does) or users only
 2. With IRQ 11, sync every writable mount (`VFS_SYNC(MNT_WAIT)`); nothing
    dirties files now. A saved session that is later given up then leaves
    a data disk that `fsck_ufs -p` passes.
-3. When kwblk has nothing in flight, park the kernel threads. Part 4
-   builds this check, with the idle thread's: under `dd` no cycle of part
-   3's test reached the point with a request in flight (a probe counted
-   none in 100 cycles), because the test's disk (`FileDisk` under Node)
-   ends each request inside the submit. The browser's backends (HTTP
-   ranges, the IndexedDB overlay) end them later, so part 4's test runs on
-   one of those.
+3. Park the kernel threads. kwblk may still have requests in flight:
+   their completions wake the parked threads that serve them, which park
+   again.
 4. `kwparkd` parks itself and the idle thread runs. First thing in
-   `cpu_idle()`, in a spin section of its own, it checks that no other
-   thread has `PCB_STARTED`, that kwblk is idle and that no device bit is
-   pending in `wasm_host_irqs`, marks the free pages and, if the host
+   `cpu_idle()`, in a spin section of its own, it waits for the point:
+   no other thread has `PCB_STARTED`, kwblk has no request in flight or
+   waiting, and no device bit is pending in `wasm_host_irqs`. Until then
+   it idles as usual, but looks again every 10 ms; what runs meanwhile
+   parks again. At the point it marks the free pages and, if the host
    asked for the cycle, calls `wasm_snapshot_point(0, ...)`.
-5. Back from the point, the idle thread wakes `kwparkd` alone, which
-   unparks the rest.
+5. Back from the point, the idle thread wakes `kwparkd` alone, which does
+   what a snapshot or a restore needs (below) and unparks the rest.
+
+The kernel quiesces kwblk rather than refusing a point with a request in
+flight: the browser's backends (HTTP ranges, the IndexedDB overlay) end
+requests later than the submit, and a refusing point would fail
+snapshots during any disk traffic. Under Node, whose `FileDisk` ends each
+request inside the submit, part 3's 200 cycles under `dd` never saw one
+in flight, so part 4's test gives the disk a 5 ms delay.
 
 A step that does not finish within 2 s, or a check that fails, ends the
 cycle: `kwparkd` unparks everything and calls `wasm_snapshot_point(-EBUSY,
@@ -717,29 +721,54 @@ idle base shell is 46 MiB). If the instant-boot artifact exceeds 32 MiB
 compressed, a dropper for clean pages that no pmap maps is designed before
 part 7.
 
-**Restore.** `kw_resume` (`swtch.S`) sets `__stack_pointer` to the top of
-the idle thread's kernel stack; `curthread` and all else are memory. Its C
-half calls `kw_host_reset()`, then leaves the point through the function
-the other path uses, so the spin section taken in `cpu_idle()` is left the
-same way. Nothing else of the idle thread needs undoing but the count
-`sched_idletd()` took with `THREAD_NO_SLEEPING()`; `kw_resume` drops it and
-calls `sched_idletd()`, which takes it again. Part 4's test lists the
-module's mutable globals and fails on one `kw_resume` does not set.
+**Restore.** `kw_resume` (`swtch.S`) sets `__stack_pointer`, the module's
+only mutable global, to the idle thread's C stack, which the point saved
+in `wasm_resume_sp` (memory without a point has 0 there, and `kw_resume`
+traps); `curthread` and all else are memory. Its C half,
+`wasm_resume()`, calls `kw_host_reset()`, then leaves the point through
+the function the other path uses (`wasm_park_point_leave()`) and the
+spin section taken in `cpu_idle()` the same way. Nothing else of the idle
+thread needs undoing but the count `sched_idletd()` took with
+`THREAD_NO_SLEEPING()`; `wasm_resume()` drops it and calls the idle
+thread's `pcb_kfunc`, `sched_idletd()` (static in `sched_ule.c`), which
+takes it again. Part 4's test lists the module's mutable globals and
+fails on one `kw_resume` does not set.
 
 `kwparkd`, alone, then does what a restore needs before it unparks anyone:
 
 - **Clock:** `tc_setclock()` from the host's realtime. It does this after
-  every point, since a held machine's 32-bit timecounter loses whole wraps.
+  every snapshot, taken or restored, since a held machine's 32-bit
+  timecounter loses whole wraps; a cycle without a snapshot leaves it.
 - **Randomness:** 64 bytes of the host's `random_get` go in as
   `RANDOM_PURE_VMGENID` events, which Fortuna puts in pool 0, and
-  `arc4rand(NULL, 0, 1)` rekeys the kernel's generators. Fortuna reseeds
+  `arc4rand(NULL, 0, 1)` rekeys the kernel's generators. The source is
+  registered as `vmgenc(4)`'s is, without a read method, so that
+  `random_harvest_direct()` takes its events. Fortuna reseeds
   only 100 ms of uptime after its last reseed, and uptime did not move, so
   a VMGENID event also clears `fs_lasttime` (one line in `fortuna.c`, its
   own commit).
-- **vsock:** kwvsock resets every connected socket for which
-  `wasm_driver_vsock_keep()` returns 0; listeners stay. kwtty keeps
+- **vsock:** a `wasm_restore` event; kwvsock resets every connected socket
+  for which `wasm_driver_vsock_keep()` returns 0, with `ECONNRESET` and no
+  packet (the new host never knew it); listeners stay. kwtty keeps
   a detachable session through the reset, 60 s of guest time, for
   `vm.attach()`.
+
+*Settled (part 4):* `scripts/test-restore.sh` (`tests/restore-host.ts`,
+`tests/restoretest.c`) boots the minimal image at 1 GiB under Node. Its
+snapshots hold 130 MiB of non-zero pages, 331 MiB with 200 MiB of random
+data in a tmpfs and 131 MiB once it is removed (the free map leaves its
+pages out); each takes about 0.9 s. A snapshot that stops the machine
+(with the sync of IRQ 11) is restored twice, 15 s later, into new
+instances: the first command runs 0.57 s after the restore starts, a file
+in `/tmp` and a process's 64 MiB pattern are intact, `date` is within
+0.25 s of the host's, a kwtty session open at the snapshot is gone, and
+`/dev/random`, `kern.arandom` and a new process's `arc4random` differ
+between the two while a value drawn before the snapshot is the same.
+Without the reseed all three are equal in both restores. With a data disk
+whose requests end 5 ms late, 10 snapshots during `dd` are all taken;
+without the point's wait for kwblk, 2 of 10 are refused by the host
+("block requests in flight"). `kw_resume` sets `__stack_pointer`, the
+module's only mutable global, which the test reads from the module.
 
 The network keeps its MAC (the host restores it) and its address (the
 host's DHCP always hands out 10.0.2.15); TCP connections die by the new

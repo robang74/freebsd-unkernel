@@ -2,11 +2,12 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com>
 #
-# Machine snapshots, what part 1 of PLAN.md section 3.12 gives: the kernel's
-# build id as the host's fingerprint (non-empty, kept by Binaryen's
-# lowering, different in another link), kw_resume, IRQ 8 answered with
-# EOPNOTSUPP at once, and a kernel without a build id refused. Driven by
-# tests/snapshot-host.ts under unkernel's SDK.
+# Machine snapshots, the contract of PLAN.md section 3.12 (part 1): the
+# kernel's build id as the host's fingerprint (non-empty, kept by
+# Binaryen's lowering, different in another link), kw_resume trapping on
+# memory without a snapshot point, IRQ 8 answered with a snapshot, and a
+# kernel without a build id refused. Driven by tests/snapshot-host.ts
+# under unkernel's SDK; scripts/test-restore.sh tests restores.
 # The kernel under test is built from the tree first (kbuild.sh, as a
 # no-op when it is current); the second build is the same objects linked
 # again with a new vers.c (each link numbers its version). The build host's
@@ -47,8 +48,8 @@ timeout 900 node "$TOP/tests/snapshot-host.ts" "$D/a.wasm" "$D/a.wasm64" \
 
 for want in 'build id ok' 'lowering ok' 'builds differ ok' \
     'fingerprint ok' 'kw_resume ok' 'restore without build id ok' \
-    'snapshot without build id ok' 'snapshot 1 refused ok' \
-    'snapshot 2 refused ok' 'runs on ok' 'snapshot-test: PASS'; do
+    'snapshot without build id ok' 'snapshot 1 taken ok' \
+    'snapshot 2 taken ok' 'runs on ok' 'snapshot-test: PASS'; do
 	if ! grep -aq -- "$want" "$LOG"; then
 		echo "FAIL: missing: $want"
 		fail=1

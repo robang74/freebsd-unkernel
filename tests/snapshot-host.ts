@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: BSD-2-Clause
 // Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com>
 //
-// The host side of scripts/test-snapshot.sh: the snapshot contract of a
-// kernel without parking (PLAN.md section 3.12, part 1).
+// The host side of scripts/test-snapshot.sh: the snapshot contract
+// (PLAN.md section 3.12, part 1; scripts/test-restore.sh tests restores).
 //   - The fingerprint: each kernel carries a build_id custom section
 //     (wasm-ld --build-id), Binaryen's lowering keeps it, two links differ
 //     in it, and the host's fingerprint is its hex (a restore under
 //     another build names this one's).
-//   - kw_resume: a restore with the right fingerprint enters it, and it
-//     stops the kernel (a trap in kw_resume) instead of running on.
-//   - IRQ 8: vm.snapshot() of a running system rejects at once with
-//     EOPNOTSUPP (Linux's 95, the host's errno space), and the machine
+//   - kw_resume: a restore with the right fingerprint enters it, and of
+//     memory that holds no snapshot point it stops the kernel (a trap in
+//     kw_resume) instead of running on.
+//   - IRQ 8: vm.snapshot() of a running system is taken, and the machine
 //     runs on.
 //   - A kernel without a build id: snapshot() and a restore refuse it.
 // Results are "snapshot-test: ..." lines, ending with PASS or FAIL.
@@ -138,7 +138,7 @@ check(idB !== "" && idB !== idA, "builds differ", `A and B both have "${idA}"`);
 }
 
 // The right fingerprint: the restore enters kw_resume, which stops the
-// kernel with a trap, since it has nothing to resume.
+// kernel with a trap, since the memory has no point to resume.
 {
 	const r = await settle(
 		(async () => {
@@ -171,11 +171,11 @@ check(idB !== "" && idB !== idA, "builds differ", `A and B both have "${idA}"`);
 	}
 }
 
-// A running system: snapshot() raises IRQ 8, which the kernel answers
-// with EOPNOTSUPP at once, and the machine runs on. The host has no
-// timeout of its own: a kernel that did not answer would leave snapshot()
-// waiting (the 10 s here); the bound of 5 s is far above the few ms an
-// answer takes.
+// A running system: snapshot() raises IRQ 8, the kernel parks every
+// thread and takes the snapshot at its point, and the machine runs on.
+// The host has no timeout of its own: a kernel that did not answer would
+// leave snapshot() waiting (the 10 s here); the bound of 5 s is far above
+// the second a snapshot takes.
 {
 	const decoder = new TextDecoder();
 	let out = "";
@@ -200,7 +200,7 @@ check(idB !== "" && idB !== idA, "builds differ", `A and B both have "${idA}"`);
 			const s = await settle(vm.snapshot(), 10_000);
 			const ms = Math.round(performance.now() - t0);
 			const why = s.error ? s.error.message : s.timeout ? "no answer in 10 s" : "a snapshot was taken";
-			check(!!s.error && /errno 95\b/.test(s.error.message) && ms < 5000, `snapshot ${n} refused`, `${why} (${ms} ms)`);
+			check(!!s.value && ms < 5000, `snapshot ${n} taken`, `${why} (${ms} ms)`);
 			note(`snapshot ${n}: ${why} in ${ms} ms`);
 		}
 		const echo = await settle(vm.exec("echo", ["alive"]), 60_000);

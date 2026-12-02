@@ -4,7 +4,9 @@
 #
 # Build the guest test programs (tests/*.c) as static FreeBSD/arm64
 # binaries, with Homebrew's clang and lld against a sysroot extracted from
-# base.txz (headers, crt and static libraries).
+# base.txz (headers, crt and static libraries). tests/gl/ is not built
+# here: its programs link Mesa's shared libraries, and
+# test-kwgpu-mesa.sh builds them on the build host.
 #   scripts/mktests.sh      -> /Volumes/Optaine/fbsd-unkernel/tests/
 set -eu
 W=/Volumes/Optaine/fbsd-unkernel

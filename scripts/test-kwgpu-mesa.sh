@@ -7,7 +7,7 @@
 # ?gpu=1 boots with virtio-gpu on unkernel's renderer (virgl.wasm on
 # SwiftShader's WebGL2), Mesa is installed from the local repository of
 # scripts/mkpkgcache.sh (with our libdrm), eglinfo names virgl with no
-# GALLIUM_DRIVER, tests/glread passes (and fails expecting another
+# GALLIUM_DRIVER, tests/gl/glread.c passes (and fails expecting another
 # colour), a snapshot while glread holds its context is refused naming
 # virtio-gpu, and with the node removed eglinfo names llvmpipe.
 # glread is built on the build host against the world's sysroot and the
@@ -42,7 +42,7 @@ KB_FETCH_ONLY=1 "$TOP/scripts/kboot.sh"
 # libglvnd's libEGL and libGLESv2 from the repository mkpkgcache.sh left
 # on the build host).
 $SSH "$KB_HOST" mkdir -p fbsd-unkernel/glread
-rsync -a -e "$SSH" "$TOP/tests/glread.c" "$KB_HOST:fbsd-unkernel/glread/"
+rsync -a -e "$SSH" "$TOP/tests/gl/glread.c" "$KB_HOST:fbsd-unkernel/glread/"
 if ! $SSH "$KB_HOST" sh -s >> "$LOG" 2>&1 <<'EOT'
 set -eu
 W=$(cd "$HOME/fbsd-unkernel" && pwd -P)

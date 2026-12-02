@@ -940,7 +940,11 @@ made:
   holds no ssh host keys or entropy files, and saves it. It ships the
   snapshot (gzip; a Pages file is at most 100 MB), the data disk as a
   kwsparse template and the console's screen. `build.json` names them, the
-  kernel and the root image by content hash.
+  kernel and the root image by content hash. Each deploy also keeps the
+  previous deploy's files (`scripts/pages-carry.ts`), so a tab still
+  running it reads its root on; a tab whose files are gone (two deploys
+  later) finds its root image answering 404, and the page asks for a
+  reload instead of leaving the guest with EIO.
 - The page takes this path on a load when the settings are the defaults,
   it owns the data disk, no saved session is resumed and the disk does not
   exist yet. It checks the snapshot's SHA-256, writes the template to the

@@ -156,6 +156,8 @@ let bootOwned = false;
 let bootNet = false;
 // Worth keeping when the tab is hidden: typed into since it booted, or resumed.
 let interacted = false;
+// A deploy replaced the site under this tab (siteUpdated()).
+let siteGone = false;
 
 const terminals = createTerminals({
 	stack: $("terms"),
@@ -289,7 +291,7 @@ function setBusy(b: boolean) {
 function updateButtons() {
 	rebootButton.disabled = busy || saving;
 	resetButton.disabled = busy || saving || !diskOwned || !settings.keep;
-	suspendButton.disabled = busy || saving || !vm || !up || !bootOwned;
+	suspendButton.disabled = busy || saving || !vm || !up || !bootOwned || siteGone;
 	suspendButton.title = vm && up && !bootOwned ?
 	    "Pause: only the tab that keeps changes on the data disk can save its session" :
 	    "Pause: save this session and hold it (the tab can then be closed)";
@@ -299,6 +301,12 @@ function updateButtons() {
 // Resume); a cold boot of the data disk's owner deletes the saved session.
 // `note` is shown first (why a session was not resumed).
 async function boot(resume = false, note = "") {
+	// This page's build.json names files the site no longer has: the new
+	// deploy needs a new page.
+	if (siteGone) {
+		location.reload();
+		return;
+	}
 	setBusy(true);
 	showSuspended(null);
 	pause.reset();
@@ -421,10 +429,18 @@ async function boot(resume = false, note = "") {
 			consoleSize: { cols: term.cols, rows: term.rows },
 			onProgress: (p) => setStatus(progressText(p)),
 			onOutput: (bytes) => router.write(bytes),
-			log: (m) => { if (gen === bootGen) klogAdd(m); },
+			log: (m) => {
+				if (gen !== bootGen)
+					return;
+				klogAdd(m);
+				// unkernel's line for a failed request on disk 0, the root.
+				if (m.startsWith("[host] block: wda "))
+					checkRoot(root);
+			},
 		});
 	} catch (e) {
 		const why = (e as Error)?.message ?? String(e);
+		checkRoot(root);
 		if (instant && /\bsnapshot: /.test(why)) {
 			// Refused (another kernel build, another machine): boot cold,
 			// on a blank disk rather than the one made from the template,
@@ -542,6 +558,8 @@ let release: ((how: "stop" | "continue") => void) | null = null;
 let heldSaved = 0;
 function suspend(): Promise<"held" | "stopped"> {
 	const k = vm;
+	if (siteGone)
+		return Promise.reject(new Error("the site was updated: a session saved now could not resume"));
 	if (!k || !up || !bootOwned || busy || saving)
 		return Promise.reject(new Error("the system is not running here"));
 	saving = true;
@@ -664,13 +682,17 @@ $("resume").addEventListener("click", () => {
 });
 
 // The notice over the terminals: Paused (with Continue), the offer of
-// Pause after the user stayed on the page, or why something was not saved.
-// One at a time; `ms` hides it after that long.
+// Pause after the user stayed on the page, why something was not saved, or
+// that the site was updated (with Reload; it stays). One at a time; `ms`
+// hides it after that long.
 let noticeRun: (() => void) | null = null;
 let noticeTimer: ReturnType<typeof setTimeout> | undefined;
-type NoticeKind = "paused" | "offer" | "failed" | "";
+type NoticeKind = "paused" | "offer" | "failed" | "gone" | "";
 let noticeKind: NoticeKind = "";
 function showNotice(kind: NoticeKind, text: string, action?: { label: string; run: () => void }, ms?: number) {
+	// Nothing replaces the offer to reload a site that was updated.
+	if (noticeKind === "gone")
+		return;
 	clearTimeout(noticeTimer);
 	noticeKind = kind;
 	$("notice-text").textContent = text;
@@ -706,10 +728,42 @@ function noteFailure(text: string) {
 		showNotice("failed", text, undefined, 8000);
 }
 
+// The site's files are named by content hash, and a deploy keeps only the
+// previous deploy's (scripts/deploy-pages.sh): a tab running an older one
+// finds its root image gone, and the guest gets EIO for every block it had
+// not read yet. A failed read of the root (or a failed boot) asks the
+// server for the image; if it is gone, the site was updated: say so, offer
+// a reload, and stop offering Pause. A session saved now could not resume
+// anyway: the next load boots the new deploy's files, and the SDK refuses
+// a snapshot whose root image (its URL is its identity) is another.
+// Another failure (offline) is left to the guest. The root's URL is the
+// page's for its life (build.json), whichever boot asked.
+let rootProbe = false;
+function checkRoot(root: URL) {
+	if (siteGone || rootProbe)
+		return;
+	rootProbe = true;
+	void fetch(root, { method: "HEAD", cache: "no-store" }).then((r) => {
+		if (r.status === 404 || r.status === 410)
+			siteUpdated();
+	}, () => {}).finally(() => { rootProbe = false; });
+}
+function siteUpdated() {
+	siteGone = true;
+	klogAdd("[page] the site was updated: this tab's root image is gone from the server");
+	updateButtons();
+	auto.update();
+	setStatus("Site updated: reload to continue", "err");
+	showNotice("gone", "This site was updated, and the system files this tab runs are gone from the server: " +
+	    "reading them fails. Reload to continue with the new version; " +
+	    (bootOwned ? "files on the data disk are kept, unsaved work in this tab is lost." : "unsaved work in this tab is lost."),
+	    { label: "Reload", run: () => location.reload() });
+}
+
 // What the page knows for autosuspend.ts.
 function facts(): SuspendFacts {
 	return {
-		running: vm !== null && up && bootOwned && !busy && !saving,
+		running: vm !== null && up && bootOwned && !busy && !saving && !siteGone,
 		suspending: saving,
 		held: release !== null,
 		interacted,

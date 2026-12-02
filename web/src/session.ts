@@ -16,7 +16,8 @@
 //   lock boots without the disk and leaves the record alone, since it may
 //   be the session of the tab that has the disk, suspended in place.
 // - A resume must match the memory size and the network setting
-//   (sessionMismatch()); the SDK refuses a snapshot of another kernel build
+//   (sessionMismatch()); the SDK refuses a snapshot of another kernel build,
+//   another root image (its URL, named by content hash, is its identity)
 //   and a data disk written since the save (createKernel({ restore })).
 //   Either way the record is deleted and the machine boots cold.
 // - Nothing here touches the DOM, and the IndexedDB calls are made only by

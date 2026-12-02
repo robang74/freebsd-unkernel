@@ -113,10 +113,13 @@
 
 ## Page (`web/`, `scripts/deploy-pages.sh`)
 
-- [Medium] the image is always `minimal.uzip`: for a while after a deploy
-  GitHub's CDN can answer without Range support (BootError), or serve
-  blocks of the old image and the new one to the same boot. A
-  content-hashed name per build would make a deploy switch atomically.
+- [Low] `web/src/main.ts` a session paused before a deploy that changed
+  the kernel or the root image boots cold after it (the next load boots
+  the new deploy's files, and the SDK refuses the snapshot), though
+  `scripts/deploy-pages.sh` keeps the previous deploy's files for one
+  more deploy. Recording the kernel's and the root's names in the
+  session's record and resuming on them while the site has them would
+  keep such a session across one deploy.
 
 - [Medium] `web/src/main.ts` the data disk is 8 GiB, but the page never
   asks for persistent storage (`navigator.storage.persist()`); a browser

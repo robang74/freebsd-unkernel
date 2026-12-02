@@ -28,7 +28,8 @@
  * The default user is the account "user" when /etc/passwd has it (the
  * distro images), else root (the base shell). A session or the console
  * runs as its user with that user's supplementary groups (/etc/group),
- * HOME, USER, LOGNAME, SHELL and a login shell's PATH, in its home.
+ * HOME, USER, LOGNAME, SHELL, a login shell's PATH, XDG_RUNTIME_DIR and
+ * DISPLAY (account_env()), in its home.
  *
  * Each connection is one session: its own pty with its own size, and a
  * user's login shell on it, or the program OPEN names (no authentication:
@@ -591,14 +592,23 @@ static int become(const struct account *a)
 	return 0;
 }
 
-/* The environment for the account: HOME, USER, LOGNAME, SHELL, PATH. */
-static int account_env(const struct account *a, char *d[5])
+/*
+ * The environment for the account: HOME, USER, LOGNAME, SHELL, PATH, and
+ * for graphical apps XDG_RUNTIME_DIR (pam_xdg(8)'s name, where
+ * rc.d/wlandr puts root's Wayland socket) and DISPLAY (:0, X through
+ * xwayland-satellite where it is installed). The console's login gets
+ * the last two from login.conf's setenv (scripts/mkdistro.sh).
+ */
+#define ACCOUNT_ENV	7
+static int account_env(const struct account *a, char *d[ACCOUNT_ENV])
 {
 	if (asprintf(&d[0], "HOME=%s", a->home) < 0 ||
 	    asprintf(&d[1], "USER=%s", a->name) < 0 ||
 	    asprintf(&d[2], "LOGNAME=%s", a->name) < 0 ||
 	    asprintf(&d[3], "SHELL=%s", a->shell) < 0 ||
-	    asprintf(&d[4], PATH_FMT, strcmp(a->home, "/") ? a->home : "") < 0)
+	    asprintf(&d[4], PATH_FMT, strcmp(a->home, "/") ? a->home : "") < 0 ||
+	    asprintf(&d[5], "XDG_RUNTIME_DIR=/var/run/xdg/%s", a->name) < 0 ||
+	    (d[6] = strdup("DISPLAY=:0")) == NULL)
 		return -1;
 	return 0;
 }
@@ -1899,13 +1909,14 @@ static void __attribute__((noreturn)) session(int s)
 		refuse(s, "DETACH needs a pty (not PIPES)");
 	if (find_account(o.user, &a))
 		refuse(s, "no user %s", o.user);
-	env = calloc(6 + o.nenv + 1, sizeof(*env));
+	/* The account's, TERM, the host's, and the terminating NULL. */
+	env = calloc(ACCOUNT_ENV + 1 + o.nenv + 1, sizeof(*env));
 	base = strrchr(a.shell, '/');
 	if (!env || asprintf(&argv[0], "-%s", base ? base + 1 : a.shell) < 0)
 		refuse(s, "out of memory");
 	argv[1] = NULL;
 	{
-		char *d[5], *term;
+		char *d[ACCOUNT_ENV], *term;
 
 		/* PATH: a login shell's (/etc/profile, then kw-path.sh), so that
 		 * programs started directly find the host's commands in
@@ -1913,7 +1924,7 @@ static void __attribute__((noreturn)) session(int s)
 		 * in /usr/lib/kw/bin. */
 		if (account_env(&a, d) || asprintf(&term, "TERM=%s", o.term) < 0)
 			refuse(s, "out of memory");
-		for (int i = 0; i < 5; i++)
+		for (int i = 0; i < ACCOUNT_ENV; i++)
 			env_set(env, &nenv, d[i]);
 		/* Programs on pipes get TERM only when the host gives it. */
 		if (!o.pipes || o.has_term)
@@ -2026,13 +2037,14 @@ static int usage(void)
  * kwtty login: on the console (fds 0-2, the controlling terminal), the
  * login shell of kw.user=NAME (kernel command line), else of the default
  * user. An unknown kw.user is reported and the default user taken. The
- * environment is the account's (HOME, USER, LOGNAME, SHELL, PATH) and
- * TERM, as login(1) leaves it; the shell starts in the home. On failure it
+ * environment is the account's (account_env()) and TERM, as login(1)
+ * leaves it; the shell starts in the home. On failure it
  * waits a second before exiting, so init does not respawn it in a loop.
  */
 static int login(void)
 {
-	char cmdline[4096], *spec = "", *t, *d[5], *env[7], *argv[2];
+	char cmdline[4096], *spec = "", *t, *d[ACCOUNT_ENV];
+	char *env[ACCOUNT_ENV + 2], *argv[2];
 	const char *base, *term = getenv("TERM");
 	struct account a;
 	ssize_t n = -1;
@@ -2066,7 +2078,7 @@ static int login(void)
 	}
 	if (account_env(&a, d))
 		goto fail;
-	for (int i = 0; i < 5; i++)
+	for (int i = 0; i < ACCOUNT_ENV; i++)
 		env[ne++] = d[i];
 	if (term && *term && asprintf(&env[ne], "TERM=%s", term) >= 0)
 		ne++;

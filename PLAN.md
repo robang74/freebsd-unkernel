@@ -1170,9 +1170,20 @@ Our machine is one user of it.
   *Settled (W1b):* the stubs fit, no `--libc` sysroot is needed: the
   relay and its unit tests, built in the container, run on the build host
   (16-CURRENT/amd64), and `std.Io`'s threads, sleeps and files work there
-  (`scripts/test-wland-freebsd.sh`). *Provisional (W1d):* that the
-  aarch64 build runs in the guest under kwemu; if it does not, the fault
-  is the guest's (kwemu or the world), as the same source runs natively.
+  (`scripts/test-wland-freebsd.sh`). *Settled (W1d):* the aarch64
+  build runs in the guest under kwemu: `scripts/test-wlandr.sh` boots
+  the image, whose `rc.d/wlandr` starts the relay (350 kB, the image
+  161 KiB larger compressed), and finds `wlandr --version` answering,
+  XDG_RUNTIME_DIR and DISPLAY in the console's and kwtty's sessions, the
+  socket in root's 0700 directory refusing `nobody` (`EACCES`), an app
+  turned away with `no engine on link vsock:2:1023 (ConnectionRefused)`
+  in the log while nothing listens, and, with wland's headless engine
+  listening on 1023, the window of `tests/wlfixture.c` (a client that
+  speaks the wire protocol itself: the image has no libwayland) arriving
+  with its pixels and closing from the engine's side. The relay's
+  `dial()` clears `O_NONBLOCK` after its connect, not `SOCK_NONBLOCK`
+  (the same value on Linux only); otherwise the link stays non-blocking
+  on FreeBSD and its first read fails with `EAGAIN`.
 - **Estimate.** About 5 working days until `foot` draws from our guest
   (the layer and its Linux half 1, the FreeBSD half with the pipe writer
   and the X launcher 2, tests on the build host and the first runs under
@@ -1185,15 +1196,18 @@ Our machine is one user of it.
 
 - **Who runs what.** One relay per machine, for the user the page's
   terminals log in as, which is root (§3.10). `rc.d/wlandr`
-  (`wlandr_enable`, after kwtty, before LOGIN) creates `/var/run/xdg`
-  (0711) and `/var/run/xdg/root` (0700), pam_xdg(8)'s names, and runs
-  `wlandr --link vsock:2:1023 --link-on-demand --buffers copy` under
-  `daemon -r` with `XDG_RUNTIME_DIR` set to it. The socket is
+  (`wlandr_enable`, after kwtty and cleartmp, before LOGIN) creates
+  `/var/run/xdg` (0711) and `/var/run/xdg/root` (0700), pam_xdg(8)'s
+  names, and runs `wlandr --link vsock:2:1023 --link-on-demand --buffers
+  copy` under `daemon -r` with `XDG_RUNTIME_DIR` set to it and umask 077.
+  The image's `pam.d/system` gives pam_xdg `linger`, so the console's
+  logout, its last session, leaves the directory while root has
+  processes (the relay always) instead of removing the socket. The socket is
   `/var/run/xdg/root/wayland-0`. With `--link-on-demand` the relay dials
   the page only when an app connects, so it starts at boot before any page
   listens. Where `/usr/local/bin/xwayland-satellite` is installed the
   script adds `--xwayland` with that path, `--lodpi` and
-  `--xwayland-display 0`, and creates `/tmp/.X11-unix`; the relay refuses
+  `--xwayland-display 0` (cleartmp makes `/tmp/.X11-unix`); the relay refuses
   to start with a path that is not there, so installing satellite later
   takes `service wlandr restart`, which closes the open apps. Xwayland
   itself is looked up when the first X client connects.
@@ -1203,7 +1217,10 @@ Our machine is one user of it.
   `setenv` (`$` is the user's name). `WAYLAND_DISPLAY` is left unset:
   `wayland-0` is libwayland's default.
 - **Who can reach the page.** Apps reach the relay only through a socket
-  in a 0700 directory, so they are the desktop user's. The relay reaches
+  in a 0700 directory, so they are the desktop user's. X's socket,
+  `/tmp/.X11-unix/X0`, is in a shared directory and is root's by the
+  relay's umask; while the relay is down a user can claim display `:0`
+  (its lock and socket) and serve root's X clients (`TODO.md`). The relay reaches
   the page by `connect(2)` to host port 1023, which any guest user can do
   today (`kwvsock_connect()` checks nothing; `TODO.md`, vsock).
   *Owner decision:* left open for now. The image's only user is root,

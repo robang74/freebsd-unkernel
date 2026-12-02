@@ -14,6 +14,10 @@
 # host's agent, guest/kwtty), made into UFS with page-sized blocks
 # (every buffer one page; docs/design-kva.md) and compressed with mkuzip
 # (zstd; geom_uzip decompresses on demand).
+# It carries wland's Wayland relay (PLAN.md section 3.13), /usr/libexec/wlandr
+# with rc.d/wlandr, cross-built in the colima container unkernel-build
+# (Zig 0.16) from the wland checkout at WLAND_REV, which is recorded in
+# distro/wlandr.rev for scripts/test-wlandr.sh.
 #   scripts/mkdistro.sh   -> /Volumes/Optaine/fbsd-unkernel/distro/minimal.uzip
 # Boot it from a kwblk disk:
 #   scripts/kboot.sh --disk .../minimal.uzip:ro \
@@ -27,11 +31,35 @@ HOST=${KB_HOST:?set KB_HOST (user@host of the FreeBSD build host) or scripts/loc
 SSH="ssh -o BatchMode=yes${KB_SSH_KEY:+ -i $KB_SSH_KEY -o IdentitiesOnly=yes}"
 OUT=/Volumes/Optaine/fbsd-unkernel/distro
 LOG=/Volumes/Optaine/fbsd-unkernel/logs/mkdistro.log
+# The relay's commit in the wland fork; the pin moves when the relay should.
+WLAND=${WLAND:-$TOP/wland}
+WLAND_REV=${WLAND_REV:-08edb1c5fb766f3f673b434caaddfee5b36089e6}
 mkdir -p "$OUT" "$(dirname "$LOG")"
+
+# The relay, from the commit (not the working tree), for the guest:
+# --link only (no HTTP server, no session profile), dynamically linked to
+# the image's libc and libthr.
+rev=$(git -C "$WLAND" rev-parse --verify "$WLAND_REV^{commit}")
+if ! git -C "$WLAND" archive "$rev" |
+    docker exec -i unkernel-build sh -c '
+	set -e
+	d=/work/wland-distro
+	rm -rf $d/src $d/out
+	mkdir -p $d/src
+	tar -xf - -C $d/src
+	cd $d/src
+	zig build -Dtarget=aarch64-freebsd -Dhttp=false -Dsession=false \
+	    -Doptimize=ReleaseSmall -p $d/out
+	ls -l $d/out/bin/wlandr' > "$LOG" 2>&1; then
+	tail -20 "$LOG"
+	exit 1
+fi
+docker exec unkernel-build cat /work/wland-distro/out/bin/wlandr > "$OUT/wlandr"
+rsync -a -e "$SSH" "$OUT/wlandr" "$HOST:fbsd-unkernel/world/wlandr"
 
 rsync -a --delete -e "$SSH" "$TOP/distro/" "$HOST:fbsd-unkernel/world/overlay/"
 rsync -a --delete -e "$SSH" "$TOP/guest/" "$HOST:fbsd-unkernel/world/guest/"
-if ! $SSH "$HOST" sh -s > "$LOG" 2>&1 <<'EOT'
+if ! $SSH "$HOST" sh -s >> "$LOG" 2>&1 <<'EOT'
 set -eu
 B=$HOME/fbsd-unkernel/world
 R=$B/distro-root
@@ -65,13 +93,30 @@ sudo pkg -o ABI=FreeBSD:16:aarch64 -o REPOS_DIR="$P/repos" \
     -r "$R" install -r local $LIBS $EXTRA
 
 # The configuration (distro/ in the repository): fstab, rc.conf, ttys,
-# the pkg repositories, rc.d/kwdata, the writable layer, rc.d/kwtty, and
-# kwfirstrun (rc.d and /usr/libexec), the instant-boot copy's new identity.
+# the pkg repositories, rc.d/kwdata, the writable layer, rc.d/kwtty,
+# kwfirstrun (rc.d and /usr/libexec), the instant-boot copy's new identity,
+# and rc.d/wlandr.
 (cd "$B/overlay" && find . -type f) | while read -r f; do
 	sudo install -o root -g wheel -m 644 "$B/overlay/$f" "$R/$f"
 done
 sudo chmod 555 "$R/etc/rc.d/kwdata" "$R/etc/rc.d/kwfirstrun" "$R/etc/rc.d/kwtty" \
-    "$R/usr/libexec/kwfirstrun"
+    "$R/etc/rc.d/wlandr" "$R/usr/libexec/kwfirstrun"
+sudo install -o root -g wheel -m 555 "$B/wlandr" "$R/usr/libexec/wlandr"
+# The console's login (getty, login(1)) gets what kwtty gives its sessions
+# (account_env()): XDG_RUNTIME_DIR, where rc.d/wlandr puts root's Wayland
+# socket (`$` is the user's name), and DISPLAY (`\c` is a colon).
+LC=$R/etc/login.conf
+grep -q '^	:setenv=BLOCKSIZE=K:\\$' "$LC"
+sudo sed -i '' 's|^	:setenv=BLOCKSIZE=K:\\$|	:setenv=BLOCKSIZE=K,XDG_RUNTIME_DIR=/var/run/xdg/$,DISPLAY=\\c0:\\|' "$LC"
+grep -q 'XDG_RUNTIME_DIR' "$LC"
+sudo cap_mkdb "$LC"
+# pam_xdg's `linger`: the end of the console's last session leaves
+# /var/run/xdg/root while root has processes (the relay always), instead
+# of removing the relay's socket with it.
+PS=$R/etc/pam.d/system
+grep -q '^session[[:space:]]*required[[:space:]]*pam_xdg\.so$' "$PS"
+sudo sed -i '' 's/^\(session[[:space:]]*required[[:space:]]*pam_xdg\.so\)$/\1 linger/' "$PS"
+grep -q 'pam_xdg\.so linger$' "$PS"
 # kwtty, the host's agent (guest/kwtty), with the world's compiler and
 # against its libraries (WORLDTMP, as make buildenv uses them).
 W=$(cd "$B" && pwd -P)
@@ -99,4 +144,5 @@ then
 	exit 1
 fi
 rsync -a -e "$SSH" "$HOST:fbsd-unkernel/world/minimal.uzip" "$OUT/"
+echo "$rev" > "$OUT/wlandr.rev"
 tail -3 "$LOG"

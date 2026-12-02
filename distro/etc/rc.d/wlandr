@@ -1,0 +1,57 @@
+#!/bin/sh
+#
+# SPDX-License-Identifier: BSD-2-Clause
+#
+# Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com>
+#
+# PROVIDE: wlandr
+# REQUIRE: kwtty cleartmp
+# BEFORE: LOGIN
+# KEYWORD: nojail
+#
+# wlandr, wland's Wayland relay (PLAN.md section 3.13): root's apps
+# connect to /var/run/xdg/root/wayland-0, and the relay carries their
+# windows to the page's compositor over AF_VSOCK, host port 1023. With
+# --link-on-demand it dials the page only when an app connects, so it
+# starts before any page listens; an app that finds no page is turned
+# away. The socket's directory is root's, 0700, so only root's apps reach
+# it. Where xwayland-satellite is installed X clients are served on :0
+# too; installing it later takes `service wlandr restart`, which closes
+# the open apps. daemon(8) restarts the relay should it exit, and sends
+# its messages to syslog.
+
+. /etc/rc.subr
+
+name="wlandr"
+desc="Wayland relay to the unkernel page's compositor"
+rcvar="wlandr_enable"
+pidfile="/var/run/${name}.pid"
+command="/usr/sbin/daemon"
+start_precmd="wlandr_prestart"
+
+load_rc_config $name
+
+: ${wlandr_enable:="NO"}
+
+xdg=/var/run/xdg
+satellite=/usr/local/bin/xwayland-satellite
+wlandr_env="XDG_RUNTIME_DIR=${xdg}/root"
+# Its sockets are root's alone, also X's in /tmp/.X11-unix (rc.d/cleartmp
+# makes that directory), whose mode the relay leaves to the umask.
+wlandr_umask="077"
+command_args="-r -S -T ${name} -P ${pidfile} /usr/libexec/wlandr \
+    --link vsock:2:1023 --link-on-demand --buffers copy"
+if [ -x "${satellite}" ]; then
+	command_args="${command_args} --xwayland ${satellite} --lodpi \
+	    --xwayland-display 0"
+fi
+
+# pam_xdg(8)'s directories: /var/run/xdg searchable, root's own private
+# (the image's pam_xdg lingers, so a console logout leaves it).
+wlandr_prestart()
+{
+	install -d -o root -g wheel -m 0711 ${xdg} || return 1
+	install -d -o root -g wheel -m 0700 ${xdg}/root || return 1
+}
+
+run_rc_command "$1"

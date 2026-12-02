@@ -460,6 +460,24 @@
   `--xwayland PATH` that is not executable at start. Looking the path up
   at the first X client, as it does for Xwayland, would remove the case
   (an upstream change).
+- [Medium] `wland/server/src/main.zig` `dial()`: the fix that clears
+  `O_NONBLOCK` (not `SOCK_NONBLOCK`) after the connect is on the fork's
+  branch `w1d-dial-nonblock` (08edb1c, on top of 1fdff1b), which
+  `scripts/mkdistro.sh` pins; take it into the `freebsd` branch and move
+  the pin there. Without it the guest's relay drops every engine link at
+  its first read (`scripts/test-wlandr.sh`).
+- [Medium] `distro/etc/rc.d/wlandr` with xwayland-satellite installed,
+  X display `:0` lives in the shared `/tmp`: while the relay is down (a
+  `service wlandr restart`, daemon's restart delay) a user can take
+  `/tmp/.X0-lock` and `X0`, the relay then starts without X, and root's
+  X clients (`DISPLAY=:0`) connect to that user's server. Move the
+  display into root's runtime directory, or have the relay refuse to run
+  X on a lock it does not own.
+- [Low] `distro/etc/rc.d/wlandr` the relay logs through `daemon -S`,
+  which hands syslog lines that arrived in one read as one message
+  (`info: ... dialing info: wayland client refused: ...` in
+  `/var/log/messages`). Readable, but a log scraper must not anchor on
+  the start of a line.
 - [Low] Packages: whether mesa-dri's aarch64 package has llvmpipe is
   unverified; W3 checks it.
 - [High] `sys/wasm/dev/kwgpu` (part G2) the render node is an ioctl

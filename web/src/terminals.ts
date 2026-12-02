@@ -23,6 +23,9 @@
 //   that ended otherwise (a signal, a lost connection, a failure to open)
 //   keeps its tab with why until it is closed (Enter in it, or its close).
 //   The kernel stopping closes them all and shows the console (closeAll()).
+// - Suspend (main.ts) records each open tab's number and detachable
+//   session (saved()); after a resume, reattach() opens the same tabs on
+//   those sessions, which replay their recent output.
 // - Keyboard shortcuts: keys.ts.
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
@@ -57,6 +60,10 @@ export interface Terminals {
 	select(n: number): void;
 	/** Open a new terminal tab and show it. */
 	open(): void;
+	/** The open tabs' numbers and session ids (those that have one). */
+	saved(): Array<{ n: number; id: string }>;
+	/** Open these tabs on their saved sessions (after a resume) and show tab `shown`. */
+	reattach(list: ReadonlyArray<{ n: number; id: string }>, shown: number): void;
 	/** Close tab n (asking first while its shell runs); the console stays. */
 	close(n: number): void;
 	/** Close every session's tab and show the console (the kernel stopped). */
@@ -258,6 +265,11 @@ export function createTerminals(opts: TerminalsOptions): Terminals {
 			n++;
 		if (n > MAX_TERMINALS)
 			return;
+		openTab(n);
+		select(n);
+	}
+
+	function openTab(n: number, attach?: string) {
 		const t = addTab(n);
 		const write = (s: string) => t.term.write(s);
 		// A line while it waits (the guest may still be booting), cleared once it opens.
@@ -271,6 +283,7 @@ export function createTerminals(opts: TerminalsOptions): Terminals {
 				return { cols: t.term.cols, rows: t.term.rows };
 			},
 			output: (d) => new Promise<void>((r) => t.term.write(d, r)),
+			attach,
 			changed: () => {
 				clearTimeout(waitTimer);
 				if (waiting)
@@ -300,8 +313,24 @@ export function createTerminals(opts: TerminalsOptions): Terminals {
 		}, 300);
 		render(t);
 		update();
-		select(n);
 		void session.open();
+	}
+
+	function saved() {
+		const list: Array<{ n: number; id: string }> = [];
+		for (const t of tabs.values()) {
+			const id = t.session?.state === "open" ? t.session.sessionId : undefined;
+			if (id !== undefined)
+				list.push({ n: t.n, id });
+		}
+		return list.sort((a, b) => a.n - b.n);
+	}
+
+	function reattach(list: ReadonlyArray<{ n: number; id: string }>, n: number) {
+		for (const s of list)
+			if (s.n >= 1 && s.n <= MAX_TERMINALS && !tabs.has(s.n))
+				openTab(s.n, s.id);
+		select(tabs.has(n) ? n : 0, false);
 	}
 
 	function close(n: number) {
@@ -362,6 +391,8 @@ export function createTerminals(opts: TerminalsOptions): Terminals {
 		current: () => shown,
 		select,
 		open,
+		saved,
+		reattach,
 		close,
 		closeAll,
 		focus: () => tabs.get(shown)?.term.focus(),

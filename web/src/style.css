@@ -198,6 +198,16 @@ main {
 }
 #unsupported h2 { color: var(--text); font-size: 18px; margin: 0 0 8px; }
 #unsupported[hidden] { display: none; }
+#suspended {
+	position: absolute; inset: 0;
+	display: grid; place-content: center; justify-items: start;
+	max-width: 480px; margin: auto; padding: 16px;
+	color: var(--muted);
+}
+#suspended h2 { color: var(--text); font-size: 18px; margin: 0 0 8px; }
+#suspended p { margin: 0 0 16px; line-height: 1.5; }
+#suspended button { padding: 6px 18px; color: var(--term-fg); background: transparent; border-color: var(--muted); }
+#suspended[hidden] { display: none; }
 code { font: 12px var(--mono); color: var(--text); }
 footer {
 	padding: 6px 16px;

@@ -17,8 +17,17 @@
 // worker; its TCP connections leave through the project's Wisp relay
 // (deploy/wisp), which accepts browsers only from this page's origin and
 // limits what anyone can do through it. ?net=0 boots without a network.
+//
+// Suspend (the top bar, the prefix and z, or by itself when the tab is
+// hidden: Settings) saves the running machine in the browser and stops it
+// (session.ts, autosuspend.ts); the next load, or Resume, restores it
+// instead of booting: the console's screen as it was and the terminal tabs
+// attached again to their sessions. Only the tab that has the data disk
+// saves, resumes or deletes the saved session; any cold boot of that tab
+// deletes it, since the boot writes the disk.
 
 import { createKernelOn, type BootProgress, type KernelHandle } from "../../unkernel/js/core/instance.ts";
+import { SnapshotCommitError, type KernelSnapshot } from "../../unkernel/js/core/snapshot.ts";
 import { webPlatform } from "../../unkernel/js/web/platform.ts";
 import { kwsparseHeader } from "../../unkernel/js/core/kwsparse.ts";
 import { resetDataDisk } from "../../unkernel/js/web/disk.ts";
@@ -27,18 +36,21 @@ import { setupSystemPanel } from "./system-panel.ts";
 import { createTerminals } from "./terminals.ts";
 import { APPLE, installShortcuts, PREFIX } from "./keys.ts";
 import { setTheme, THEME_CHOICES, type ThemeChoice } from "./theme.ts";
+import { clearSession, loadSession, resumePlan, saveSession, ScreenTail, sessionInfo, type SessionMeta } from "./session.ts";
+import { AutoSuspend, AUTO_SUSPEND_DELAY_S, AUTO_SUSPEND_HOLD_MS, SuspendSaveError } from "./autosuspend.ts";
 
 // Relative to the page, so the site can live under a path (GitHub Pages).
 const KERNEL = new URL("kernel.wasm", location.href);
 const ROOT = new URL("minimal.uzip", location.href);
 // The settings dialog's choices, kept in the browser and applied at the next
-// boot, but for the theme, applied at once; ?net=0 turns the network off for
-// one load. index.html reads the theme before the page draws.
-interface Settings { mem: number; net: boolean; keep: boolean; theme: ThemeChoice }
+// boot, but for the theme and suspending a hidden tab, applied at once;
+// ?net=0 turns the network off for one load. index.html reads the theme
+// before the page draws.
+interface Settings { mem: number; net: boolean; keep: boolean; theme: ThemeChoice; auto: boolean }
 const SETTINGS_KEY = "fbsd-unkernel-settings";
 const MEMORY_CHOICES = [512, 1024, 2048, 3072];
 function loadSettings(): Settings {
-	const d: Settings = { mem: 1024, net: true, keep: true, theme: "system" };
+	const d: Settings = { mem: 1024, net: true, keep: true, theme: "system", auto: false };
 	try {
 		const s = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}") as Partial<Settings>;
 		return {
@@ -46,6 +58,7 @@ function loadSettings(): Settings {
 			net: typeof s.net === "boolean" ? s.net : d.net,
 			keep: typeof s.keep === "boolean" ? s.keep : d.keep,
 			theme: THEME_CHOICES.includes(s.theme as ThemeChoice) ? (s.theme as ThemeChoice) : d.theme,
+			auto: typeof s.auto === "boolean" ? s.auto : d.auto,
 		};
 	} catch {
 		return d;
@@ -72,9 +85,14 @@ const $ = (id: string) => document.getElementById(id)!;
 const dot = $("dot");
 const rebootButton = $("reboot") as HTMLButtonElement;
 const resetButton = $("reset") as HTMLButtonElement;
+const suspendButton = $("suspend") as HTMLButtonElement;
+const suspendedCard = $("suspended");
 const about = $("about") as HTMLDialogElement;
 
-function setStatus(text: string, state: "busy" | "ok" | "err" | "idle" = "busy") {
+type StatusState = "busy" | "ok" | "err" | "idle";
+let statusNow: [string, StatusState] = ["", "idle"];
+function setStatus(text: string, state: StatusState = "busy") {
+	statusNow = [text, state];
 	$("status").textContent = text;
 	// Narrow screens show only the dot.
 	dot.parentElement!.title = text;
@@ -95,6 +113,13 @@ function deferred() {
 	return { promise, resolve, reject };
 }
 let userSpace = deferred();
+// User space runs on this boot (its first output, or a resume).
+let up = false;
+// The running kernel has the data disk, and the network.
+let bootOwned = false;
+let bootNet = false;
+// Worth keeping when the tab is hidden: typed into since it booted, or resumed.
+let interacted = false;
 
 const terminals = createTerminals({
 	stack: $("terms"),
@@ -109,23 +134,33 @@ const terminals = createTerminals({
 	alive: () => vm !== null,
 	prefix: PREFIX,
 });
-installShortcuts(terminals, $("prefix"));
+installShortcuts(terminals, $("prefix"), { z: () => suspendButton.click() });
 for (const e of document.querySelectorAll(".kbd-prefix"))
 	e.textContent = PREFIX;
 if (APPLE)
 	$("prefix-note").textContent = "; Ctrl-A goes to the shell as it is";
-// The console, tab 0.
+// The console, tab 0. What it shows of the guest is kept for a Suspend.
 const term = terminals.console;
+const screen = new ScreenTail();
+function conWrite(s: string) {
+	screen.push(s);
+	term.write(s);
+}
 // The guest's console tty follows the terminal's size (programs get SIGWINCH).
 term.onResize(({ cols, rows }) => vm?.resize(cols, rows));
 
 // The kernel stopped or is about to: its sessions go, and so does
-// anything waiting to open one. The kernel stops only in boot() (its exit)
-// and stopKernel(), which both call this.
+// anything waiting to open one. Whatever sets vm to null calls this.
 function kernelGone() {
 	userSpace.reject(new Error("The kernel stopped"));
 	terminals.closeAll();
 	terminals.update();
+}
+
+// A line of the page's own on the console (yellow) and in the kernel log.
+function pageNote(text: string) {
+	conWrite(`\x1b[33m${text}\x1b[0m\r\n`);
+	klogAdd(`[page] ${text}`);
 }
 
 function supported(): string | null {
@@ -174,26 +209,72 @@ async function ownDataDisk(): Promise<boolean> {
 	return diskOwned;
 }
 
-// One boot or reset at a time: both buttons follow this state.
+// One boot, reset or suspend at a time: the buttons follow this state.
 let busy = false;
+// A Suspend is saving, or holds the kernel at its snapshot point.
+let saving = false;
 function setBusy(b: boolean) {
 	busy = b;
-	rebootButton.disabled = b;
-	resetButton.disabled = b || !diskOwned || !settings.keep;
+	updateButtons();
+}
+function updateButtons() {
+	rebootButton.disabled = busy || saving;
+	resetButton.disabled = busy || saving || !diskOwned || !settings.keep;
+	suspendButton.disabled = busy || saving || !vm || !up || !bootOwned;
+	suspendButton.title = vm && up && !bootOwned ?
+	    "Suspend: only the tab that keeps changes on the data disk can save its session" :
+	    "Suspend: save this session and stop";
 }
 
-async function boot() {
+// Boot, or with `resume` restore the saved session if it matches (a load,
+// Resume); a cold boot of the data disk's owner deletes the saved session.
+// `note` is shown first (why a session was not resumed).
+async function boot(resume = false, note = "") {
 	setBusy(true);
+	showSuspended(null);
 	userSpace = deferred();
+	up = false;
+	interacted = false;
 	term.reset();
+	screen.clear();
+	klogClear();
+	if (note)
+		pageNote(note);
 	setStatus("Downloading");
 	const t0 = performance.now();
 	const platform = webPlatform(KERNEL);
+	const had = diskOwned;
 	const owned = settings.keep && await ownDataDisk();
+	const net = settings.net && !NET_OFF;
+	// A tab that gets the disk only now (another tab let it go) looks at
+	// the saved session as a load does, rather than deleting it unseen.
+	if (diskOwned && !had)
+		resume = true;
+	let meta: SessionMeta | null = null;
+	let snap: KernelSnapshot | null = null;
+	if (diskOwned) {
+		const saved = resume ? await sessionInfo().catch(() => null) : null;
+		const plan = resumePlan(saved, { owned, memoryMiB: settings.mem, net });
+		if (plan.resume) {
+			meta = saved;
+			snap = await loadSession().catch((e: unknown) => {
+				pageNote(`The saved session could not be read (${(e as Error)?.message ?? e}); it was deleted.`);
+				return null;
+			});
+		}
+		if (!snap) {
+			if (plan.discard)
+				pageNote(`The saved session was not resumed: ${plan.discard}. It was deleted.`);
+			meta = null;
+			await clearSession().catch(() => {});
+		}
+	}
 	const unkept = !settings.keep ? "Changes are not kept (Settings)." :
 	    !owned ? "Another tab has the data disk: changes made here are not kept." : "";
 	if (unkept)
-		term.write(`\x1b[33m${unkept}\x1b[0m\r\n`);
+		pageNote(unkept);
+	if (meta)
+		conWrite(meta.screen);
 
 	// The kernel stamps its own lines; unkernel's router tells them from
 	// user output. Kernel lines go to the log view with their stamps, and
@@ -202,19 +283,23 @@ async function boot() {
 	// given to the kernel at creation, so the first lines are not lost.
 	let seen = "";
 	let answered = false;
-	klogClear();
 	const gen = ++bootGen;
 	const router = new ConsoleRouter({
 		onKernelLine: (line) => {
 			if (gen !== bootGen) return;
 			klogAdd(line);
 			const text = line.replace(/^\[[^\]]*\] /, "");
-			term.write(KERNEL_IMPORTANT.test(text) ? `\x1b[31m${text}\x1b[0m\r\n` : `${text}\r\n`);
+			conWrite(KERNEL_IMPORTANT.test(text) ? `\x1b[31m${text}\x1b[0m\r\n` : `${text}\r\n`);
 		},
 		onUserOutput: (text) => {
 			if (gen !== bootGen) return;
 			userSpace.resolve();
-			term.write(text);
+			conWrite(text);
+			if (!up) {
+				up = true;
+				updateButtons();
+				auto.update();
+			}
 			if (answered) return;
 			seen = (seen + text).slice(-200);
 			if (seen.includes(SHELL_PROMPT)) {
@@ -236,7 +321,8 @@ async function boot() {
 					backend: "opfs" as const,
 				}] : []),
 			],
-			...(settings.net && !NET_OFF ? { net: { kind: "net" as const, backend: { kind: "wisp" as const, servers: WISP } } } : {}),
+			...(net ? { net: { kind: "net" as const, backend: { kind: "wisp" as const, servers: WISP } } } : {}),
+			...(snap ? { restore: snap, transferRestore: true } : {}),
 			cmdline: "vfs.root.mountfrom=ufs:/dev/kwblk0.uzip",
 			memoryMiB: settings.mem,
 			consoleSize: { cols: term.cols, rows: term.rows },
@@ -244,11 +330,29 @@ async function boot() {
 			onOutput: (bytes) => router.write(bytes),
 		});
 	} catch (e) {
+		const why = (e as Error)?.message ?? String(e);
+		if (meta && /\bsnapshot: /.test(why)) {
+			// The SDK refused it (another kernel build, a data disk written
+			// since): it can never resume, so boot cold.
+			await clearSession().catch(() => {});
+			void boot(false, `The saved session was not resumed: ${why}. It was deleted.`);
+			return;
+		}
+		if (meta) {
+			// Anything else (a failed download, no memory) may pass: keep it.
+			pageNote(`The saved session could not be resumed: ${why}`);
+			showSuspended(meta);
+			setStatus("Resume failed", "err");
+			setBusy(false);
+			return;
+		}
 		setStatus("Boot failed", "err");
-		term.write(`\r\n\x1b[31m${String(e)}\x1b[0m\r\n`);
+		conWrite(`\r\n\x1b[31m${String(e)}\x1b[0m\r\n`);
 		setBusy(false);
 		return;
 	}
+	bootOwned = owned;
+	bootNet = net;
 	// A resize while the kernel downloaded and started is not lost.
 	vm.resize(term.cols, term.rows);
 	terminals.update();
@@ -256,19 +360,176 @@ async function boot() {
 		inputHooked = true;
 		term.onData((d) => vm?.write(d));
 	}
+	if (meta) {
+		// The guest's first write makes the record stale: it goes now.
+		void clearSession(meta.saved).catch(() => {});
+		answered = true;
+		up = true;
+		interacted = true;
+		userSpace.resolve();
+		terminals.reattach(meta.terminals, meta.shown);
+		setStatus(`Resumed in ${((performance.now() - t0) / 1000).toFixed(1)} s`, "ok");
+		terminals.focus();
+	}
 	setBusy(false);
+	if (meta)
+		auto.update();
 
-	// A restart (settings, reset) stops this kernel and boots another; this
-	// one's exit then reports nothing.
+	// A restart (settings, reset) stops this kernel and boots another, and a
+	// Suspend stops it at its snapshot; this one's exit then reports nothing.
 	const self = vm;
 	const r = await self.exited;
+	if (saving)
+		await suspendDone;
 	if (vm !== self)
 		return;
 	vm = null;
 	kernelGone();
 	setStatus(`Kernel exited: ${r.reason}`, r.code === 0 || r.kind === "halt" ? "idle" : "err");
-	term.write(`\r\n\x1b[2m[kernel exited: ${r.reason}]\x1b[0m\r\n`);
+	conWrite(`\r\n\x1b[2m[kernel exited: ${r.reason}]\x1b[0m\r\n`);
 }
+
+// Suspend: the kernel parks, the session is stored (session.ts) while it
+// waits at its snapshot point, and it stops only once that committed. With
+// `hold` (a hidden tab) it waits there instead, resolving "held", until
+// continueHeld() lets it go on or the hold becomes a stop. A refusal (a
+// stopped process, I/O in flight) or a failed save leaves it running.
+let suspendDone: Promise<void> = Promise.resolve();
+let release: ((how: "stop" | "continue") => void) | null = null;
+// The held session's record (SessionMeta.saved).
+let heldSaved = 0;
+function suspend(hold: boolean): Promise<"held" | "stopped"> {
+	const k = vm;
+	if (!k || !up || !bootOwned || busy || saving)
+		return Promise.reject(new Error("the system is not running here"));
+	saving = true;
+	updateButtons();
+	const before = statusNow;
+	const t0 = performance.now();
+	let meta: SessionMeta | null = null;
+	let goOn = false;
+	let exited = false;
+	void k.exited.then(() => { exited = true; });
+	setStatus(hold ? "Suspending in the background" : "Suspending");
+	let held!: () => void;
+	const heldP = new Promise<"held">((r) => { held = () => r("held"); });
+	const p = k.snapshot({
+		commit: async (snap, signal) => {
+			meta = await saveSession(snap, { net: bootNet, screen: screen.text(), terminals: terminals.saved(), shown: terminals.current() }, signal);
+			// Given up after it was stored (the commit's timeout): the
+			// machine runs on past it, so it must not resume.
+			if (signal.aborted)
+				await clearSession(meta.saved);
+		},
+		...(hold ? {
+			hold: (_snap: KernelSnapshot, signal: AbortSignal) => new Promise<"stop" | "continue">((res) => {
+				heldSaved = meta!.saved;
+				release = (how) => { goOn = how === "continue"; release = null; res(how); };
+				signal.addEventListener("abort", () => release?.("stop"), { once: true });
+				setStatus("Suspended in the background", "idle");
+				held();
+			}),
+		} : {}),
+	});
+	const done = p.then(() => {
+		saving = false;
+		release = null;
+		if (goOn && !exited) {
+			// Shown again: it went on (continueHeld() deleted the record).
+			setStatus(...before);
+			updateButtons();
+			return "stopped" as const;
+		}
+		if (vm === k) {
+			vm = null;
+			bootGen++;
+			kernelGone();
+		}
+		showSuspended(meta, (performance.now() - t0) / 1000);
+		auto.heldEnded();
+		return "stopped" as const;
+	}, async (e: unknown) => {
+		saving = false;
+		release = null;
+		const why = (e as Error)?.message ?? String(e);
+		// The kernel's exit settles after the snapshot's rejection: wait a task.
+		await new Promise((r) => setTimeout(r, 0));
+		if (exited) {
+			// It never ran past the snapshot: a record this save wrote stays.
+			updateButtons();
+			throw new Error(`the system ended while it was being saved (${why})`);
+		}
+		// The machine went on: a record this save wrote is stale.
+		if (meta)
+			void clearSession(meta.saved).catch(() => {});
+		if (vm === k) {
+			setStatus("Not suspended", "err");
+			conWrite(`\r\n\x1b[31mNot suspended: ${why}. The system runs on.\x1b[0m\r\n`);
+		}
+		updateButtons();
+		throw e instanceof SnapshotCommitError ? new SuspendSaveError(why) : e;
+	});
+	suspendDone = done.then(() => {}, () => {});
+	return hold ? Promise.race([heldP, done]) : done;
+}
+
+// Shown again while held: the machine goes on; false if it is gone.
+async function continueHeld(): Promise<boolean> {
+	const k = vm;
+	if (!release || !k)
+		return false;
+	// Deleted before it goes on: a page closed meanwhile boots cold.
+	await clearSession(heldSaved).catch(() => {});
+	if (!release)
+		return false;
+	release("continue");
+	await suspendDone;
+	return vm === k && !saving;
+}
+
+// The Suspended state: the terminals give way to a card with Resume.
+function showSuspended(meta: SessionMeta | null, secs = 0) {
+	suspendedCard.hidden = !meta;
+	$("terms").hidden = !!meta;
+	if (!meta)
+		return;
+	$("suspended-size").textContent = `${(meta.bytes / 1048576).toFixed(0)} MB`;
+	setStatus(`Suspended, saved in ${secs.toFixed(1)} s`, "idle");
+	updateButtons();
+	($("resume") as HTMLButtonElement).focus();
+}
+$("resume").addEventListener("click", () => {
+	if (!busy && !vm)
+		void boot(true);
+});
+suspendButton.addEventListener("click", () => {
+	void suspend(false).catch(() => {});
+});
+
+const auto = new AutoSuspend({
+	get delayS() { return settings.auto ? AUTO_SUSPEND_DELAY_S : null; },
+	facts: () => ({ running: vm !== null && up && bootOwned && !busy && !saving, interacted, hidden: document.hidden }),
+	suspend: () => suspend(true),
+	resume: () => { if (!busy && !vm) void boot(true); },
+	continue: continueHeld,
+	stopHeld: async () => {
+		release?.("stop");
+		await suspendDone;
+	},
+	holdMs: AUTO_SUSPEND_HOLD_MS,
+	log: (m) => klogAdd(`[page] suspend when hidden: ${m}`),
+	setTimeout: (fn, ms) => setTimeout(fn, ms),
+	clearTimeout: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
+});
+document.addEventListener("visibilitychange", () => {
+	if (document.hidden)
+		auto.hidden();
+	else
+		auto.shown();
+});
+// Typing or pasting into a terminal makes the machine worth keeping.
+$("terms").addEventListener("keydown", () => { interacted = true; }, true);
+$("terms").addEventListener("paste", () => { interacted = true; }, true);
 
 // A deployed site names the exact sources of its kernel (build.json,
 // scripts/deploy-pages.sh); the kernel contains GPL code (kwemu and parts
@@ -313,8 +574,10 @@ async function stopKernel(reason: string) {
 }
 
 rebootButton.addEventListener("click", () => {
-	if (vm) vm.write("reboot\r");
-	else void boot();
+	if (vm)
+		vm.write("reboot\r");
+	else if (suspendedCard.hidden || confirm("Discard the suspended session and boot afresh?"))
+		void boot();
 });
 
 $("about-open").addEventListener("click", () => about.showModal());
@@ -374,6 +637,7 @@ const setMem = $("set-mem") as HTMLSelectElement;
 const setNet = $("set-net") as HTMLInputElement;
 const setKeep = $("set-keep") as HTMLInputElement;
 const setThemeSel = $("set-theme") as HTMLSelectElement;
+const setAuto = $("set-auto") as HTMLInputElement;
 // Saved over what is stored, which another tab may have changed.
 setThemeSel.addEventListener("change", () => {
 	const theme = setThemeSel.value as ThemeChoice;
@@ -381,12 +645,18 @@ setThemeSel.addEventListener("change", () => {
 	saveSettings({ ...loadSettings(), theme });
 	setTheme(theme);
 });
+setAuto.addEventListener("change", () => {
+	const auto = setAuto.checked;
+	settings = { ...settings, auto };
+	saveSettings({ ...loadSettings(), auto });
+});
 $("settings-open").addEventListener("click", () => {
 	setThemeSel.value = settings.theme;
 	setMem.value = String(settings.mem);
 	setNet.checked = settings.net;
 	setKeep.checked = settings.keep;
-	($("settings-apply") as HTMLButtonElement).disabled = busy;
+	setAuto.checked = settings.auto;
+	($("settings-apply") as HTMLButtonElement).disabled = busy || saving;
 	// Escape leaves returnValue as the last close set it.
 	settingsDialog.returnValue = "";
 	settingsDialog.showModal();
@@ -395,7 +665,13 @@ settingsDialog.addEventListener("close", async () => {
 	terminals.focus();
 	if (settingsDialog.returnValue !== "apply" || busy)
 		return;
-	settings = { mem: Number(setMem.value), net: setNet.checked, keep: setKeep.checked, theme: settings.theme };
+	if (saving) {
+		// Kept for the next boot; a session being saved now will not match.
+		saveSettings({ mem: Number(setMem.value), net: setNet.checked, keep: setKeep.checked, theme: settings.theme, auto: settings.auto });
+		return;
+	}
+	// The boot deletes a saved session (a suspended one too).
+	settings = { mem: Number(setMem.value), net: setNet.checked, keep: setKeep.checked, theme: settings.theme, auto: settings.auto };
 	saveSettings(settings);
 	setBusy(true);
 	await stopKernel("settings changed");
@@ -418,7 +694,7 @@ for (const d of document.querySelectorAll("dialog")) {
 // disk offers it. The kernel stops first; the worker closes the disk just
 // after the exit, so removing it may need a moment.
 resetButton.addEventListener("click", async () => {
-	if (busy || !diskOwned)
+	if (busy || saving || !diskOwned)
 		return;
 	if (!confirm("Erase the data disk (your /etc changes, /root, /home, /usr/local and /var) and boot again?"))
 		return;
@@ -454,5 +730,5 @@ if (why) {
 	$("why").textContent = why;
 	setStatus("Unsupported browser", "err");
 } else {
-	void boot();
+	void boot(true);
 }

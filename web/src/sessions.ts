@@ -21,7 +21,11 @@
 //   ends it with no note.
 // - close() hangs up (the shell and its programs get SIGHUP) and reports
 //   nothing.
-import { PtyError, type Pty, type PtyOptions } from "../../unkernel/js/core/tty.ts";
+// - Sessions are detachable: a snapshot keeps them, and after a resume
+//   (main.ts, session.ts) a session given `attach` takes its saved session
+//   over by id instead of spawning, and kwtty replays its last 64 KiB of
+//   output first.
+import { PtyError, type AttachOptions, type Pty, type PtyOptions } from "../../unkernel/js/core/tty.ts";
 
 /**
  * How long spawn() waits for the guest's kwtty once user space runs: rc
@@ -35,6 +39,7 @@ const PENDING_MAX = 65536;
 /** What a session needs of the kernel (KernelHandle has it). */
 export interface Spawner {
 	spawn(file: string | undefined, args: readonly string[], opts: PtyOptions): Promise<Pty>;
+	attach(session: string, opts?: AttachOptions): Promise<Pty>;
 }
 
 export interface SessionOptions {
@@ -48,6 +53,8 @@ export interface SessionOptions {
 	output: (data: Uint8Array) => void | Promise<void>;
 	/** The session opened or ended (not after close()). */
 	changed: () => void;
+	/** Take over this saved session (Pty.sessionId) instead of spawning a shell. */
+	attach?: string;
 }
 
 export type SessionState = "opening" | "open" | "ended";
@@ -63,6 +70,8 @@ export function openFailure(e: unknown, alive: boolean): string | null {
 		    "rc.d/kwtty starts it: an /etc/rc.conf changed on the data disk may have turned kwtty_enable off.";
 	if (code === "ENODEV")
 		return "This kernel was started without the vsock device, so it has no terminal sessions.";
+	if (code === "ENOENT")
+		return "The saved session of this terminal is gone from the guest (its shell ended, or it was not attached in time).";
 	if (code === "EREMOTE")
 		return `The guest refused the session: ${(e as Error).message.replace(/^kwtty: /, "")}`;
 	return `The terminal session could not open: ${(e as Error)?.message ?? e}`;
@@ -98,6 +107,11 @@ export class ShellSession {
 		return this.#pty?.pid;
 	}
 
+	/** Its detachable session's id, while it runs (undefined: a guest without the feature). */
+	get sessionId(): string | undefined {
+		return this.#pty?.sessionId;
+	}
+
 	/** Its pty's number (/dev/pts/N), while it runs. */
 	get pts(): number | undefined {
 		return this.#pty?.pts;
@@ -110,7 +124,9 @@ export class ShellSession {
 		try {
 			const vm = await abortable(this.#o.ready(), signal);
 			const { cols, rows } = this.#o.size();
-			s = await vm.spawn(undefined, [], { cols, rows, timeout: OPEN_TIMEOUT, signal });
+			s = this.#o.attach !== undefined ?
+			    await vm.attach(this.#o.attach, { cols, rows, signal }) :
+			    await vm.spawn(undefined, [], { cols, rows, timeout: OPEN_TIMEOUT, signal, detachable: true });
 		} catch (e) {
 			this.#end(openFailure(e, this.#o.alive()) ?? "");
 			return;

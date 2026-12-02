@@ -41,6 +41,9 @@
 		<button id="settings-open" class="icon" type="button" title="Settings" aria-label="Settings">
 			<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h6.5m3 0H14M2 8h1.5m3 0H14M2 12h8.5m3 0h.5"/><circle cx="10" cy="4" r="1.5"/><circle cx="5" cy="8" r="1.5"/><circle cx="12" cy="12" r="1.5"/></svg>
 		</button>
+		<button id="suspend" class="icon" type="button" title="Suspend: save this session and stop" aria-label="Suspend" disabled>
+			<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4.5v7M10 4.5v7"/></svg>
+		</button>
 		<button id="reboot" class="icon" type="button" title="Reboot" aria-label="Reboot" disabled>
 			<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8.5A5 5 0 1 1 11.3 4.3"/><path d="M12 1.5v3.3H8.7"/></svg>
 		</button>
@@ -57,6 +60,13 @@
 </div>
 <main>
 	<div id="terms"></div>
+	<div id="suspended" hidden>
+		<h2>Suspended</h2>
+		<p>This session (<span id="suspended-size"></span>) is saved in this
+		browser: its programs, terminals and screen. Resume it now, or at your
+		next visit; Reboot discards it.</p>
+		<button id="resume" type="button">Resume</button>
+	</div>
 	<div id="unsupported" hidden>
 		<h2>This browser cannot run the kernel</h2>
 		<p>The kernel switches threads with JSPI (WebAssembly JavaScript
@@ -102,7 +112,8 @@
 				<option value="dark">Dark</option>
 			</select>
 		</label>
-		<p class="hint">The theme applies at once; the rest when the system boots again.</p>
+		<label class="row"><input type="checkbox" id="set-auto"> Suspend when the tab is hidden (after 30&nbsp;s; it goes on when shown)</label>
+		<p class="hint">The theme and suspending apply at once; the rest when the system boots again, which discards a suspended session.</p>
 		<label class="row">Memory
 			<select id="set-mem">
 				<option value="512">512 MB</option>
@@ -179,6 +190,16 @@
 		each visitor's connections and speed, and logs no destinations. That
 		is enough for <code>pkg install</code>, <code>fetch</code>,
 		<code>git</code> and <code>ssh</code>; ping and UDP do not work.</p>
+	</section>
+	<section>
+		<h3>Suspend</h3>
+		<p>Suspend (the pause button, or <span class="kbd-prefix">Ctrl-A</span>
+		<b>z</b>) parks every thread of the kernel where its state is all in
+		memory, saves that memory in the browser (IndexedDB) and stops the
+		machine. The next visit resumes it instead of booting: programs,
+		terminals and the console's screen as they were. A new kernel, other
+		settings, or a data disk written since boots afresh. Settings can
+		also suspend a hidden tab by itself.</p>
 	</section>
 	<section>
 		<h3>Credits</h3>

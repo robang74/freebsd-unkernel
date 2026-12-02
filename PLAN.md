@@ -389,6 +389,9 @@ it is; the guest side is new.
   stopping closes them all. Sessions are detachable, so that a saved
   machine's terminals attach again when it resumes (§3.12).
   `scripts/test-terminals.sh` runs `sessions.ts` against a booting image.
+- **Suspend.** A top bar button (and the prefix, then z) saves the
+  machine and stops it; the next load resumes it (§3.12, *Settled
+  (part 6)*).
 - **Theme.** The chrome (top bar, footer, dialogs) is light, or a slate
   dark one when the system prefers it, or as Settings chooses; the
   terminals and the kernel log stay black in every theme, as a console is.
@@ -854,6 +857,49 @@ withstand any kernel state anyway.
 - The record is in IndexedDB, as unkernel's, and not in OPFS, so that the
   snapshot and its description commit together. Linux sessions are 30 to
   90 MiB; an idle one of ours is 69 MiB encoded (8 MiB gzip, part 5).
+
+*Settled (part 6):* the page saves and resumes (`web/src/session.ts`,
+adapted from unkernel's, and `main.ts`). Suspend, a top bar button or the
+prefix and z, calls `vm.snapshot({ commit })` on the worker handle; the
+commit encodes the snapshot and writes the record (`meta` and `bytes`)
+in one strict transaction of the IndexedDB database
+`fbsd-unkernel:session`, and the kernel stops only after it. The meta
+holds the fingerprint, memory size, network on or off, the disks'
+states, the terminal tabs' numbers and detachable session ids (those the
+snapshot's `ttys` lists) with the shown tab, and the console's last
+64 KiB from a line start. A refusal (a stopped process, named by the
+kernel) or a failed save leaves the machine running and says why on the
+console, and a record the save wrote before it was given up is deleted. The page then shows a Suspended card with Resume. A load, or
+Resume, of the tab that holds the data disk's lock reads the record:
+another memory size or network setting deletes it with a line on the
+console and in the kernel log; otherwise `createKernelOn({ restore,
+transferRestore: true })` restores it, and a refusal there (another
+kernel build, a data disk written since: the SDK's `snapshot:` errors)
+deletes the record, says why and boots cold; any other failure (the
+kernel's download) keeps it and shows Resume again. A restore redraws the console's screen, reopens each tab
+on `vm.attach(id)` (kwtty replays its output), deletes the record and
+reports "Resumed in X s". The record belongs to the lock: a tab without
+the data disk never reads or deletes it (it may be the session of the
+tab that has the disk, suspended in place), and only the owner suspends,
+so every cold boot of the owner deletes the record by construction
+(Reboot, Reset, a settings change); a tab that gets the lock only later
+(the owner closed) treats its next boot as a load. Terminal sessions are spawned
+detachable. "Suspend when the tab is hidden" (Settings, off by default,
+`web/src/autosuspend.ts` from unkernel's without Pause and the leave
+question) saves after 30 s hidden a machine typed into since it booted
+(or resumed), holds the kernel at its point (`hold`), lets it go on and
+deletes the record when the tab is shown, and stops it after 10 min held;
+a stopped one resumes when shown. `scripts/test-session.sh` runs the
+decisions in Node (`tests/session-logic.ts`) and the page in headless
+Chromium (`tests/session-browser.mjs`, playwright-core): with a tab whose
+shell set a variable and a file in `/tmp` written from the console, a
+64 MiB save resumes after a reload in 0.8 s with the file, the tab's
+replayed output and variable and the console's screen; a second tab
+boots without the data disk and leaves the record; a record whose
+snapshot names another build, and one saved before a data disk write,
+boot cold and delete the record, and a resume whose kernel download
+fails keeps it for Resume. Not covered by a browser test: the hidden-tab
+path (Node only).
 
 **The page: instant boot.** A booted system has the data disk mounted
 (`rc.d/kwdata` runs first and `/etc` and `/var` live on it), so its

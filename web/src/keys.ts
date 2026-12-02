@@ -5,7 +5,8 @@
 // The terminal tabs' keyboard shortcuts, adapted from unkernel's
 // web/src/keys.ts:
 // - the prefix: Ctrl-A as in GNU screen, then a key: 0 or t the console,
-//   1 to 9 that terminal, n or c a new terminal, x close the current one.
+//   1 to 9 that terminal, n or c a new terminal, x close the current one,
+//   and the page's own keys (installShortcuts()' `more`: z suspends).
 //   Ctrl-A twice sends one Ctrl-A on to the guest (sh's and readline's
 //   start of line, or a screen or tmux in the guest); a held Ctrl-A's
 //   repeats go to the guest as they are. On Apple devices the prefix is
@@ -40,8 +41,10 @@ function swallow(e: KeyboardEvent) {
 }
 
 /** What a key after the prefix does; false when it is bound to nothing. */
-function runKey(t: Terminals, key: string): boolean {
-	if (key === "0" || key === "t")
+function runKey(t: Terminals, key: string, more: Record<string, () => void>): boolean {
+	if (Object.hasOwn(more, key))
+		more[key]!();
+	else if (key === "0" || key === "t")
 		t.select(0);
 	else if (/^[1-9]$/.test(key))
 		t.select(Number(key));
@@ -54,8 +57,8 @@ function runKey(t: Terminals, key: string): boolean {
 	return true;
 }
 
-/** Take the shortcuts; `indicator` is shown while the prefix is armed. */
-export function installShortcuts(t: Terminals, indicator: HTMLElement): void {
+/** Take the shortcuts; `indicator` is shown while the prefix is armed; `more` binds further keys after the prefix. */
+export function installShortcuts(t: Terminals, indicator: HTMLElement, more: Record<string, () => void> = {}): void {
 	let armed = false;
 	indicator.textContent = PREFIX_SHORT;
 	const arm = (on: boolean) => {
@@ -88,7 +91,7 @@ export function installShortcuts(t: Terminals, indicator: HTMLElement): void {
 			// handled below, as without the prefix.
 			if (!(APPLE && (e.metaKey || isCtrlA(e)))) {
 				swallow(e);
-				runKey(t, e.key);
+				runKey(t, e.key, more);
 				return;
 			}
 		}

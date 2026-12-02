@@ -125,6 +125,35 @@
   Safari evicts unused origins' storage. Size the disk to the quota, or
   ask for persistence where it does not prompt.
 
+- [Medium] `web/src/session.ts` the saved session holds the guest's RAM
+  (typed passwords, keys, TLS state) unencrypted in IndexedDB, and the
+  site's origin (`<owner>.github.io`) is shared by every Pages site of
+  that owner, which can read it, or write a snapshot the kernel would
+  restore if it matched the build and the disk. The OPFS data disk has the
+  same exposure. Serve the page from an origin of its own (a custom
+  domain), or say so on the page.
+
+- [Low] `web/src/main.ts` `boot()` (record choice, notes, router, creation,
+  resume wiring, exit) and `suspend()` (three local flags, two raced
+  promises, `saving` meaning saving or held) are long; split out
+  `takeSession()` / `onResumed()` and give `suspend()` an outcome type
+  ("held" | "stopped" | "continued") and a `held` flag of its own.
+
+- [Low] `scripts/test-session.sh` does not drive Suspend when the tab is
+  hidden in the browser (Playwright cannot hide a page); its decisions
+  are tested in Node only (`tests/session-logic.ts`).
+
+- [Low] `web/src/main.ts` `suspend()` a worker that dies during the
+  commit aborts its signal, and the commit then deletes the record it
+  wrote, though the kernel never ran past it (upstream does the same); so
+  does `continueHeld()` if the worker dies while it deletes the record.
+  Only a crashing worker gets there; the next load boots cold.
+
+- [Low] `web/src/main.ts` a resumed record is deleted only after
+  `createKernelOn({ restore })` resolved: a page closed in that window
+  keeps a record the next load resumes again from the same point, unless
+  the guest wrote the data disk meanwhile (it usually has).
+
 ## Wisp relay (`deploy/wisp`)
 
 - [Medium] the per-client limits key on the IPv4 address or the IPv6 /48

@@ -699,8 +699,16 @@ with the name, and the caller may try again. What can block a cycle:
   child that never execs.
 - A kernel thread whose loop has no park point (a subsystem added to the
   config, an aio daemon). The name in the error says where one is needed.
-- Disk or network traffic at the point (the kernel's check, or the host's
-  `-EBUSY`).
+- Disk, network or vsock traffic that does not let up for 2 s: the point
+  waits, up to `PARK_TIMEOUT`, until kwblk has nothing in flight and no
+  device interrupt is pending, and the host raises kwnet's or kwvsock's
+  interrupt as it queues a frame or a packet, so a queued one holds the
+  point until its driver has taken it. TCP stops by itself (the parked
+  readers let the window fill); a UDP flood may not. The host's own check
+  of its queues stays behind this.
+- A host request still in progress at the point: a 9p, shm or virtio
+  request, which the host refuses with `-EBUSY` (this port has none of
+  those drivers).
 
 `TDF_SBDRY` sleeps are not special: the abort ends them as a signal would.
 One CPU is assumed throughout; SMP adds a rendezvous as Linux's does.
@@ -714,12 +722,12 @@ are not drained: they hold at most 0.1 % of memory per pool
 (`vm_page_init_cache_zones()`). A free page marked `PG_ZERO` is still zero
 after a restore.
 
-*Cache dropping is deferred:* FreeBSD has no `drop_caches`, and the
-snapshot is correct with the caches in it. *Provisional:* part 5 measures
-the encoded and gzip sizes of an idle multi-user snapshot at 1 GiB (Linux's
-idle base shell is 46 MiB). If the instant-boot artifact exceeds 32 MiB
-compressed, a dropper for clean pages that no pmap maps is designed before
-part 7.
+*Cache dropping is not needed:* FreeBSD has no `drop_caches`, IRQ 11
+only syncs, and the snapshot is correct with the caches in it. Part 5
+measured an idle multi-user machine at 1 GiB with the network: 69 MiB
+encoded and 8.0 MiB gzip with the data disk, 65 MiB and 7.4 MiB without
+it (Linux's idle base shell is 46 MiB encoded). The instant-boot artifact
+is a quarter of the 32 MiB threshold, so no dropper is designed.
 
 **Restore.** `kw_resume` (`swtch.S`) sets `__stack_pointer`, the module's
 only mutable global, to the idle thread's C stack, which the point saved
@@ -770,10 +778,40 @@ without the point's wait for kwblk, 2 of 10 are refused by the host
 ("block requests in flight"). `kw_resume` sets `__stack_pointer`, the
 module's only mutable global, which the test reads from the module.
 
-The network keeps its MAC (the host restores it) and its address (the
-host's DHCP always hands out 10.0.2.15); TCP connections die by the new
-stack's RST. *Provisional:* part 5 checks a `fetch` after a restore; if the
-new stack wants a DHCP exchange first, the page restarts `dhclient`.
+The network keeps its MAC (the host restores it), its address (the
+host's DHCP always hands out 10.0.2.15, for a day) and its gateway's ARP
+entry (the new stack answers with the same MAC), so it works after a
+restore with nothing redone: `dhclient` keeps its lease and asks nothing
+then. Its timers run on the monotonic clock and its expiry test on the
+wall clock, so a machine restored more than a day after its snapshot finds
+the lease expired at its first renewal and asks for it again, which the
+new stack answers with the same address.
+A TCP connection stays established in the guest until its next segment
+meets the new stack, which knows no such flow and answers with a RST.
+
+*Settled (part 5):* `scripts/test-roundtrip.sh` (`tests/roundtrip-host.ts`)
+takes the round trip through the SDK, as the page will: a machine at 1 GiB
+with a writable data disk (`data.img.kwsnap` beside it), the network
+(`NetStack`, the gateway on the host's loopback) and vsock. 20 snapshots
+it runs on from, taken while a `fetch` loop completes fetches between them
+and a 4 000 000-line vsock stream outlasts them, are all taken, and the
+stream is intact. A snapshot that stops it
+(74 MiB encoded, 8.5 MiB gzip) goes through `encodeSnapshot()` to a file,
+and 15 s later `decodeSnapshot()` gives it back. A kernel with another
+build id is refused ("saved by another kernel build"). A new instance
+then restores it: the detachable shell attaches 0.6 s after the restore
+begins with its variable set, and its `sleep 30`, 8 s in at the snapshot,
+ends 22.5 s after the restore. *On time* is guest time: the monotonic
+clock stands still from the snapshot to the restore, as for a paused VM,
+so a sleep does not count a machine's time on the shelf (here 39 s of
+host time from the snapshot to the end), and the test allows -1 s to
++3 s against the 30 s of guest time. An `nc` connection established at
+the snapshot is still established in the guest and is reset by its next
+segment; the host's server never sees that segment. `fetch` from the
+host's HTTP server works at once, with no DHCP request to the new stack,
+and the data disk holds what the guest wrote before. After the restored
+guest writes the disk, a second restore is refused ("written after the
+snapshot").
 
 **Fingerprint.** A restore needs the build that took the snapshot, since
 function pointers and data addresses differ between builds. Upstream
@@ -815,7 +853,7 @@ withstand any kernel state anyway.
   data disk" deletes the record too.
 - The record is in IndexedDB, as unkernel's, and not in OPFS, so that the
   snapshot and its description commit together. Linux sessions are 30 to
-  90 MiB; ours is measured in part 5.
+  90 MiB; an idle one of ours is 69 MiB encoded (8 MiB gzip, part 5).
 
 **The page: instant boot.** A booted system has the data disk mounted
 (`rc.d/kwdata` runs first and `/etc` and `/var` live on it), so its
@@ -870,7 +908,7 @@ differ, to show that the test reaches the code.
 | 2b | `<sys/kpark.h>`, the six restart sites, `sendsig()` | 20 cycles during 3 s timeouts of `nanosleep`, `select`, `poll`, `kevent`, `sigtimedwait` and a `sigsuspend`: each ends on time, none with `EINTR` | on 2a's tree the test fails with `EINTR`; `SIGALRM` with a handler mid-cycle still gives `EINTR` |
 | 3 | park points, a commit per group of the table | the full cycle to the idle point, 200 times under `dd` to the data disk, on `UNKERNEL-DEBUG` | before each group's commit the cycle names a thread of that group |
 | 4 | the point, the free map, `kw_resume`, clock, randomness, vsock | snapshot, stop, restore: a file in `/tmp` and a 64 MiB pattern held by a process are intact; `date` is the host's; 200 MiB of random data written to tmpfs and removed does not grow the snapshot; two restores read different `/dev/random`; every mutable global is set | the same 200 MiB left in tmpfs grows it by 200 MiB; a value the guest saved before the snapshot is equal in both restores; a snapshot during `dd` is refused as busy |
-| 5 | SDK round trip | `tests/snapshot-host.ts`: encode and decode; a detachable shell attaches; `sleep 30` ends on time; a TCP connection is reset; `fetch` works; sizes recorded | restores under another build, and after a write to the data disk, are refused |
+| 5 | SDK round trip | `test-roundtrip.sh`: encode and decode; a detachable shell attaches; `sleep 30` ends on time; a TCP connection is reset; `fetch` works; sizes recorded | restores under another build, and after a write to the data disk, are refused |
 | 6 | page: Suspend, resume | `test-session.sh`: save, new instance, resume, terminals attached with replay | a record of another build, or a disk written since, boots cold and deletes the record |
 | 7 | `adoptDisks`; the deploy artifact; `kwfirstrun`; hashed names | `test-instant.sh`: the artifact restores on a new copy of the template; two restores have different hostuuids | a template with ssh host keys fails the deploy; a wrong SHA-256 boots cold |
 

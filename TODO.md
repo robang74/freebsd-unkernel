@@ -233,12 +233,19 @@
   `&ump->softdep_flushtd` under `LOCK_PTR(ump)`, with the setup before
   the loop split off. The same holds for the pageout helper threads
   (`vm_pageout_helper()`, more than one CPU per domain) and aio daemons.
-- [Medium] `sys/wasm/wasm/park.c` the point waits for kwblk only: the
-  host also refuses a point with network frames, a vsock 9p request, shm
-  requests or virtio resources in flight (`kernel.ts` `snapshotPoint()`),
-  so a snapshot during network traffic fails at once instead of waiting.
-  A host answer "busy, try again" that the point treats as it treats
-  kwblk would make the host's list the only one (an unkernel change).
+- [Low] `sys/wasm/wasm/park.c` the point waits for kwblk and for pending
+  device interrupts, which covers network frames and vsock packets the
+  host queued (`scripts/test-roundtrip.sh`: 20 of 20 snapshots during
+  network and vsock traffic). The host still refuses outright a point with
+  a 9p, shm or virtio request in progress (`kernel.ts` `snapshotPoint()`);
+  this port has none of those drivers. One that adds them needs its
+  in-flight test at the point, or a host answer "busy, try again" that the
+  point treats as it treats kwblk (an unkernel change).
+- [Low] `sys/wasm/wasm/park.c` `wasm_park_idle()` sees a thread woken from
+  its park only once it runs (`PCB_STARTED`); that a queued frame holds the
+  point rests on ULE's idle loop checking the load before `cpu_idle()`.
+  `|| sched_runnable()` in the busy test would make it hold by
+  construction.
 - [Medium] `sys/wasm/wasm/snapshot.c` a restore reseeds Fortuna and the
   kernel's arc4random, but not what was drawn from them once: the TCP ISN
   secret (`tcp_isn_reseed_interval` 0 never renews it), siphash keys and
@@ -270,9 +277,6 @@
   suspended on their stacks inside `ast()`. Parking them needs a hook in
   `thread_suspend_check()` that leaves the stop pending and lets the
   thread park at the head of the user-mode loop.
-- [Low] `sys/wasm/wasm/park.c` IRQ 11 only syncs: clean file pages stay in
-  the snapshot. Measure the sizes (part 5); if the instant-boot artifact
-  is over 32 MiB compressed, free the clean pages that no pmap maps.
 - [Low] `scripts/deploy-pages.sh` the processes alive in the shipped
   snapshot keep stack canaries, an address layout and libc generator
   state that anyone can read from the artifact. Restart the daemons in

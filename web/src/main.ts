@@ -105,7 +105,10 @@ const DATA_DISK = "fbsd-kwdata";
 // The browser keeps only the blocks written. A saved smaller disk grows to
 // this size, and rc.d/kwdata grows its file system.
 const DATA_DISK_SIZE = 8 * 1024 * 1024 * 1024;
-const SHELL_PROMPT = "root@freebsd-unkernel:~ #";
+// The boot is done once getty greets the console: gettytab's banner ends
+// with the tty's name. The shell's prompt is not matched: it is root's own
+// (.shrc on the data disk), which the user may change.
+const CONSOLE_READY = "(kwcons)";
 const WISP = "wss://wisp.deglitch.com/";
 const NET_OFF = new URLSearchParams(location.search).get("net") === "0";
 const WAYLAND_OFF = new URLSearchParams(location.search).get("wayland") === "0";
@@ -389,7 +392,7 @@ async function boot(resume = false, note = "") {
 			}
 			if (answered) return;
 			seen = (seen + text).slice(-200);
-			if (seen.includes(SHELL_PROMPT)) {
+			if (seen.includes(CONSOLE_READY)) {
 				answered = true;
 				setStatus(`Multi-user${unkept ? " (changes are not kept)" : ""}, booted in ${((performance.now() - t0) / 1000).toFixed(1)} s`, "ok");
 				terminals.focus();

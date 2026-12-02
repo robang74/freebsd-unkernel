@@ -1519,6 +1519,18 @@ uninitialized descriptor). The capset information is asked after
 notification, so the attach never sleeps, and a command that is not
 answered so while the kernel is cold fails at once (interrupts and
 timeouts are off until `configure_final()`) instead of hanging the boot.
+The same snapshot restored on a host whose device lacks `VIRGL`, or that
+has no device (the test drops the snapshot's `gpu` entry, which the host
+would refuse), finds the device gone: kwvirtio's `wasm_restore` handler,
+run before the drivers', compares the host's device ID and features with
+the attach's, and on a mismatch resets the host's device, stops
+notifying it and leaves it out of the busy rule (`kwvirtio_gone()`);
+kwgpu tests it before it posts a command and fails the command with
+`ENXIO` (G2's open must too). Each says so once, the machine runs on,
+and a later snapshot is taken. No request can be in flight then (the
+busy rule), so there is nothing to fail or wake. A gone device stays
+gone, and unreported, until the reboot, even restored again on a host
+that has it.
 
 What follows from it:
 
@@ -1556,7 +1568,9 @@ What follows from it:
   of failing it; the host's refusal of a request in progress stays behind
   that. At the restore event the driver drops its capset cache; the host
   restores the transport's state, and there is nothing else to restore
-  because nothing was held.
+  because nothing was held. A device the restoring host lacks, or has
+  without a negotiated feature, is gone: commands (and G2's opens) fail
+  with `ENXIO` and the busy rule skips it.
 - **One CPU.** The driver's state is under one mutex, dropped while an
   ioctl sleeps for a reply. Under SMP (Phase 5) the imports are called as
   the other drivers' are; nothing here adds a rule.

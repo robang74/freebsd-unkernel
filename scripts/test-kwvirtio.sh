@@ -6,8 +6,10 @@
 # 3.13, driven by tests/kwvirtio-host.ts under unkernel's SDK: with the
 # host's virtio-gpu and its 3D side kwgpu0 attaches on kwvirtio0 with
 # VERSION_1 and VIRGL, reads both capsets' info without loading the
-# renderer, and a snapshot of it restores; without the 3D side kwgpu does
-# not attach; without the device there is no kwvirtio0. The kernel is
+# renderer, and a snapshot of it restores; restored without the 3D side
+# or without the device, the device is gone (reported once, a later
+# snapshot is taken); without the 3D side kwgpu does not attach; without
+# the device there is no kwvirtio0. The kernel is
 # built from the tree first (kbuild.sh, a no-op when it is current);
 # KB_NOBUILD=1 tests kernel-$KB_NAME.wasm as it is.
 #   scripts/test-kwvirtio.sh [CASE...]  -> PASS or FAIL; log in

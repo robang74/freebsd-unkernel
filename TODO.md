@@ -419,17 +419,15 @@
 
 ## Graphics (PLAN.md section 3.13)
 
-- [Medium] `sys/wasm/dev/kwvirtio/kwvirtio.c` a restore onto a host
-  without the same device (no `gpu`, no `gl`, another device at the
-  index) or a device the host stopped (`#broken` in virtio.ts) leaves
-  kwgpu attached to nothing: a later command times out, its abandoned
-  descriptor keeps `kwvirtio_busy()` true and every snapshot fails with
-  `kwvirtio:in flight`. Add a kwvirtio `wasm_restore` handler, run before
-  the drivers', that checks `wasm_driver_virtio_init(index)` and the
-  features against the attach's and marks the device gone (busy skips it,
-  kwgpu refuses commands and opens with ENXIO); test it by restoring the
-  `gl` snapshot under `nogl` and `nogpu`. Needed before G2 sends commands
-  after the attach.
+- [Medium] `sys/wasm/dev/kwvirtio/kwvirtio.c` a device the host stopped
+  (`#broken` in unkernel's `js/core/virtio.ts`, a malformed chain) drops
+  its queues without telling the guest: a later command times out, its
+  abandoned descriptor keeps `kwvirtio_busy()` true and every snapshot
+  fails with `kwvirtio:in flight`. The host should set DEVICE_NEEDS_RESET
+  and raise a config change (as virtio 1.x says), with an import to read
+  the status; kwvirtio then marks the device gone as a restore does
+  (`kwvirtio_gone()`), and kwgpu fails its waiters with ENXIO and frees
+  the abandoned requests (`virtqueue_drain()`). An unkernel change.
 - [Medium] `sys/wasm/dev/kwvirtio/kwvirtio.c` `kwvirtio_busy()` calls a
   device busy while any of its queues has a buffer posted, which suits
   request/answer queues only; a driver that keeps buffers posted (an
@@ -440,7 +438,9 @@
   information and nothing reads it again: G2's `GETPARAM`/`GET_CAPS`
   must refill it on first use. No test yet covers an answer that comes
   through IRQ 10 (not during the notify), a timeout or an abandoned
-  request: G2's `kwgputest` should.
+  request, nor a command after a restore that left the device gone
+  (`ENXIO`, and a later snapshot not blocked; `test-kwvirtio.sh` sends
+  none): G2's `kwgputest` should.
 
 - [Medium] `wland/server/src/os/freebsd.zig` (the fork) `AF_VSOCK` is a
   build option (`-Daf-vsock`, default 45, this kernel's number, not

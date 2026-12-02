@@ -8,7 +8,10 @@
 //     only counts its calls: the guest's attach must never load it. The
 //     boot log names kwgpu0 on kwvirtio0, VERSION_1 and VIRGL negotiated,
 //     num_capsets 2 and both capsets' info; a snapshot is taken, and the
-//     restored kernel reads the config again.
+//     restored kernel reads the config again. The same snapshot restored
+//     without the 3D side, and without the device, finds the device gone:
+//     kwvirtio and kwgpu say so once, the machine runs, and a later
+//     snapshot is not blocked by the device.
 //   - nogl: the device without its 3D side: VIRGL is not offered and
 //     kwgpu does not attach.
 //   - nogpu: no device: there is no kwvirtio0.
@@ -70,6 +73,9 @@ async function boot(gpu: "gl" | "nogl" | "nogpu", restore?: KernelSnapshot): Pro
 		disks: [await openDisk(distro!, { readOnly: true })],
 		cmdline: "vfs.root.mountfrom=ufs:/dev/kwblk0.uzip",
 		gpu: gpu !== "nogpu",
+		// The gpu machine has a display (the device's scanout); a restore
+		// of its snapshot needs one too.
+		display: restore?.devices?.display !== undefined ? true : undefined,
 		gpuBackend: gpu === "gl" ? virglBackend() : undefined,
 		onOutput: (b: Uint8Array) => {
 			process.stdout.write(b);
@@ -123,13 +129,57 @@ async function caseGl(): Promise<void> {
 		check(echo === "alive", "gl: the restored machine runs", echo);
 		const deadline = Date.now() + 30_000;
 		while (!/kwgpu0: restored: num_capsets 2\b/.test(r.out()) && Date.now() < deadline) await sleep(200);
-		lines(r.out(), "gl restored", [/kwgpu0: restored: num_capsets 2\b/]);
+		lines(r.out(), "gl restored", [/kwgpu0: restored: num_capsets 2\b/],
+			[/gone after the restore|the device is gone/]);
 		check(rendererLoads === 0, "gl restored: the renderer was not loaded", `${rendererLoads} loads`);
 	} catch (e) {
 		check(false, "gl: restore", (e as Error).message);
 	} finally {
 		await r?.vm.stop().catch(() => undefined);
 	}
+	await restoreGone("nogl", snap);
+	// The host refuses a gpu snapshot on a machine without the device
+	// (snapshotDeviceMismatch); drop the entry, as a host that let such a
+	// restore go on would, to see what the kernel does.
+	await restoreGone("nogpu", { ...snap, devices: { ...snap.devices, gpu: undefined } });
+}
+
+// The gl snapshot restored on a host whose device lacks VIRGL or is absent.
+async function restoreGone(gpu: "nogl" | "nogpu", snap: KernelSnapshot): Promise<void> {
+	const what = `gl restored under ${gpu}`;
+	let r: Machine | undefined;
+	try {
+		r = await boot(gpu, snap);
+		const echo = await sh(r.vm, "echo alive");
+		check(echo === "alive", `${what}: the machine runs`, echo);
+		const deadline = Date.now() + 30_000;
+		while (!/kwgpu0: the device is gone/.test(r.out()) && Date.now() < deadline) await sleep(200);
+		lines(r.out(), what, [/kwvirtio0: gone after the restore: /, /kwgpu0: the device is gone/],
+			[/kwgpu0: restored: num_capsets/]);
+		let later: KernelSnapshot | undefined;
+		const again = await within(r.vm.snapshot(), 120, "snapshot").then((s) => ((later = s), ""), (e: Error) => e.message);
+		check(again === "", `${what}: a later snapshot is taken`, again);
+		const echo2 = await sh(r.vm, "echo alive");
+		check(echo2 === "alive", `${what}: the machine runs after it`, echo2);
+		const n = r.out().match(/kwvirtio0: gone after the restore|kwgpu0: the device is gone/g)?.length ?? 0;
+		check(n === 2, `${what}: the device is reported gone once`, `${n} reports`);
+		await r.vm.stop().catch(() => undefined);
+		r = undefined;
+		// The device stays gone, unreported, on a host that has it again.
+		if (gpu === "nogl" && later) {
+			r = await boot("gl", later);
+			const echo3 = await sh(r.vm, "echo alive");
+			check(echo3 === "alive", `${what}, then under gl: the machine runs`, echo3);
+			await sleep(2000);
+			lines(r.out(), `${what}, then under gl`, [],
+				[/gone after the restore|the device is gone/, /kwgpu0: restored: num_capsets/]);
+		}
+	} catch (e) {
+		check(false, what, (e as Error).message);
+	} finally {
+		await r?.vm.stop().catch(() => undefined);
+	}
+	check(rendererLoads === 0, `${what}: the renderer was not loaded`, `${rendererLoads} loads`);
 }
 
 async function caseNoGl(): Promise<void> {

@@ -5,17 +5,21 @@
 # Mesa's virgl driver on kwgpu's render node, part G2 of PLAN.md section
 # 3.13, in headless Chromium (tests/kwgpu-mesa-browser.mjs): the page with
 # ?gpu=1 boots with virtio-gpu on unkernel's renderer (virgl.wasm on
-# SwiftShader's WebGL2), Mesa is installed from the local repository of
-# scripts/mkpkgcache.sh (with our libdrm), eglinfo names virgl with no
+# SwiftShader's WebGL2), our package repository (scripts/mkpkgrepo.sh,
+# served by the page's server as a deploy serves it) refuses a tampered
+# catalog and package, Mesa is installed from the local repository of
+# scripts/mkpkgcache.sh (FreeBSD's packages) with libdrm from ours through
+# the image's /etc/pkg/unkernel.conf, eglinfo names virgl with no
 # GALLIUM_DRIVER, tests/gl/glread.c passes (and fails expecting another
 # colour), a snapshot while glread holds its context is refused naming
-# virtio-gpu, and with the node removed eglinfo names llvmpipe.
+# virtio-gpu, with the node removed eglinfo names llvmpipe, and a guest
+# with FreeBSD's libdrm switches to ours with pkg install -f -r unkernel.
 # glread is built on the build host against the world's sysroot and the
-# repository's libglvnd. The renderer is unkernel's gl/wasm/build.sh
-# output, copied to $FBSD_GL (default .../gl-wasm).
+# repository's libglvnd. The renderer is scripts/mkvirgl.sh's, in
+# $FBSD_GL (default .../gl-wasm).
 #   scripts/test-kwgpu-mesa.sh   -> PASS or FAIL; log in .../logs/test-kwgpu-mesa-*.log
-# LIBDRM=file runs the GL checks with that libdrm.so.2 first in the
-# library path (the official library: a must-fail run).
+# NOREPO=1 turns our repository off in the guest (Mesa gets FreeBSD's
+# libdrm): the must-fail run, in which the virgl checks fail.
 # Environment: KB_NAME, KB_HOST, KB_SSH_KEY as for kbuild.sh; PW names
 # playwright-core's directory.
 set -eu
@@ -24,14 +28,17 @@ W=/Volumes/Optaine/fbsd-unkernel
 NAME=${KB_NAME:-main}
 PW=${PW:-$W/pw/node_modules/playwright-core}
 PORT=${PORT:-5295}
-LOG=$W/logs/test-kwgpu-mesa-$NAME.log
+LOG=$W/logs/test-kwgpu-mesa-$NAME${NOREPO:+-norepo}.log
 D=$W/test-kwgpu-mesa-$NAME
 REPO=$W/pkgcache/repo.tar
 export FBSD_GL=${FBSD_GL:-$W/gl-wasm}
 mkdir -p "$W/logs" "$W/shots" "$D"
 [ -d "$PW" ] || { echo "no $PW: install playwright-core there" >&2; exit 1; }
 [ -f "$REPO" ] || { echo "no $REPO: run scripts/mkpkgcache.sh" >&2; exit 1; }
-[ -f "$FBSD_GL/virgl.wasm" ] || { echo "no $FBSD_GL/virgl.wasm: build unkernel's gl/wasm/build.sh" >&2; exit 1; }
+[ -f "$FBSD_GL/virgl.wasm" ] || { echo "no $FBSD_GL/virgl.wasm: run scripts/mkvirgl.sh" >&2; exit 1; }
+OURS=$W/pkgrepo/pkg/FreeBSD:16:aarch64
+[ -f "$OURS/meta.conf" ] || { echo "no $OURS: run scripts/mkpkgrepo.sh" >&2; exit 1; }
+PKGFILES=$(cd "$OURS" && find . -type f | sed 's|^\./||' | tr '\n' ' ')
 [ ! -f "$TOP/scripts/local.env" ] || . "$TOP/scripts/local.env"
 : "${KB_HOST:?set KB_HOST (scripts/local.env)}"
 SSH="ssh -o BatchMode=yes${KB_SSH_KEY:+ -i $KB_SSH_KEY -o IdentitiesOnly=yes}"
@@ -75,21 +82,24 @@ until curl -sf "http://localhost:$PORT/" > /dev/null; do
 done
 PW=$PW timeout 7200 node "$TOP/tests/kwgpu-mesa-browser.mjs" \
     "http://localhost:$PORT/?net=0&gpu=1" "$W/shots/kwgpu-mesa" "$REPO" \
-    "$D/glread" ${LIBDRM:+"$LIBDRM"} >> "$LOG" 2>&1 || true
+    "$D/glread" "$PKGFILES" >> "$LOG" 2>&1 || true
 
 fail=0
-for want in 'boot ok' 'render node ok' 'mesa installed ok' 'is ours ok' \
+for want in 'boot ok' 'render node ok' 'a tampered catalog is refused ok' \
+    'a tampered package is refused ok' 'mesa installed ok' 'is ours ok' \
     'eglinfo names virgl ok' 'glread passes ok' 'glread renders on virgl ok' \
     'glread expecting 00ff00 fails ok' 'only the native-context probe fails ok' \
     'snapshot refused while glread holds its context ok' \
     'snapshot taken after glread exits ok' \
-    'without the node eglinfo names llvmpipe ok' 'kwgpu-mesa-browser: PASS'; do
+    'without the node eglinfo names llvmpipe ok' \
+    "install -f -r unkernel switches FreeBSD's libdrm to ours ok" \
+    'kwgpu-mesa-browser: PASS'; do
 	if ! grep -aqF -- "$want" "$LOG"; then
 		echo "FAIL: missing: $want"
 		fail=1
 	fi
 done
-grep -a '^time \|^eglinfo\|^ioctls\|^held\|^after\|^snapshot while\|^motd\|^console' "$LOG" | cut -c1-300 || true
+grep -a '^time \|^eglinfo\|^ioctls\|^held\|^after\|^snapshot while\|^motd\|^console\|^tampered\|^libdrm after\|^our repository' "$LOG" | cut -c1-300 || true
 if [ $fail -ne 0 ]; then
 	grep -a 'FAILED\|Error' "$LOG" | head -8 | cut -c1-400
 	echo "FAIL ($LOG)"

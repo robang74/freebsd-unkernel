@@ -96,11 +96,12 @@ sudo pkg -o ABI=FreeBSD:16:aarch64 -o REPOS_DIR="$P/repos" \
     -r "$R" install -r local $LIBS $EXTRA
 
 # The configuration (distro/ in the repository): fstab, rc.conf, ttys,
-# the pkg repositories, rc.d/kwdata, the writable layer, rc.d/kwtty,
+# the pkg repositories and our repository's key, rc.d/kwdata, the writable layer, rc.d/kwtty,
 # kwfirstrun (rc.d and /usr/libexec), the instant-boot copy's new identity,
 # rc.d/wlandr and the program it runs for X clients (/usr/libexec/wlandr-x11),
 # and the motd (rc.conf's update_motd is off: /etc/motd as it is).
 (cd "$B/overlay" && find . -type f) | while read -r f; do
+	sudo install -d -o root -g wheel -m 755 "$R/$(dirname "$f")"
 	sudo install -o root -g wheel -m 644 "$B/overlay/$f" "$R/$f"
 done
 sudo chmod 555 "$R/etc/rc.d/kwdata" "$R/etc/rc.d/kwfirstrun" "$R/etc/rc.d/kwtty" \

@@ -33,7 +33,10 @@ export interface BuildInfo {
 	wland?: string;
 	wlandRepo?: string;
 	site?: string;
-	files?: { kernel: string; root: string };
+	/** The kernel's and the root's files, and the renderer's directory. */
+	files?: { kernel: string; root: string; gl?: string };
+	/** The unkernel commit the renderer was built from (scripts/mkvirgl.sh). */
+	gl?: string;
 	instant?: InstantManifest;
 }
 

@@ -60,29 +60,35 @@ import { instantManifest, plainName, loadInstant, type BuildInfo } from "./insta
 const buildInfo: Promise<BuildInfo | null> = fetch(new URL("build.json", location.href), { cache: "no-cache" })
     .then((r) => r.ok ? r.json() as Promise<BuildInfo> : null).catch(() => null);
 // Relative to the page, so the site can live under a path (GitHub Pages).
-async function images(): Promise<{ kernel: URL; root: URL }> {
+// The renderer is in a directory named by its content hash (virgl.mjs
+// loads virgl.wasm from beside itself).
+async function images(): Promise<{ kernel: URL; root: URL; renderer: URL }> {
 	const f = (await buildInfo)?.files;
+	const gl = plainName(f?.gl);
 	return {
 		kernel: new URL(plainName(f?.kernel) ?? "kernel.wasm", location.href),
 		root: new URL(plainName(f?.root) ?? "minimal.uzip", location.href),
+		renderer: new URL(gl ? `${gl}/virgl.mjs` : "virgl.mjs", location.href),
 	};
 }
 // The settings dialog's choices, kept in the browser and applied at the next
 // boot, but for the theme, suspending a hidden tab and the question on
-// closing, applied at once; ?net=0 turns the network off for one load.
+// closing, applied at once; ?net=0 turns the network off for one load,
+// ?gpu=1 GPU acceleration on.
 // index.html reads the theme before the page draws. autoSuspend is null
 // until the user sets the switch: the device's default (autosuspend.ts).
-interface Settings { mem: number; net: boolean; keep: boolean; theme: ThemeChoice; autoSuspend: boolean | null; askLeave: boolean }
+interface Settings { mem: number; net: boolean; gpu: boolean; keep: boolean; theme: ThemeChoice; autoSuspend: boolean | null; askLeave: boolean }
 const SETTINGS_KEY = "fbsd-unkernel-settings";
 const MEMORY_CHOICES = [512, 1024, 2048, 3072];
 const MOBILE = isMobile();
 function loadSettings(): Settings {
-	const d: Settings = { mem: 1024, net: true, keep: true, theme: "system", autoSuspend: null, askLeave: true };
+	const d: Settings = { mem: 1024, net: true, gpu: false, keep: true, theme: "system", autoSuspend: null, askLeave: true };
 	try {
 		const s = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}") as Partial<Settings> & { auto?: unknown };
 		return {
 			mem: MEMORY_CHOICES.includes(s.mem as number) ? (s.mem as number) : d.mem,
 			net: typeof s.net === "boolean" ? s.net : d.net,
+			gpu: typeof s.gpu === "boolean" ? s.gpu : d.gpu,
 			keep: typeof s.keep === "boolean" ? s.keep : d.keep,
 			theme: THEME_CHOICES.includes(s.theme as ThemeChoice) ? (s.theme as ThemeChoice) : d.theme,
 			autoSuspend: autoSuspendChoice(s),
@@ -112,9 +118,9 @@ const CONSOLE_READY = "(kwcons)";
 const WISP = "wss://wisp.deglitch.com/";
 const NET_OFF = new URLSearchParams(location.search).get("net") === "0";
 const WAYLAND_OFF = new URLSearchParams(location.search).get("wayland") === "0";
-// Guest GL through kwgpu and unkernel's renderer (virgl.wasm on WebGL2),
-// served by the dev server only (vite.config.ts): ?gpu=1, for the tests.
-const GPU = import.meta.env.DEV && new URLSearchParams(location.search).get("gpu") === "1";
+// Guest GL through kwgpu and unkernel's renderer (virgl.mjs and virgl.wasm,
+// on WebGL2): Settings, or ?gpu=1 for one load (the tests).
+const GPU_ON = new URLSearchParams(location.search).get("gpu") === "1";
 
 const $ = (id: string) => document.getElementById(id)!;
 const dot = $("dot");
@@ -154,9 +160,10 @@ function deferred() {
 let userSpace = deferred();
 // User space runs on this boot (its first output, or a resume).
 let up = false;
-// The running kernel has the data disk, and the network.
+// The running kernel has the data disk, the network, and the GPU.
 let bootOwned = false;
 let bootNet = false;
+let bootGpu = false;
 // Worth keeping when the tab is hidden: typed into since it booted, or resumed.
 let interacted = false;
 // A deploy replaced the site under this tab (siteUpdated()).
@@ -325,8 +332,9 @@ async function boot(resume = false, note = "") {
 		pageNote(note);
 	setStatus("Downloading");
 	const t0 = performance.now();
-	const { kernel, root } = await images();
-	const platform = webPlatform(kernel, GPU ? { module: new URL("virgl.mjs", location.href) } : undefined);
+	const { kernel, root, renderer } = await images();
+	const gpu = settings.gpu || GPU_ON;
+	const platform = webPlatform(kernel, gpu ? { module: renderer } : undefined);
 	const had = diskOwned;
 	const owned = settings.keep && await ownDataDisk();
 	const net = settings.net && !NET_OFF;
@@ -338,7 +346,7 @@ async function boot(resume = false, note = "") {
 	let snap: KernelSnapshot | null = null;
 	if (diskOwned) {
 		const saved = resume ? await sessionInfo().catch(() => null) : null;
-		const plan = resumePlan(saved, { owned, memoryMiB: settings.mem, net });
+		const plan = resumePlan(saved, { owned, memoryMiB: settings.mem, net, gpu });
 		if (plan.resume) {
 			meta = saved;
 			snap = await loadSession().catch((e: unknown) => {
@@ -356,10 +364,12 @@ async function boot(resume = false, note = "") {
 	// A load of the default machine whose data disk was never made starts
 	// from the deploy's snapshot (instant.ts), on a disk made from the
 	// snapshot's: a saved session wins, and a disk that exists fits no
-	// shipped snapshot. Once the disk exists this is not tried again.
+	// shipped snapshot. Once the disk exists this is not tried again. The
+	// snapshot's machine has no GPU (scripts/mkinstant.ts): with one this
+	// boots cold, and the saved session takes over from then on.
 	let instant: Awaited<ReturnType<typeof loadInstant>> | null = null;
 	const im = instantManifest(await buildInfo);
-	if (resume && !snap && owned && im && net === im.net && settings.mem === im.memoryMiB &&
+	if (resume && !snap && owned && !gpu && im && net === im.net && settings.mem === im.memoryMiB &&
 	    im.dataDiskSize === DATA_DISK_SIZE &&
 	    !(await dataDiskInfo({ name: DATA_DISK, backend: "opfs" }).catch(() => ({ exists: true }))).exists) {
 		setStatus("Downloading the snapshot");
@@ -414,7 +424,7 @@ async function boot(resume = false, note = "") {
 		vm = await createKernelOn(platform, {
 			kernel,
 			worker: true,
-			...(GPU ? { gl: true, gpu: true } : {}),
+			...(gpu ? { gl: true, gpu: true } : {}),
 			disks: [
 				{ kind: "http", url: root.href, readOnly: true },
 				...(owned ? [{
@@ -476,6 +486,7 @@ async function boot(resume = false, note = "") {
 	}
 	bootOwned = owned;
 	bootNet = net;
+	bootGpu = gpu;
 	// A resize while the kernel downloaded and started is not lost.
 	vm.resize(term.cols, term.rows);
 	terminals.update();
@@ -581,7 +592,7 @@ function suspend(): Promise<"held" | "stopped"> {
 	const heldP = new Promise<"held">((r) => { held = () => r("held"); });
 	const p = k.snapshot({
 		commit: async (snap, signal) => {
-			meta = await saveSession(snap, { net: bootNet, screen: screen.text(), terminals: terminals.saved(), shown: terminals.currentTerminal() }, signal);
+			meta = await saveSession(snap, { net: bootNet, gpu: bootGpu, screen: screen.text(), terminals: terminals.saved(), shown: terminals.currentTerminal() }, signal);
 			// Given up after it was stored (the commit's timeout): the
 			// machine runs on past it, so it must not resume.
 			if (signal.aborted)
@@ -1003,6 +1014,7 @@ setupSystemPanel(() => vm, () => terminals.focus());
 const settingsDialog = $("settings") as HTMLDialogElement;
 const setMem = $("set-mem") as HTMLSelectElement;
 const setNet = $("set-net") as HTMLInputElement;
+const setGpu = $("set-gpu") as HTMLInputElement;
 const setKeep = $("set-keep") as HTMLInputElement;
 const setThemeSel = $("set-theme") as HTMLSelectElement;
 const setAuto = $("set-auto") as HTMLInputElement;
@@ -1029,6 +1041,7 @@ $("settings-open").addEventListener("click", () => {
 	setThemeSel.value = settings.theme;
 	setMem.value = String(settings.mem);
 	setNet.checked = settings.net;
+	setGpu.checked = settings.gpu;
 	setKeep.checked = settings.keep;
 	setAuto.checked = autoSuspendDelay(settings.autoSuspend, MOBILE) !== null;
 	setAskLeave.checked = settings.askLeave;
@@ -1043,11 +1056,11 @@ settingsDialog.addEventListener("close", async () => {
 		return;
 	if (saving) {
 		// Kept for the next boot; a session being saved now will not match.
-		saveSettings({ ...settings, mem: Number(setMem.value), net: setNet.checked, keep: setKeep.checked });
+		saveSettings({ ...settings, mem: Number(setMem.value), net: setNet.checked, gpu: setGpu.checked, keep: setKeep.checked });
 		return;
 	}
 	// The boot deletes a saved session (a suspended one too).
-	settings = { ...settings, mem: Number(setMem.value), net: setNet.checked, keep: setKeep.checked };
+	settings = { ...settings, mem: Number(setMem.value), net: setNet.checked, gpu: setGpu.checked, keep: setKeep.checked };
 	saveSettings(settings);
 	setBusy(true);
 	await stopKernel("settings changed");

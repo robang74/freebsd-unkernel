@@ -38,13 +38,31 @@ const files: Record<string, string> = {
 };
 const INSTANT = process.env.FBSD_INSTANT;
 // unkernel's GL renderer (virglrenderer for WebGL2: virgl.mjs and
-// virgl.wasm from unkernel's gl/wasm/build.sh), for the dev server's
-// ?gpu=1 only (main.ts): not in a build.
+// virgl.wasm, scripts/mkvirgl.sh), for GPU acceleration (main.ts): served
+// and copied into a build as they are (deploy-pages.sh moves them into a
+// directory named by their hash).
 const GL = process.env.FBSD_GL ?? `${W}/gl-wasm`;
-const devFiles: Record<string, string> = {
+const glFiles: Record<string, string> = {
 	"/virgl.mjs": `${GL}/virgl.mjs`,
 	"/virgl.wasm": `${GL}/virgl.wasm`,
 };
+// Our package repository (scripts/mkpkgrepo.sh), served under /pkg/ as a
+// deploy publishes it (the guest's /etc/pkg/unkernel.conf names the
+// site's; the tests copy it into the guest from here). Not in a build:
+// deploy-pages.sh checks it and adds it.
+const PKG = path.resolve(process.env.FBSD_PKGREPO ?? `${W}/pkgrepo`);
+function pkgFile(url: string): string | undefined {
+	if (!url.startsWith("/pkg/"))
+		return undefined;
+	let rel: string;
+	try {
+		rel = decodeURIComponent(url.slice(1));
+	} catch {
+		return undefined;
+	}
+	const file = path.resolve(PKG, rel);
+	return file.startsWith(PKG + path.sep) && !rel.split("/").includes("..") ? file : undefined;
+}
 
 function wlandLib(): string {
 	const revFile = `${W}/distro/wlandr.rev`;
@@ -119,11 +137,12 @@ function images(): Plugin {
 					res.end(buildJson());
 					return;
 				}
-				const file = files[url] ?? devFiles[url] ?? instantFile(url);
+				const file = files[url] ?? glFiles[url] ?? instantFile(url) ?? pkgFile(url);
 				if (!file) return next();
-				if (!existsSync(file)) {
+				if (!existsSync(file) || !statSync(file).isFile()) {
 					res.statusCode = 404;
-					res.end(`${file} not found: run scripts/kbuild.sh and scripts/kboot.sh, and scripts/mkdistro.sh`);
+					res.end(`${file} not found: run scripts/kbuild.sh and scripts/kboot.sh, scripts/mkdistro.sh, ` +
+					    "scripts/mkvirgl.sh and scripts/mkpkgrepo.sh");
 					return;
 				}
 				const st = statSync(file);
@@ -153,7 +172,9 @@ function images(): Plugin {
 		},
 		closeBundle() {
 			mkdirSync(outDir, { recursive: true });
-			for (const [url, file] of Object.entries(files)) {
+			for (const [url, file] of Object.entries({ ...files, ...glFiles })) {
+				if (!existsSync(file))
+					throw new Error(`${file} not found: run scripts/mkvirgl.sh`);
 				const out = path.join(outDir, url);
 				if (url.endsWith(".wasm")) execFileSync(STRIP, ["--strip-debug", "-o", out, file]);
 				else copyFileSync(file, out);

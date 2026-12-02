@@ -69,6 +69,19 @@ site "$T/old" '{"files":{}}' kernel-0123456789abcdef.wasm notes.log
 site "$T/h" '{"files":{}}'
 check "no list: hashed only" 'carry "$T/old" "$T/h" && [ -f "$T/h/kernel-0123456789abcdef.wasm" ] && [ ! -e "$T/h/notes.log" ]'
 
+# The renderer's directory and the package repository, with pkg's names.
+P='pkg/FreeBSD:16:aarch64'
+site "$T/r" '{"files":{}}'
+mkdir -p "$T/r/gl-0123456789abcdef" "$T/r/$P/All/Hashed"
+for f in gl-0123456789abcdef/virgl.wasm "$P/meta.conf" "$P/All/Hashed/libdrm-2.4.134_1,1~2\$f8jpjxq7.pkg"; do echo "$f" > "$T/r/$f"; done
+site "$T/s" '{"files":{}}'
+mkdir -p "$T/s/$P" && echo new > "$T/s/$P/meta.conf"
+check "renderer and packages" 'carry - "$T/r" && carry "$T/r" "$T/s" &&
+    [ -f "$T/s/gl-0123456789abcdef/virgl.wasm" ] && [ -f "$T/s/$P/All/Hashed/libdrm-2.4.134_1,1~2\$f8jpjxq7.pkg" ] &&
+    [ "$(cat "$T/s/$P/meta.conf")" = new ]'
+site "$T/pbad" '{"shipped":["pkg/FreeBSD:16:aarch64/../../x","gl-x/virgl.wasm"]}'
+check "bad package path" '! carry "$T/pbad" "$T/d" && grep -q "bad file name" "$T/out"'
+
 site "$T/e" '{"files":{}}' kernel-e.wasm
 check "first deploy" 'carry - "$T/e" && [ "$(shipped "$T/e")" = kernel-e.wasm ] &&
     [ "$(ls "$T/e" | wc -l | tr -d " ")" = 5 ]'

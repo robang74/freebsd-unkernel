@@ -26,26 +26,28 @@ async function check(name: string, fn: () => void | Promise<void>) {
 const snap = { fingerprint: "abc123", memory: new Uint8Array(1024 * 1048576), ttys: [{ id: "s1" }, { id: "s3" }] } as unknown as KernelSnapshot;
 
 await check("record", () => {
-	const m = sessionMeta(snap, 42, { net: true, screen: "x", terminals: [{ n: 3, id: "s3" }, { n: 1, id: "s1" }, { n: 2, id: "gone" }], shown: 2 }, 7);
-	assert.deepEqual(m, { saved: 7, fingerprint: "abc123", memoryMiB: 1024, net: true, bytes: 42, screen: "x",
+	const m = sessionMeta(snap, 42, { net: true, gpu: true, screen: "x", terminals: [{ n: 3, id: "s3" }, { n: 1, id: "s1" }, { n: 2, id: "gone" }], shown: 2 }, 7);
+	assert.deepEqual(m, { saved: 7, fingerprint: "abc123", memoryMiB: 1024, net: true, gpu: true, bytes: 42, screen: "x",
 	    terminals: [{ n: 1, id: "s1" }, { n: 3, id: "s3" }], shown: 0 });
-	assert.equal(sessionMeta(snap, 1, { net: false, screen: "", terminals: [{ n: 3, id: "s3" }], shown: 3 }).shown, 3);
+	assert.equal(sessionMeta(snap, 1, { net: false, gpu: false, screen: "", terminals: [{ n: 3, id: "s3" }], shown: 3 }).shown, 3);
 	assert.deepEqual(savedTerminals([{ n: 1, id: "s1" }], undefined), []);
 	assert.deepEqual(checkMeta(JSON.parse(JSON.stringify(m))), m);
+	// A record from a page without the GPU setting had no GPU.
+	assert.equal(checkMeta(JSON.parse(JSON.stringify({ ...m, gpu: undefined })))?.gpu, false);
 });
 
 await check("record shape", () => {
-	const m = sessionMeta(snap, 42, { net: true, screen: "", terminals: [{ n: 1, id: "s1" }], shown: 1 });
+	const m = sessionMeta(snap, 42, { net: true, gpu: false, screen: "", terminals: [{ n: 1, id: "s1" }], shown: 1 });
 	for (const bad of [null, 3, "x", { ...m, saved: "1" }, { ...m, terminals: "t" }, { ...m, terminals: [{ n: 0, id: "a" }] },
 	    { ...m, terminals: [{ n: 10, id: "a" }] }, { ...m, terminals: [{ n: 1, id: "" }] }, { ...m, terminals: [{ n: 1, id: "a" }, { n: 1, id: "b" }] },
-	    { ...m, net: undefined }, { ...m, shown: 10 }, { ...m, shown: 1.5 }, { ...m, bytes: Infinity },
+	    { ...m, net: undefined }, { ...m, gpu: "yes" }, { ...m, shown: 10 }, { ...m, shown: 1.5 }, { ...m, bytes: Infinity },
 	    { ...m, screen: "x".repeat(65537) }])
 		assert.equal(checkMeta(bad), null, JSON.stringify(bad));
 });
 
 await check("resume plan", () => {
-	const m = sessionMeta(snap, 1, { net: true, screen: "", terminals: [], shown: 0 });
-	const here = { owned: true, memoryMiB: 1024, net: true };
+	const m = sessionMeta(snap, 1, { net: true, gpu: false, screen: "", terminals: [], shown: 0 });
+	const here = { owned: true, memoryMiB: 1024, net: true, gpu: false };
 	assert.deepEqual(resumePlan(m, here), { resume: true, discard: null });
 	assert.deepEqual(resumePlan(null, here), { resume: false, discard: null });
 	// Another tab has the data disk: the record is that tab's.
@@ -53,6 +55,9 @@ await check("resume plan", () => {
 	assert.match(resumePlan(m, { ...here, memoryMiB: 2048 }).discard ?? "", /1024 MB of memory/);
 	assert.match(resumePlan(m, { ...here, net: false }).discard ?? "", /network on/);
 	assert.equal(resumePlan(m, { ...here, net: false }).resume, false);
+	// A snapshot restores onto the machine it was taken on: GPU or none.
+	assert.match(resumePlan(m, { ...here, gpu: true }).discard ?? "", /GPU acceleration off/);
+	assert.equal(resumePlan({ ...m, gpu: true }, here).resume, false);
 });
 
 await check("screen tail", () => {

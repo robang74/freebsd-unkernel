@@ -4,36 +4,52 @@
 // Mesa's virgl driver on kwgpu's render node (PLAN.md section 3.13, part
 // G2), in headless Chromium with WebGL2 from SwiftShader and unkernel's
 // renderer (virgl.wasm; the page's ?gpu=1). scripts/test-kwgpu-mesa.sh
-// serves the page and runs this. Mesa comes from the local repository of
-// scripts/mkpkgcache.sh (libdrm with distro/patches/libdrm), so no
-// network is used:
-//   * libdrm is ours; `eglinfo -B -p surfaceless` with no GALLIUM_DRIVER
+// serves the page and runs this. No network is used: Mesa comes from the
+// local repository of scripts/mkpkgcache.sh (FreeBSD's packages, libdrm
+// too), and our repository (scripts/mkpkgrepo.sh, libdrm with
+// distro/patches/libdrm) from the page's server at pkg/<ABI>/, copied
+// into the guest and read through the image's /etc/pkg/unkernel.conf with
+// a file:// url in place of the site's:
+//   * our repository's catalog altered after signing is refused, and so is
+//     its package altered (the same size);
+//   * installing Mesa takes libdrm from our repository, by its priority;
+//     the image's key checks it;
+//   * `eglinfo -B -p surfaceless` with no GALLIUM_DRIVER
 //     names virgl (without -p eglinfo tries every platform, and the
 //     result of each is logged, not checked);
 //   * glread (tests/gl/glread.c) passes on virgl, and fails when told to
 //     expect another colour;
 //   * a snapshot while `glread -h` holds its context is refused and names
 //     virtio-gpu; after it exits one is taken;
-//   * with the node removed eglinfo names llvmpipe, not virgl.
+//   * with the node removed eglinfo names llvmpipe, not virgl;
+//   * a guest that has FreeBSD's libdrm: what `pkg upgrade` and
+//     `pkg install -f` do is logged ("libdrm after ..."), and
+//     `pkg install -f -r unkernel libdrm` switches it to ours.
 // The ioctls glread makes and those that fail are logged ("ioctls ...",
 // from truss), and the page's console errors are counted ("console ...").
-// With LIBDRM (a libdrm.so.2 for the guest) the virgl checks run with it
-// first in the library path: the must-fail run for the official library.
-//   node tests/kwgpu-mesa-browser.mjs URL SHOTS-PREFIX REPO-TAR GLREAD [LIBDRM]
-// (PW: playwright-core's directory)
+// With NOREPO=1 our repository is turned off (enabled: no, as a user
+// would): Mesa gets FreeBSD's libdrm and the virgl checks fail (the
+// must-fail run).
+//   node tests/kwgpu-mesa-browser.mjs URL SHOTS-PREFIX REPO-TAR GLREAD "PKG-FILE ..."
+// (PW: playwright-core's directory; PKG-FILEs relative to pkg/<ABI>/)
 import { createReadStream, readFileSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 
 const { chromium } = createRequire(`${process.env.PW}/`)("playwright-core");
-const [url, shots, repoTar, glreadBin, libdrm] = process.argv.slice(2);
+const [url, shots, repoTar, glreadBin, pkgFiles] = process.argv.slice(2);
+const NOREPO = process.env.NOREPO === "1";
+const ABI = "FreeBSD:16:aarch64";
+const OURS = "/var/cache/unkernel";
 const BOOT_MS = 240_000;
 const INSTALL_MS = 60 * 60_000;
 const REPO = "/var/cache/wlapps";
 const PKG = `pkg -o REPOS_DIR=${REPO}.conf -o ASSUME_ALWAYS_YES=yes`;
-// The environment of the GL commands: no GALLIUM_DRIVER, and the library
-// under test first when there is one.
-const ENV = `env -u GALLIUM_DRIVER EGL_PLATFORM=surfaceless${libdrm ? " LD_LIBRARY_PATH=/tmp/libdrm" : ""}`;
+// The environment of the GL commands: no GALLIUM_DRIVER.
+const ENV = "env -u GALLIUM_DRIVER EGL_PLATFORM=surfaceless";
+// The image's entry for our repository, reading DIR: "sed ... > FILE".
+const ourConf = (dir, enabled = true) => `sed -e 's|^\\( *url:\\).*|\\1 "file://${dir}",|'` +
+    `${enabled ? "" : " -e 's|enabled: yes|enabled: no|'"} /etc/pkg/unkernel.conf`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let failed = 0;
 const ok = (name) => console.log(`${name} ok`);
@@ -125,12 +141,28 @@ try {
 	const put = await guest("cat > /tmp/glread && chmod 755 /tmp/glread", readFileSync(glreadBin));
 	if (!/^0 /.test(put))
 		throw new Error(`copying glread: ${put}`);
-	if (libdrm) {
-		const l = await guest("mkdir -p /tmp/libdrm && cat > /tmp/libdrm/libdrm.so.2", readFileSync(libdrm));
-		if (!/^0 /.test(l))
-			throw new Error(`copying ${libdrm}: ${l}`);
-		console.log(`libdrm under test: ${libdrm}`);
-	}
+	// Our repository, from the page's server, as a guest would fetch it.
+	const files = pkgFiles.split(" ").filter((f) => f);
+	const cp = await page.evaluate(async ([files, abi, dir]) => {
+		for (const f of files) {
+			const r = await fetch(new URL(`pkg/${abi}/${f}`, location.href));
+			if (!r.ok)
+				return `${f}: HTTP ${r.status}`;
+			// The path as an argument: pkg's file names have "$" in them.
+			const x = await globalThis.fbsd.kernel().exec("sh", ["-c", 'mkdir -p "$(dirname "$1")" && cat > "$1"', "sh", `${dir}/${f}`],
+			    { input: new Uint8Array(await r.arrayBuffer()) });
+			if (x.exitCode !== 0)
+				return `${f}: ${x.stdout}${x.stderr}`;
+		}
+		return "ok";
+	}, [files, ABI, OURS]);
+	if (cp !== "ok")
+		throw new Error(`copying our repository: ${cp}`);
+	const conf = await guest(`test -f /usr/share/keys/unkernel/pkg.pub && ${ourConf(OURS, !NOREPO)} > ${REPO}.conf/unkernel.conf && ` +
+	    `cat ${REPO}.conf/unkernel.conf`);
+	if (!/^0 /.test(conf))
+		throw new Error(`the image's /etc/pkg/unkernel.conf or key: ${conf}`);
+	console.log(`our repository: ${files.length} files${NOREPO ? ", turned off (NOREPO)" : ""}`);
 
 	await page.click("#tab-new");
 	await page.waitForFunction(() => (document.querySelector("#term-1 .xterm-rows")?.textContent ?? "").includes("#"), null, { timeout: 90_000 });
@@ -139,14 +171,41 @@ try {
 	    `pkg add ${REPO}/All/Hashed/pkg-[0-9]*.pkg > /tmp/pkg-pkg.log 2>&1`, "pkg-pkg", INSTALL_MS);
 	if (st !== 0)
 		throw new Error(`bootstrapping pkg: status ${st}: ${await guest("tail -5 /tmp/pkg-pkg.log")}`);
+	if (!NOREPO) {
+		// Altered after signing: the catalog (data.pkg, what pkg reads)
+		// with one description changed, and the package with one byte
+		// changed. pkg update drops a repository whose signature fails and
+		// still exits 0, so the catalog's absence is what is checked.
+		const bad = (name) => `rm -rf ${OURS}-${name} ${OURS}-${name}.conf && cp -R ${OURS} ${OURS}-${name} && ` +
+		    `mkdir ${OURS}-${name}.conf && ${ourConf(`${OURS}-${name}`)} > ${OURS}-${name}.conf/unkernel.conf`;
+		const PB = (name) => `pkg -o REPOS_DIR=${OURS}-${name}.conf -o ASSUME_ALWAYS_YES=yes`;
+		const c = await guest(`${bad("cat")} && cd ${OURS}-cat && mkdir t && tar -xf data.pkg -C t && ` +
+		    "sed -i '' 's/\"comment\":\"/\"comment\":\"X/' t/data && tar --zstd -cf data.pkg -C t signature data && " +
+		    `{ ${PB("cat")} update -f 2>&1; echo "rquery: $(${PB("cat")} rquery -r unkernel %n libdrm 2>&1)"; }`);
+		console.log(`tampered catalog: ${c.replace(/\s+/g, " ").slice(-300)}`);
+		check(/signature/i.test(c) && !/rquery: libdrm/.test(c),
+		    "a tampered catalog is refused", c.slice(0, 400));
+		// The same copy fetches before the change, so the refusal is the
+		// changed byte's, not a missing file's.
+		const p = await guest(`${bad("pkg")} && f=$(echo ${OURS}-pkg/All/Hashed/libdrm-*.pkg) && ` +
+		    `${PB("pkg")} update -f > /dev/null 2>&1 && ${PB("pkg")} fetch -y -r unkernel -o /tmp/goodpkg libdrm > /dev/null 2>&1 && ` +
+		    "echo unchanged-fetched && cp \"$f\" /tmp/pkg.orig && " +
+		    "n=$(stat -f %z \"$f\") && printf X | dd of=\"$f\" bs=1 seek=$((n / 2)) conv=notrunc 2>/dev/null && " +
+		    "! cmp -s \"$f\" /tmp/pkg.orig && echo changed && " +
+		    `rm -rf /var/cache/pkg/* && ${PB("pkg")} fetch -y -r unkernel -o /tmp/badpkg libdrm 2>&1; echo "status $?"`);
+		console.log(`tampered package: ${p.replace(/\s+/g, " ").slice(-300)}`);
+		check(/unchanged-fetched/.test(p) && /changed/.test(p) && /checksum/i.test(p) && !/status 0$/m.test(p.trim()), "a tampered package is refused", p.slice(0, 400));
+	}
 	st = await shell(`${PKG} install mesa-dri mesa-demos > /tmp/pkg-mesa.log 2>&1`, "pkg-mesa", INSTALL_MS);
 	console.log(`time install mesa ${((Date.now() - t0) / 1000).toFixed(1)} s`);
 	if (st !== 0)
 		throw new Error(`pkg install mesa-dri mesa-demos: status ${st}: ${await guest("tail -8 /tmp/pkg-mesa.log")}`);
 	ok("mesa installed");
-	// Ours (mklibdrm.sh's annotation), with its files as packed.
-	const v = (await guest("pkg query %v libdrm; pkg annotate -S libdrm kwgpu-libdrm; pkg check -s libdrm && echo sums-ok")).slice(2).trim();
-	check(/distro\/patches\/libdrm/.test(v) && /sums-ok/.test(v), `libdrm ${v.split("\n")[0]} is ours`, v);
+	// Ours (mklibdrm.sh's annotation), from our repository, with its files
+	// as packed.
+	const v = (await guest("pkg query %v libdrm; pkg annotate -S libdrm repository; pkg annotate -S libdrm kwgpu-libdrm; " +
+	    "pkg check -s libdrm && echo sums-ok")).slice(2).trim();
+	check(/repository.*\bunkernel\s*$/m.test(v) && /distro\/patches\/libdrm/.test(v) && /sums-ok/.test(v), `libdrm ${v.split("\n")[0]} is ours`, v);
 
 	// eglinfo names virgl, chosen by the loader (no GALLIUM_DRIVER).
 	const info = await guest(`${ENV} eglinfo -B -p surfaceless 2>&1`);
@@ -202,6 +261,23 @@ try {
 	const sw = await guest(`${ENV} eglinfo -B -p surfaceless 2>&1`);
 	console.log(`eglinfo without the node: ${renderer(sw)}`);
 	check(/renderer: llvmpipe/.test(sw) && !/renderer: virgl/.test(sw), "without the node eglinfo names llvmpipe", sw.slice(0, 400));
+
+	if (!NOREPO) {
+		// A guest that installed FreeBSD's libdrm before our repository
+		// was there (pkg.conf's CONSERVATIVE_UPGRADE keeps a package on
+		// the repository it came from).
+		const where = async () => (await guest("pkg query %v libdrm; pkg annotate -S libdrm repository")).slice(2).replace(/\s+/g, " ").trim();
+		await guest(`${PKG} install -f -r wlapps libdrm > /dev/null 2>&1`);
+		console.log(`libdrm after install -f -r wlapps: ${await where()}`);
+		await guest(`${PKG} upgrade > /dev/null 2>&1`);
+		console.log(`libdrm after upgrade: ${await where()}`);
+		await guest(`${PKG} install -f libdrm > /dev/null 2>&1`);
+		console.log(`libdrm after install -f: ${await where()}`);
+		await guest(`${PKG} install -f -r wlapps libdrm > /dev/null 2>&1; ${PKG} install -f -r unkernel libdrm > /dev/null 2>&1`);
+		const w = await where();
+		console.log(`libdrm after install -f -r unkernel: ${w}`);
+		check(/repository.*\bunkernel$/.test(w), "install -f -r unkernel switches FreeBSD's libdrm to ours", w);
+	}
 } catch (e) {
 	fail("kwgpu-mesa", e?.stack ?? e);
 	await page.screenshot({ path: `${shots}-failed.png` }).catch(() => {});

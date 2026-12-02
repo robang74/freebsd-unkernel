@@ -1,0 +1,125 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-2-Clause
+# Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com>
+#
+# Our package repository (PLAN.md section 3.13, part G), served beside the
+# boot page (scripts/deploy-pages.sh; the dev server for the tests) for the
+# image's distro/etc/pkg/unkernel.conf, whose priority is above
+# FreeBSD-ports': pkg takes libdrm from it and everything else from
+# FreeBSD's mirrors. The priority makes it authoritative for every name its
+# catalog lists, so the catalog lists libdrm alone.
+# On the build host FreeBSD's current libdrm for the image's ABI is fetched,
+# scripts/mklibdrm.sh rebuilds it with distro/patches/libdrm one port
+# revision up, and `pkg repo --hash` makes the catalog (the package's file
+# name carries its hash, so two deploys' packages never share a name).
+# The catalog is signed with the RSA key at PKG_SIGNING_KEY (default
+# ~/.config/freebsd-unkernel/pkg-signing.key on this machine; made here,
+# mode 0600, when it and the public half are both absent; never in git).
+# The key reaches the build host only as the stdin of `pkg repo` and is not
+# written there; the build host is trusted with it while pkg runs (TODO.md). Its public half, distro/usr/share/keys/unkernel/pkg.pub,
+# is in the image; a key whose public half differs is refused. The build
+# host's pkg then checks the result as a guest would (the image's entry
+# with a file:// url): the signature, one package, libdrm, ours, fetched
+# with its checksum; here scripts/pkgrepo-verify.ts checks it as
+# deploy-pages.sh does before publishing it.
+#   scripts/mkpkgrepo.sh   -> .../pkgrepo/pkg/FreeBSD:16:aarch64/
+# Environment: KB_HOST, KB_SSH_KEY as for kbuild.sh, PKG_SIGNING_KEY
+# (scripts/local.env). Needs mkworld.sh's world and the build host's
+# /usr/ports at the catalog's libdrm version (mklibdrm.sh).
+set -eu
+TOP=$(cd "$(dirname "$0")/.." && pwd)
+W=/Volumes/Optaine/fbsd-unkernel
+ABI=FreeBSD:16:aarch64
+OUT=$W/pkgrepo/pkg/$ABI
+LOG=$W/logs/mkpkgrepo.log
+PUB=$TOP/distro/usr/share/keys/unkernel/pkg.pub
+[ ! -f "$TOP/scripts/local.env" ] || . "$TOP/scripts/local.env"
+: "${KB_HOST:?set KB_HOST (scripts/local.env)}"
+KEY=${PKG_SIGNING_KEY:-$HOME/.config/freebsd-unkernel/pkg-signing.key}
+SSH="ssh -o BatchMode=yes${KB_SSH_KEY:+ -i $KB_SSH_KEY -o IdentitiesOnly=yes}"
+die() { echo "mkpkgrepo: $*" >&2; exit 1; }
+mkdir -p "$W/logs"
+
+if [ ! -e "$KEY" ]; then
+	[ ! -e "$PUB" ] || die "no $KEY, but $PUB exists: set PKG_SIGNING_KEY to its private half"
+	mkdir -p "$(dirname "$KEY")"
+	(umask 077 && openssl genrsa -out "$KEY" 4096 2>/dev/null)
+	chmod 600 "$KEY"
+	openssl rsa -in "$KEY" -pubout -out "$PUB" 2>/dev/null
+	echo "mkpkgrepo: made the signing key $KEY; commit $PUB" >&2
+fi
+case $(stat -f %Lp "$KEY") in 400|600) ;; *) die "$KEY is readable by others: chmod 600 it" ;; esac
+[ -f "$PUB" ] || die "no $PUB, the public half of $KEY: make it with openssl rsa -pubout"
+[ "$(openssl rsa -in "$KEY" -pubout 2>/dev/null)" = "$(cat "$PUB")" ] ||
+    die "$KEY is not the private half of $PUB"
+
+$SSH "$KB_HOST" mkdir -p fbsd-unkernel/libdrm
+rsync -a -e "$SSH" "$TOP/scripts/mklibdrm.sh" "$KB_HOST:fbsd-unkernel/libdrm/"
+rsync -a --delete -e "$SSH" "$TOP/distro/patches/libdrm/" \
+    "$KB_HOST:fbsd-unkernel/libdrm/patches/"
+
+# The build host's shell is tcsh: scripts go through sh -s.
+# 1. libdrm, FreeBSD's and ours.
+if ! $SSH "$KB_HOST" sh -s > "$LOG" 2>&1 <<'EOT'
+set -eu
+B=$HOME/fbsd-unkernel/pkgrepo
+sudo rm -rf "$B"
+mkdir -p "$B/repos" "$B/official" "$B/repo/All"
+sudo mkdir -p "$B/db" "$B/cache"
+cat > "$B/repos/FreeBSD.conf" <<'EOR'
+FreeBSD-ports: {
+  url: "https://pkg.FreeBSD.org/${ABI}/latest",
+  mirror_type: "none",
+  signature_type: "fingerprints",
+  fingerprints: "/usr/share/keys/pkg",
+  enabled: yes
+}
+EOR
+P="sudo pkg-static -o ABI=FreeBSD:16:aarch64 -o IGNORE_OSVERSION=yes \
+    -o PKG_DBDIR=$B/db -o PKG_CACHEDIR=$B/cache -o REPOS_DIR=$B/repos"
+$P update -f
+$P fetch -y -o "$B/official" libdrm
+sudo chown -R "$(id -u)" "$B/official"
+f=$(find "$B/official" -name 'libdrm-[0-9]*.pkg')
+[ "$(echo "$f" | wc -w)" -eq 1 ] || { echo "mkpkgrepo: not one libdrm package: $f" >&2; exit 1; }
+sh "$HOME/fbsd-unkernel/libdrm/mklibdrm.sh" "$f" \
+    "$HOME/fbsd-unkernel/libdrm/patches" "$B/repo/All"
+[ "$(find "$B/repo" -type f | wc -l)" -eq 1 ] ||
+    { echo "mkpkgrepo: the repository has more than libdrm" >&2; exit 1; }
+EOT
+then
+	tail -5 "$LOG" >&2
+	die "building libdrm failed ($LOG)"
+fi
+# 2. The catalog, signed: the key is pkg repo's stdin (no core file).
+$SSH "$KB_HOST" sh -c "'ulimit -c 0 && exec pkg-static repo --hash fbsd-unkernel/pkgrepo/repo rsa:/dev/stdin'" \
+    < "$KEY" >> "$LOG" 2>&1 || die "pkg repo failed ($LOG)"
+# 3. The build host's pkg reads it through the image's entry.
+rsync -a -e "$SSH" "$TOP/distro/etc/pkg/unkernel.conf" "$PUB" \
+    "$KB_HOST:fbsd-unkernel/pkgrepo/"
+if ! $SSH "$KB_HOST" sh -s >> "$LOG" 2>&1 <<'EOT'
+set -eu
+B=$HOME/fbsd-unkernel/pkgrepo
+mkdir -p "$B/vrepos"
+sudo mkdir -p "$B/vdb" "$B/vcache"
+sed -e "s|^\( *url:\).*|\1 \"file://$B/repo\",|" \
+    -e "s|^\( *pubkey:\).*|\1 \"$B/pkg.pub\",|" "$B/unkernel.conf" > "$B/vrepos/unkernel.conf"
+V="sudo pkg-static -o ABI=FreeBSD:16:aarch64 -o IGNORE_OSVERSION=yes \
+    -o PKG_DBDIR=$B/vdb -o PKG_CACHEDIR=$B/vcache -o REPOS_DIR=$B/vrepos"
+# pkg update succeeds after dropping a repository whose signature fails:
+# the catalog must be there afterwards.
+$V update -f
+[ "$($V rquery -r unkernel %n)" = libdrm ] ||
+    { echo "mkpkgrepo: the catalog is not libdrm alone" >&2; exit 1; }
+$V rquery -r unkernel %At libdrm | grep -qx kwgpu-libdrm ||
+    { echo "mkpkgrepo: the catalog's libdrm is not ours" >&2; exit 1; }
+$V fetch -y -r unkernel -o "$B/vout" libdrm
+echo "mkpkgrepo: pkg accepts it"
+EOT
+then
+	tail -5 "$LOG" >&2
+	die "the build host's pkg refuses the repository ($LOG)"
+fi
+mkdir -p "$OUT"
+rsync -a --delete -e "$SSH" "$KB_HOST:fbsd-unkernel/pkgrepo/repo/" "$OUT/"
+node "$TOP/scripts/pkgrepo-verify.ts" "$OUT" "$PUB"

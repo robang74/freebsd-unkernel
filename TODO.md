@@ -520,20 +520,35 @@
   virglrenderer (tested there with Mesa 25.0), and that the package's
   vtest winsys works is read from Mesa's `meson.build`, not from a run.
   G0 settles both; G1 does not start before it.
-- [Medium] `distro/patches/libdrm` (part G2) delivery to the live site.
-  The owner decided: a small pkg repository of ours served beside the
-  page, holding only our libdrm, configured in the image with a higher
-  priority than FreeBSD's, so `pkg install` and `pkg upgrade` take our
-  libdrm and everything else from FreeBSD's mirrors (PLAN.md 3.13). To
-  build: the repository's contents (`mklibdrm.sh`'s package, a `pkg repo`
-  catalog listing libdrm alone) in `deploy-pages.sh` and the dev server;
-  its signing key (ours; the public half in the image); the image's
-  `/usr/local/etc/pkg/repos/` entry with its priority; keeping ours one
-  port revision ahead when FreeBSD's libdrm moves. Confirm on a guest
-  what a guest that already has FreeBSD's libdrm needs (pkg.conf's
-  `CONSERVATIVE_UPGRADE` keeps a package on the repository it came from;
-  `pkg install -f libdrm` should switch it). Offer the patch to libdrm and
-  to graphics/libdrm.
+- [Medium] `scripts/mkpkgrepo.sh` (part G2) our libdrm must stay one port
+  revision above FreeBSD's: when FreeBSD's libdrm moves, run
+  `mkpkgrepo.sh` (it needs mkworld.sh's world and the build host's
+  /usr/ports at the catalog's libdrm version) and deploy, or guests
+  installing Mesa get a libdrm older than the one FreeBSD-ports offers
+  (which one pkg then takes, on install and on upgrade, is untested).
+  Nothing tells us when that happens; a check in
+  `deploy-pages.sh` against pkg.FreeBSD.org's catalog would. Offer the
+  patch to libdrm upstream and to graphics/libdrm; ours goes when the
+  official package has it.
+- [Medium] `scripts/mkpkgrepo.sh` the signing key is in the build host's
+  memory while `pkg repo` signs (its stdin; no file, no core dump), so
+  root there could take it, and with it sign catalogs every guest trusts
+  above FreeBSD's. Sign on the owner's machine instead: an unsigned
+  `pkg repo` on the build host, then here RSA over the SHA-256 hex of
+  `data` and `packagesite.yaml` and the two tzst archives repacked with
+  `signature` (the inverse of `scripts/pkgrepo-verify.ts`'s `catalog()`).
+- [Low] `scripts/pkgrepo-verify.ts` does not check the package against the
+  catalog's `sum` (pkg's own encoding; the build host's pkg and the guest's
+  do), ignores pax long names, and does not require `groups` to be empty.
+- [Low] `freebsd-src/usr.sbin/pkg` the pkg(7) bootstrap tries the
+  repositories in directory order, not by priority: a guest bootstrapping
+  pkg may ask our site for `Latest/pkg.pkg` (404) before FreeBSD's.
+- [Medium] `web/` GPU acceleration is off by default: the owner decides
+  the default (and whether phones differ, see the G4 item below).
+- [Low] `scripts/deploy-pages.sh` the site's file names now carry `$`, `,`,
+  `~` and `:` (pkg's hashed package names under `pkg/FreeBSD:16:aarch64/`);
+  that GitHub Pages serves them is unverified until the first deploy with
+  them: fetch `meta.conf` and the package over https after it.
 - [Medium] `scripts/test-kwgpu-mesa.sh`, `test-wlapps.sh` and the other
   browser tests serve the page with the vite dev server on the working
   tree, which reloads the page (and boots the guest again) on an edit
@@ -541,12 +556,6 @@
   that way leaves the data disk to fsck's SALVAGE). The Mesa test fails
   at once naming the reload; serving a built page (`vite build`, then a
   static server) would make it impossible.
-- [Low] `scripts/test-kwgpu-mesa.sh` the renderer (virgl.mjs, virgl.wasm)
-  comes from unkernel's `gl/wasm/build.sh` run by hand in the container
-  (it needs meson, installed there with apt) and copied to
-  /Volumes/Optaine/fbsd-unkernel/gl-wasm; a script should do it. The
-  default `mkpkgcache.sh` run needs mkworld.sh's world and the build
-  host's /usr/ports at the catalog's libdrm version.
 - [Medium] `sys/wasm/dev/kwgpu` the limits (64 MiB a buffer, a quarter of
   memory wired, the `EXECBUFFER` size and list bounds) are guesses; set
   them from what Mesa and glmark2 ask for in G2 and G3.

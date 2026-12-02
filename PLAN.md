@@ -1602,8 +1602,8 @@ The capsets' information is read again at the first `GETPARAM` or
 `GET_CAPS` after a restore. A mapping keeps the object, not the buffer:
 after `GEM_CLOSE` the pages stay mapped and the host no longer has them.
 *Settled (G2b):* `scripts/test-kwgpu-mesa.sh` passes with Mesa 26.2.2
-from the local repository of `scripts/mkpkgcache.sh` (our libdrm in place
-of the official one; the install takes about 310 s on the page). With no
+from the local repository of `scripts/mkpkgcache.sh` (FreeBSD's packages)
+and libdrm from ours (below; the install takes about 310 s on the page). With no
 `GALLIUM_DRIVER`, `eglinfo -B -p surfaceless` names virgl on
 SwiftShader's WebGL2 (`eglinfo -B` without `-p` also walks platforms the
 image has no server for and ends with no status; it is logged, not
@@ -1661,7 +1661,31 @@ What follows from it:
   its catalog lists, so its catalog lists libdrm alone and is signed with
   a key of ours whose public half is in the image (pkg checks it as it
   checks FreeBSD's); the guest trusts it no further than the page that
-  served its kernel. Not built (TODO.md).
+  served its kernel. *Built:* `scripts/mkpkgrepo.sh` fetches FreeBSD's
+  libdrm on the build host, `mklibdrm.sh` rebuilds it, and `pkg repo
+  --hash` signs the catalog with our RSA key (the private half on the
+  owner's machine at `PKG_SIGNING_KEY`, default
+  `~/.config/freebsd-unkernel/pkg-signing.key`, mode 0600, outside git;
+  it reaches the build host only as `pkg repo`'s stdin). The public half
+  is `/usr/share/keys/unkernel/pkg.pub` and the entry
+  `/etc/pkg/unkernel.conf` (priority 10, `signature_type: pubkey`, url
+  `https://freebsd.deglitch.com/pkg/${ABI}`), both on the read-only root,
+  so each deploy's image carries the current ones; the guest reaches the
+  site through the relay (port 443 to public addresses). A user turns it
+  off with `unkernel: { enabled: no }` in
+  `/usr/local/etc/pkg/repos/unkernel.conf`. The build host's pkg reads
+  the result through that entry before it is taken, and
+  `scripts/pkgrepo-verify.ts` checks it again before `deploy-pages.sh`
+  publishes it at `pkg/FreeBSD:16:aarch64/` (both archives' signatures,
+  libdrm alone, ours, the one package file and nothing else); the package's
+  file name carries its hash, so the previous deploy's package stays
+  beside it for one deploy as the other files do. pkg itself refuses a
+  catalog altered after signing (`pkg update` drops the repository and
+  still exits 0) and a package altered at the same size (its checksum).
+  A guest that installed FreeBSD's libdrm before keeps it on `pkg upgrade`
+  and on `pkg install -f libdrm` (CONSERVATIVE_UPGRADE);
+  `pkg install -f -r unkernel libdrm` switches it to ours, as the entry's
+  comment says. All of this is in `scripts/test-kwgpu-mesa.sh`.
 - **Kernel memory is flat (§3.3)**, so a command, its reply and a
   buffer's page list are each one contiguous `malloc(9)` block and one
   descriptor; the 256-entry control queue never needs a long chain.
@@ -1767,8 +1791,11 @@ visit that runs no GL program fetches nothing and pays nothing. wland
 gets `vm.gl.gpu.image(id)` as its resolver for commits that name a
 resource, so a GL frame goes from the renderer's texture to the Display
 canvas without passing through the guest. Settings gains one switch,
-"GPU acceleration", on where the browser has WebGL2 and read at boot; off
-means neither option is passed and the guest has no node. A lost WebGL
+"GPU acceleration", read at boot and off by default until the owner
+decides the default (TODO.md); off means neither option is passed and
+the guest has no node. The renderer is built by `scripts/mkvirgl.sh`
+and ships in a directory named by its hash (`gl-<hash>/`, named in
+build.json with the unkernel commit it was built from). A lost WebGL
 context ends the GL programs that used it; the next one loads a new
 renderer, as on unkernel.dev.
 
@@ -1777,7 +1804,11 @@ device holds any resource or any context that has submitted commands,
 and the page does not work around it (no `GSK_RENDERER=cairo`). So:
 
 - a machine that never used GL, or whose GL programs have all exited,
-  saves as before; the instant boot artifact is unaffected;
+  saves as before; a snapshot resumes only on a machine with the same GPU
+  setting (a saved session records it; one of the other setting is
+  deleted, as for memory and the network), so the instant boot artifact,
+  made without the GPU, is used only with the setting off, and a first
+  load with it on boots cold;
 - **any open GL client blocks saving**, and GTK 4 draws with GL by
   default, so every GTK 4 window does. Pause and the closing question say
   "close the GL apps first" in place of offering the save; the hidden-tab

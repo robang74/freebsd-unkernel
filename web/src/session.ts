@@ -47,6 +47,8 @@ export interface SessionMeta {
 	memoryMiB: number;
 	/** The network was on (a restore needs the same devices). */
 	net: boolean;
+	/** The GPU was on (a record without it is from a page that had none). */
+	gpu: boolean;
 	/** Encoded size in bytes. */
 	bytes: number;
 	/** What the console showed last, from a line start (ScreenTail). */
@@ -63,6 +65,7 @@ export interface SessionHere {
 	owned: boolean;
 	memoryMiB: number;
 	net: boolean;
+	gpu: boolean;
 }
 
 /** The terminals a snapshot can attach again: open tabs whose session the snapshot lists. */
@@ -72,13 +75,14 @@ export function savedTerminals(open: readonly SavedTerminal[], ttys: readonly { 
 }
 
 /** Build the record for a snapshot (its encoded size is known once encoded). */
-export function sessionMeta(snap: KernelSnapshot, bytes: number, page: { net: boolean; screen: string; terminals: readonly SavedTerminal[]; shown: number }, now = Date.now()): SessionMeta {
+export function sessionMeta(snap: KernelSnapshot, bytes: number, page: { net: boolean; gpu: boolean; screen: string; terminals: readonly SavedTerminal[]; shown: number }, now = Date.now()): SessionMeta {
 	const terminals = savedTerminals(page.terminals, snap.ttys);
 	return {
 		saved: now,
 		fingerprint: snap.fingerprint,
 		memoryMiB: snap.memory.byteLength / 1048576,
 		net: page.net,
+		gpu: page.gpu,
 		bytes,
 		screen: page.screen,
 		terminals,
@@ -107,7 +111,9 @@ export function checkMeta(m: unknown): SessionMeta | null {
 			return null;
 		terminals.push({ n: o.n as number, id: o.id });
 	}
-	return { ...(r as unknown as SessionMeta), terminals };
+	if (r.gpu !== undefined && typeof r.gpu !== "boolean")
+		return null;
+	return { ...(r as unknown as SessionMeta), gpu: r.gpu === true, terminals };
 }
 
 /** Why `m` cannot resume here (the record is then deleted), or null. */
@@ -116,6 +122,8 @@ export function sessionMismatch(m: SessionMeta, here: SessionHere): string | nul
 		return `it was saved with ${m.memoryMiB} MB of memory, Settings now say ${here.memoryMiB} MB`;
 	if (m.net !== here.net)
 		return `it was saved with the network ${m.net ? "on" : "off"}`;
+	if (m.gpu !== here.gpu)
+		return `it was saved with GPU acceleration ${m.gpu ? "on" : "off"}`;
 	return null;
 }
 

@@ -16,7 +16,8 @@
 // hashed files and assets/) are copied into DIST unless DIST has a file of
 // that name. Only one previous generation is kept: the files PREV itself
 // carried are not in its list. Exits 1 if a name (DIST's own or PREV's) is
-// not a plain name (assets/ is the one directory), or a listed file is not
+// not a plain name (in the top directory, assets/, the renderer's gl-<hash>/
+// or the package repository's pkg/<ABI>/), or a listed file is not
 // a regular file inside PREV or is too large for GitHub.
 
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync,
@@ -24,7 +25,8 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSy
 import { dirname, join, sep } from "node:path";
 
 const FIXED = new Set(["build.json", "index.html", "CNAME", ".nojekyll"]);
-const NAME = /^(assets\/)?[A-Za-z0-9_][A-Za-z0-9._-]*$/;
+// Package files have pkg's characters: libdrm-2.4.134_1,1~2$f8jpjxq7.pkg.
+const NAME = /^((assets|gl-[0-9a-f]{16})\/[A-Za-z0-9_][A-Za-z0-9._-]*|[A-Za-z0-9_][A-Za-z0-9._-]*|pkg\/FreeBSD:[0-9]+:[a-z0-9]+\/(All\/Hashed\/)?[A-Za-z0-9_][A-Za-z0-9._,~$+-]*)$/;
 // What a deploy before `shipped` built: the hashed files and vite's assets.
 const HASHED = /^((kernel|minimal|instant)-[0-9a-f]{16}\.[a-z.]+|assets\/.*)$/;
 // GitHub refuses a file of 100 MiB or more.

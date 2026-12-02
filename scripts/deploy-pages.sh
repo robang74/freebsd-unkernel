@@ -17,6 +17,14 @@
 # SHA-256, and the default machine saved at its shell prompt
 # (scripts/mkinstant.ts), which a first load starts from (web/src/instant.ts);
 # build.json names them all.
+# GPU acceleration (a page setting) needs unkernel's GL renderer, which
+# ships in a directory named by its hash (gl-<hash>/virgl.mjs and
+# virgl.wasm, from scripts/mkvirgl.sh; build.json records the unkernel
+# commit it was built from, which must be public), and our libdrm, which
+# guests take from our package repository at pkg/FreeBSD:16:aarch64/
+# (scripts/mkpkgrepo.sh; the image's /etc/pkg/unkernel.conf). The deploy
+# refuses a repository that scripts/pkgrepo-verify.ts does not accept
+# with the image's key, and an image whose unkernel.conf names another site.
 # The previous deploy's files stay on the site for one more deploy
 # (scripts/pages-carry.ts), so that a tab still running it, or a load that
 # got its build.json from the CDN's cache, finds them: the root image is
@@ -91,6 +99,19 @@ if [ -z "$DRY" ]; then
 	    die "wland $wland is not in $WLAND_REPO: push it first"
 fi
 export FBSD_WLAND_REV=$wland
+# The renderer vite takes (web/vite.config.ts) is built from the unkernel
+# commit whose host the page runs.
+GLDIR=${FBSD_GL:-$W/gl-wasm}
+glrev=$(cat "$GLDIR/unkernel.rev" 2>/dev/null) ||
+    die "no $GLDIR/unkernel.rev: run scripts/mkvirgl.sh"
+[ "$glrev" = "$unkernel" ] ||
+    die "the renderer in $GLDIR is unkernel $glrev's, not $unkernel's: run scripts/mkvirgl.sh"
+PKGABI=FreeBSD:16:aarch64
+PKGPUB=$TOP/distro/usr/share/keys/unkernel/pkg.pub
+[ -n "$PAGES_DOMAIN" ] ||
+    die "PAGES_DOMAIN is empty: distro/etc/pkg/unkernel.conf needs the site's own domain"
+grep -qF "url: \"https://$PAGES_DOMAIN/pkg/\${ABI}\"," "$TOP/distro/etc/pkg/unkernel.conf" ||
+    die "distro/etc/pkg/unkernel.conf does not name https://$PAGES_DOMAIN/pkg/: guests would not find our libdrm"
 
 cd "$TOP/web"
 [ -d node_modules ] || npm install
@@ -116,8 +137,16 @@ kname=kernel-$(echo "$ksum" | cut -c1-16).wasm
 rname=minimal-$(echo "$rsum" | cut -c1-16).uzip
 mv dist/kernel.wasm "dist/$kname"
 mv dist/minimal.uzip "dist/$rname"
+gname=gl-$(cat dist/virgl.mjs dist/virgl.wasm | shasum -a 256 | cut -c1-16)
+mkdir "dist/$gname"
+mv dist/virgl.mjs dist/virgl.wasm "dist/$gname/"
+mkdir -p dist/pkg
+cp -R "$W/pkgrepo/pkg/$PKGABI" dist/pkg/ ||
+    die "no package repository in $W/pkgrepo: run scripts/mkpkgrepo.sh"
+node "$TOP/scripts/pkgrepo-verify.ts" "dist/pkg/$PKGABI" "$PKGPUB" ||
+    die "our package repository does not verify: run scripts/mkpkgrepo.sh"
 cp "$inst"/instant-*.gz dist/
-INST=$inst KSUM=$ksum RSUM=$rsum KNAME=$kname RNAME=$rname \
+INST=$inst KSUM=$ksum RSUM=$rsum KNAME=$kname RNAME=$rname GNAME=$gname GL=$glrev \
 KERNEL=$kernel KERNEL_REPO=https://github.com/$KERNEL_REPO \
 UNKERNEL=$unkernel UNKERNEL_REPO=$unkernel_repo \
 WLAND=$wland WLAND_REPO=https://github.com/$WLAND_REPO \
@@ -135,7 +164,8 @@ const b = {
 	unkernel: e.UNKERNEL, unkernelRepo: e.UNKERNEL_REPO,
 	wland: e.WLAND, wlandRepo: e.WLAND_REPO,
 	site: e.SITE, built: e.BUILT,
-	files: { kernel: e.KNAME, root: e.RNAME },
+	gl: e.GL,
+	files: { kernel: e.KNAME, root: e.RNAME, gl: e.GNAME },
 	instant: m,
 };
 fs.writeFileSync("dist/build.json", JSON.stringify(b, null, 1) + "\n");

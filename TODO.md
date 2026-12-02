@@ -524,18 +524,27 @@
   HTML or images on the clipboard, are not bridged (unkernel's `drop.ts`,
   `wayland/paste.ts` and `copyout.ts` are the code to adapt).
 
-- [Medium] `distro/etc/rc.d/kwdata` (data disk durability) a host that
+- [Medium] `distro/etc/sysctl.conf` (data disk durability) a host that
   stops without a shutdown (every browser tab closed without Pause) loses
-  what the guest wrote in the syncer's last ~30 s (`kern.filedelay`), and
-  the kernel has no `SOFTUPDATES`, so a file can come back with its size
-  but zeros for its contents, which fsck does not see; a file past its
-  cylinder group's on-disk `cg_initediblk` (raised by a delayed cg write)
-  is UNALLOCATED to fsck, which removes it even if it was fsynced. kwdata
-  (`scripts/test-unclean.sh`) and kwfirstrun fsync what they seed; a
-  user's own files are not covered. Options: shorter syncer delays in the
-  image's `sysctl.conf` (cheap; more rewrites of hot blocks), or
-  `SOFTUPDATES` (no zero-filled files; needs `softdep_flush()`'s park
-  point, the [Low] item on it).
+  what the guest wrote in the syncer's last few seconds: the image sets
+  `kern.filedelay` 3, `dirdelay` 2, `metadelay` 1 (`scripts/test-unclean.sh`
+  checks a file written 10 s before the stop on an idle guest). Longer
+  waits remain: a vnode still dirty after the syncer's flush (a buffer
+  locked or dirtied again, likeliest for the device vnode with every
+  inode and cg block under a busy writer) goes back at `syncdelay`, 30 s,
+  not a sysctl; so do the times of a file kept open (the mount's own lazy
+  sync). Untested under load. With `metadelay` below `filedelay` the
+  inode (size, block pointers, written at close) can reach the disk 1-2 s
+  before its data: the reverse order (1, 2, 3) would write the data
+  first, at the cost of a longer window for the cg write below; measure
+  before choosing. The kernel has no `SOFTUPDATES`, so a file written
+  inside the window can come back with its size but zeros or a freed
+  block's old contents, which fsck does not see; a file past its
+  cylinder group's on-disk `cg_initediblk` (raised by a delayed cg
+  write) is UNALLOCATED to fsck, which removes it even if it was
+  fsynced. kwdata and kwfirstrun fsync what they seed. `SOFTUPDATES`
+  would close the zero-filled case (needs `softdep_flush()`'s park point,
+  the [Low] item on it).
 - [Low] `distro/etc/rc.d/kwdata` `newfs -U` marks the data disk for soft
   updates, which the kernel cannot do: after every unclean stop
   `fsck_ufs -p` fails ("UNEXPECTED SOFT UPDATE INCONSISTENCY") and

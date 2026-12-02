@@ -3,13 +3,16 @@
 # Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com>
 #
 # Unclean-stop test: boot the distro image (scripts/mkdistro.sh) with a
-# blank writable data disk, write a file and fsync it at the first prompt,
-# then kill the host (as closing a browser tab does: no shutdown, the
-# guest's delayed writes lost), and boot the same disk again. Passes if
-# the second boot repairs the data disk (fsck), keeps the layer on it,
-# reaches multi-user with root's own prompt (root's home on the data disk
-# intact, not seeded files whose data never reached the disk), finds the
-# fsynced file and powers off.
+# blank writable data disk three times, killing the host (as closing a
+# browser tab does: no shutdown, the guest's delayed writes lost) twice.
+# Boot 1 dies as soon as kwdata reports its layer, at most a second or two
+# after the seeding: within the syncer's delays only if that holds, so a
+# kwdata that stopped fsyncing could pass on a slow host. Boot 2 must repair the data disk (fsck), keep the layer
+# on it and reach root's own prompt (root's home intact, not seeded files
+# whose data never reached the disk); it writes a file and fsyncs it,
+# writes another without fsync, and dies LATE seconds later. Boot 3 must
+# find both files' contents (the syncer's delays in the image's
+# sysctl.conf are shorter than LATE) and power off.
 #   scripts/test-unclean.sh       (uses the last kernel built by kbuild.sh)
 # Environment: KB_NAME as for kbuild.sh/kboot.sh.
 set -eu
@@ -52,47 +55,65 @@ start() {
 	exec 3> "$FIFO"
 }
 
-# The first boot seeds the data disk; the host dies at its first prompt,
-# which must come within the syncer's delay (kern.filedelay, 30 s) of the
-# seeding, or the test could not tell the fix from luck.
+# Kill the host without a shutdown and close its console.
+kill_host() {
+	kill -9 $PID 2>/dev/null || true
+	wait $PID 2>/dev/null || true
+	PID=
+	exec 3>&-
+}
+
+# The first boot seeds the data disk and dies right after it.
 start 1
 await "$LOG-1.log" 'kwdata: changes persist' 300
-seeded=$(date +%s)
-await "$LOG-1.log" "$PROMPT" 300
-printf 'echo kept > /root/kept && fsync /root/kept /root; echo wrote-rc=$?\n' >&3
-await "$LOG-1.log" '^wrote-rc=' 30
-kill -9 $PID
-killed=$(date +%s)
-wait $PID 2>/dev/null || true
-PID=
-exec 3>&-
+kill_host
 
+# The second dies LATE seconds after the unsynced write: past the image's
+# kern.filedelay, dirdelay and metadelay (3, 2, 1 s), short of the default
+# ones (30, 29, 28 s).
+LATE=10
 start 2
 await "$LOG-2.log" "$PROMPT"'\|^# \|Enter full pathname' 300
-printf 'echo kept=$(cat /root/kept); echo boot2-ok\n' >&3
-await "$LOG-2.log" '^boot2-ok' 30
-printf 'shutdown -p now\n' >&3
-await "$LOG-2.log" 'kernel exited' 120
+printf 'echo kept > /root/kept && fsync /root/kept /root; echo wrote-rc=$?\n' >&3 || true
+await "$LOG-2.log" '^wrote-rc=' 30
+printf 'echo late > /root/late; echo late-rc=$?; sleep %d; echo slept\n' $LATE >&3 || true
+await "$LOG-2.log" '^slept' $((LATE + 30))
+kill_host
+
+start 3
+await "$LOG-3.log" "$PROMPT"'\|^# \|Enter full pathname' 300
+printf 'echo kept=$(cat /root/kept) late=$(cat /root/late); echo boot3-ok\n' >&3 || true
+await "$LOG-3.log" '^boot3-ok' 30
+printf 'shutdown -p now\n' >&3 || true
+await "$LOG-3.log" 'kernel exited' 120
 wait $PID 2>/dev/null || true
 PID=
 exec 3>&-
 
 fail=0
-grep -aq '^wrote-rc=0' "$LOG-1.log" ||
-    { echo "FAIL: boot 1: missing: wrote-rc=0"; fail=1; }
-[ $((killed - seeded)) -le 20 ] || { echo "FAIL: boot 1: the host died" \
-    "$((killed - seeded)) s after the seeding (at most 20 s)"; fail=1; }
-grep -aq 'kwblk1: FILE SYSTEM CLEAN' "$LOG-2.log" &&
-    { echo "FAIL: boot 2: the data disk was clean"; fail=1; }
-for want in 'files, .* used, .* free' 'kwdata: changes persist on /dev/kwblk1' \
-    "${PROMPT}echo kept=" '^kept=kept' 'All buffers synced' \
-    'kernel exited: .*(code 0)'; do
-	if ! grep -aq -- "$want" "$LOG-2.log"; then
-		echo "FAIL: boot 2: missing: $want"
+grep -aq 'kwdata: changes persist on /dev/kwblk1' "$LOG-1.log" ||
+    { echo "FAIL: boot 1: missing: kwdata: changes persist"; fail=1; }
+for want in "$PROMPT" '^wrote-rc=0' '^late-rc=0' '^slept'; do
+	grep -aq -- "$want" "$LOG-2.log" ||
+	    { echo "FAIL: boot 2: missing: $want"; fail=1; }
+done
+for n in 2 3; do
+	grep -aq 'kwblk1: FILE SYSTEM CLEAN' "$LOG-$n.log" &&
+	    { echo "FAIL: boot $n: the data disk was clean"; fail=1; }
+	for want in 'files, .* used, .* free' \
+	    'kwdata: changes persist on /dev/kwblk1'; do
+		grep -aq -- "$want" "$LOG-$n.log" ||
+		    { echo "FAIL: boot $n: missing: $want"; fail=1; }
+	done
+done
+for want in "${PROMPT}echo kept=" '^kept=kept late=late' \
+    'All buffers synced' 'kernel exited: .*(code 0)'; do
+	if ! grep -aq -- "$want" "$LOG-3.log"; then
+		echo "FAIL: boot 3: missing: $want"
 		fail=1
 	fi
 done
-for f in "$LOG-1.log" "$LOG-2.log"; do
+for f in "$LOG-1.log" "$LOG-2.log" "$LOG-3.log"; do
 	if grep -aq -e 'panic:' -e 'wasm trap' -e 'failed to start' \
 	    -e 'Enter full pathname' "$f"; then
 		echo "FAIL: errors in $f:"
@@ -101,5 +122,6 @@ for f in "$LOG-1.log" "$LOG-2.log"; do
 		fail=1
 	fi
 done
-[ $fail = 0 ] && echo "PASS ($LOG-2.log)" || echo "logs: $LOG-1.log $LOG-2.log"
+[ $fail = 0 ] && echo "PASS ($LOG-3.log)" ||
+    echo "logs: $LOG-1.log $LOG-2.log $LOG-3.log"
 exit $fail

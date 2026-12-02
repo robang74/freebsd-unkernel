@@ -230,6 +230,13 @@ FreeBSD has no initramfs, and no erofs or overlayfs. The candidates:
   `/usr/local`, `/root` and `/etc`, and tmpfs for `/tmp`. The plain mounts
   are simpler and avoid unionfs's history of bugs. unkernel's overlay plus
   data disk plus safe mode (`data-disk.md`) is the model to follow.
+  The data disk is UFS without soft updates, and the host stops without
+  a shutdown whenever a visitor closes the tab, so the image's
+  `sysctl.conf` cuts the syncer's delays (`kern.filedelay`, `dirdelay`,
+  `metadelay`) from 30, 29, 28 s to 3, 2, 1 s: a file's data reaches the
+  disk a few seconds after the write on an idle guest
+  (`scripts/test-unclean.sh`; TODO.md has the longer cases), and
+  `rc.d/kwdata` and kwfirstrun fsync what they seed.
 - `vfs.root.mountfrom`, `boot_verbose`, `-s` and the rest come from kenv,
   which the cmdline in the bundle's `unkernel.cmdline` section fills.
 

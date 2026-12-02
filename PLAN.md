@@ -68,7 +68,8 @@ simply does not exist.
 | kwtty, exec, host commands, `vm.connect`/`fetch` (all over **vsock**) | **adapt** | FreeBSD has no AF_VSOCK (only Hyper-V's `hvsock`): an AF_VSOCK family with a kwvsock transport (section 3.10), and kwtty ported to FreeBSD. The host side is used as it is. |
 | Bundle format (`unkernel.initrd`, `unkernel.cmdline` custom sections) | **adapt** | `initrd` becomes a preloaded module (an md image or a tar), and `cmdline` becomes kenv. |
 | Linux `arch/wasm` (entry.S, traps.c, fault.c, tlb.c, wasi.c, irq.c, time.c, process.c) | **copy and adapt** | It maps onto FreeBSD's MD interfaces almost one to one (§3). Copy code freely; `sys/wasm` is GPL (§6). |
-| Linux drivers (kwblk, kwnet, kwfb, …) | **copy the protocol code, rewrite the KPI glue** | Onto GEOM `disk(9)`, `ifnet`, `vt_fb`, `evdev`, `sound(4)`, a FreeBSD `virtio` transport. |
+| Linux drivers (kwblk, kwnet, kwsnd, …) | **copy the protocol code, rewrite the KPI glue** | Onto GEOM `disk(9)`, `ifnet`, `sound(4)`, a FreeBSD `virtio` transport. kwfb and kwinput are not ported: graphics is Wayland through the page (§3.13). |
+| wland (the page's compositor, the `wlandr` relay) | **as is in the page; the relay ported to FreeBSD** | §3.13. |
 | Parking and snapshots (park.c, kthread park points) | **port the design** | §3.12. A parked thread resumes through `fork_exit()` as a new one does. Each kernel thread loop gets a park point; FreeBSD's `kthread_suspend_check()` (ACPI suspend) sleeps in place, so it is none. |
 | SMP build and kpatch | **later** | Same model (one instance per CPU on shared memory), with ULE in place of CFS. |
 | Guest images (busybox initramfs, Alpine/Debian erofs) | **replace** | The kernel is 16-CURRENT, so user space is a FreeBSD/arm64 world built from the same tree (`scripts/mkworld.sh`). The busybox initramfs becomes kwbox, a crunchgen(1) multi-call binary (`rescue/kwbox`) on a tarfs initrd. The distro image is the pkgbase `FreeBSD-set-minimal` in UFS compressed by mkuzip (`scripts/mkdistro.sh`), the counterpart of the erofs images. Third-party packages come from the official arm64 `pkg` repos. |
@@ -79,8 +80,11 @@ simply does not exist.
   `pmap_fault()`.
 - arm64 user-ABI MD code: `exec_machdep.c`, `elf_machdep.c`, `trap.c`'s
   syscall argument fetch, `ptrace_machdep.c`, `sigtramp.S`.
-- Frameworks: INTRNG, eventtimer/timecounter, `kern_clocksource.c`, vt(4)
-  with `vt_fb`, evdev, sound(4), virtio with p9fs.
+- Frameworks: INTRNG, eventtimer/timecounter, `kern_clocksource.c`,
+  sound(4), virtio with p9fs. Not vt(4) or evdev: the guest has no
+  display or input device (§3.13).
+- POSIX shm, `memfd_create`, eventfd and unix sockets with `SCM_RIGHTS`,
+  which Wayland clients and the relay use as they are.
 - File systems: tarfs (with zstd), tmpfs, unionfs, nullfs, UFS.
 - The linuxulator for arm64, which later runs Linux/aarch64 binaries too.
 
@@ -1067,6 +1071,308 @@ differ, to show that the test reaches the code.
 5. *Reseed:* one MI line in `fortuna.c` lets the VM-generation event
    reseed at once, not a 100 ms wait in `kwparkd` on every restore.
 
+### 3.13 Graphics: Wayland through the page's compositor
+
+**The construction.** The compositor runs in the page, not in the guest.
+[wland](https://github.com/pithings/wland) is a Wayland compositor compiled
+to wasm (about 65 kB gzipped); its relay `wlandr` runs in the guest, apps
+speak plain Wayland to the relay's unix socket, the relay keeps the file
+descriptors (buffers, keymaps, clipboard pipes) and sends everything else
+over one byte stream to the page, which draws each surface into a canvas
+and sends input back. The guest therefore has no display device, no DRM,
+no input driver, no vt(4), no seat and no compositor, and the kernel gains
+no driver: the link is AF_VSOCK (§3.10), guest to host port 1023. This is
+the path unkernel.dev uses for its real apps (`unkernel/web/src/wayland.ts`).
+
+wland was built to show the Wayland apps of a Linux host, VM guest or
+container in a browser tab, over a WebSocket (`npx wland`, the relay
+serving the page itself), a unix socket, an inherited fd or vsock. In its
+`--profile session` the compositor runs in the relay and the tab is only a
+viewer, so apps outlive a reload; we use the plain relay (see *Snapshots*).
+
+Pixels cross in one of two ways. **Copy** (first): the relay maps each
+`wl_shm` pool read-only and sends the damaged rectangles, converted,
+trimmed against a shadow copy and LZ4-compressed, in the stream. **kwshm**
+(part W4, only if measurements ask for it): the page reads the buffers in
+guest memory in place and no pixel is sent.
+
+**What exists today.** The kernel has kwvsock and no graphics, input or
+shm driver; `UNKERNEL` has no vt, evdev or fbd. POSIX shm, `memfd_create`,
+eventfd and unix sockets with `SCM_RIGHTS` are MI and built, but no test
+maps a shm object shared between two processes under kwemu. The page
+creates the kernel with disks, net and console, and listens on no vsock
+port of its own. `wlandr` runs on Linux only: it calls `std.os.linux`
+directly and is a static binary without libc.
+
+#### The relay on FreeBSD
+
+*Owner's decision:* the port is a generic FreeBSD port of the relay, for
+any FreeBSD host, jail or VM, shaped so that pithings/wland can take it.
+Our machine is one user of it.
+
+- **Where.** A fork of pithings/wland, checked out in the git-ignored
+  `wland/` beside `unkernel/` (§3.9), its commits offered upstream. The
+  Zig sources stay MPL-2.0.
+- **One OS layer.** Every system call and constant the relay uses goes
+  through `server/src/os.zig`, which is `os/linux.zig` (`std.os.linux` as
+  it is used now: raw system calls, no libc) or `os/freebsd.zig` (libc,
+  which FreeBSD requires, presented with the same names and the same
+  return convention, so `os.errno(rc)` reads the same at every call site).
+  The relay's files change one import, and the Linux binary stays what it
+  is. Measured on wland `main` (2026-11-25): 363 `linux.*` uses in the 11
+  program files outside DRM (relay 54, main 48, socket 33, shm 27, kwshm
+  21, pipe_writer 67, xwayland 73, stream_link 9, handle_backend 4, server
+  18, ws_link 9), 77 in `dmabuf.zig` and `virtgpu.zig`, about 170 in the
+  tests. Nearly all are POSIX that FreeBSD has under the same name
+  (`socket`, `sendmsg` with `SCM_RIGHTS`, `MSG_CMSG_CLOEXEC`, `poll`,
+  `pipe2`, `fcntl`, `flock`, `memfd_create` with seals, `eventfd`).
+  *Provisional:* whether upstream prefers this layer or `std.posix` error
+  unions is asked in an issue before the mechanical pass; either way the
+  differences stay in one place and no `builtin.os` test appears in
+  `relay.zig`.
+- **What differs**, each answered inside the layer:
+
+  | Linux | FreeBSD |
+  | --- | --- |
+  | `pwritev2(RWF_NOWAIT)` to an app's clipboard pipe, so a reader that stalls cannot block the relay (`pipe_writer.zig`) | `poll` for `POLLOUT`, then a write of at most `PIPE_BUF`, which a pipe then takes whole; the app's `O_NONBLOCK` is left alone, as now |
+  | `F_GETPIPE_SZ` to tell a pipe; `statx` for a size | `fstat` |
+  | `prctl(PR_SET_PDEATHSIG)`; raw `fork`, `execve`, `exit_group` | `procctl(PROC_PDEATHSIG_CTL)`; libc's `fork`, `execve`, `_exit` |
+  | `/proc/<pid>` to see whether a lock's owner lives | `kill(pid, 0)` |
+  | the abstract twin of the X11 socket | none (`claim()` already takes it as a flag) |
+  | `sockaddr_un`, `sockaddr_vm` | with `sun_len`, a 104-byte path; `svm_len`, and `AF_VSOCK` 45, ours (§3.10): on a stock FreeBSD `--link vsock:` fails cleanly, as it does on Linux without a transport |
+  | ioctl numbers (`kwshm.zig`, DRM) | the layer's `_IOW`/`_IOWR` encoder, so each device names its direction, group, number and size once |
+
+- **Modes on FreeBSD.** `--link fd|unix|vsock`, the HTTP and WebSocket
+  server, `--buffers copy`, `--xwayland`, `--lodpi` and `--profile
+  session` (which has no system call of its own). `--buffers kwshm` where
+  `/dev/kwshm` exists (W4). **No `procfd`:** on Linux the engine opens
+  `/proc/<relay pid>/fd/<n>`, another process's descriptor by path, and
+  FreeBSD has no such path (fdescfs shows only one's own) and no
+  `pidfd_getfd`; a replacement would be a new handle kind that passes the
+  descriptor over a unix socket, which a debugging mode does not justify.
+  **No `--dmabuf`** on FreeBSD for now: the two DRM files are compiled out
+  by a layer flag and their ioctls already go through the encoder, so a
+  host with drm-kmod can turn them on later. `wlandr --version` lists only
+  what the build has, as today.
+- **Build.** Zig 0.16 cross-compiles to `x86_64-freebsd` and
+  `aarch64-freebsd` against the libc stubs it carries; upstream's CI gets
+  that job. `scripts/mkdistro.sh` builds our binary on the build host (Zig
+  0.16.0 is a FreeBSD package) with `-Dtarget=aarch64-freebsd -Dhttp=false
+  -Dsession=false -Doptimize=ReleaseSmall` and installs
+  `/usr/libexec/wlandr`, dynamically linked to the image's libc and libthr.
+  *Provisional (spike in W1b):* that this cross build runs in the guest,
+  and that Zig 0.16's `std.Io`, which the relay uses for threads, sleeps
+  and files, works on FreeBSD. If the stubs do not fit our world, the
+  build names the world's sysroot with `--libc`, as kwtty's build uses the
+  world's compiler; if `std.Io` fails, the fix belongs in Zig's FreeBSD
+  backend and the port waits on it.
+- **Estimate.** About 5 working days until `foot` draws from our guest
+  (the layer and its Linux half 1, the FreeBSD half with the pipe writer
+  and the X launcher 2, tests on the build host and the first runs under
+  kwemu 2), and 7 to 10 for the whole generic port with its unit tests,
+  the HTTP server and the CI job. The research's "180 call sites in 7
+  files" left out `pipe_writer.zig` and `xwayland.zig`, the two files with
+  the most uses and the only real Linux-only behaviour.
+
+#### In the guest
+
+- **Who runs what.** One relay per machine, for the user the page's
+  terminals log in as, which is root (§3.10). `rc.d/wlandr`
+  (`wlandr_enable`, after kwtty, before LOGIN) creates `/var/run/xdg`
+  (0711) and `/var/run/xdg/root` (0700), pam_xdg(8)'s names, and runs
+  `wlandr --link vsock:2:1023 --link-on-demand --buffers copy` under
+  `daemon -r` with `XDG_RUNTIME_DIR` set to it. The socket is
+  `/var/run/xdg/root/wayland-0`. With `--link-on-demand` the relay dials
+  the page only when an app connects, so it starts at boot before any page
+  listens. Where `/usr/local/bin/xwayland-satellite` is installed the
+  script adds `--xwayland` with that path, `--lodpi` and
+  `--xwayland-display 0`, and creates `/tmp/.X11-unix`; the relay refuses
+  to start with a path that is not there, so installing satellite later
+  takes `service wlandr restart`, which closes the open apps. Xwayland
+  itself is looked up when the first X client connects.
+- **Environment.** kwtty adds `XDG_RUNTIME_DIR=/var/run/xdg/<user>` to the
+  environment it builds for every session and `vm.exec` (`account_env()`),
+  and `DISPLAY=:0`; the console's login gets the same from `login.conf`'s
+  `setenv` (`$` is the user's name). `WAYLAND_DISPLAY` is left unset:
+  `wayland-0` is libwayland's default.
+- **Who can reach the page.** Apps reach the relay only through a socket
+  in a 0700 directory, so they are the desktop user's. The relay reaches
+  the page by `connect(2)` to host port 1023, which any guest user can do
+  today (`kwvsock_connect()` checks nothing; `TODO.md`, vsock).
+  *Owner decision:* left open for now. The image's only user is root,
+  and the guest's other users are its own daemons; another user that
+  takes the link while it is down gets root's windows and what the
+  visitor types into them. The fix, when the guest gets real users, is
+  that `connect(2)` to a host port below 1024 needs
+  `PRIV_NETINET_RESERVEDPORT`, as `bind(2)` to one does (`TODO.md`).
+- **Packages.** The image carries only the relay (about 300 kB); apps
+  come from `pkg install`, onto the data disk. Checked in the
+  FreeBSD:16:aarch64 catalog: foot 1.28, gtk3 3.24 (with `gtk3-demo`),
+  xwayland 24.1 and xwayland-satellite 0.8.3, xeyes, wl-clipboard,
+  libdecor, sdl2 2.32 and sdl3 3.4 **with their `WAYLAND` option on**,
+  chocolate-doom 3.1 and doom-freedoom, mesa-dri 26.2. Not needed: seatd,
+  libinput, wlroots, any compositor. GL is software only; *provisional
+  (W3):* that mesa-dri's aarch64 package has llvmpipe, else GL apps do
+  not start and SDL games run with the software renderer over `wl_shm`,
+  which chocolate-doom can do.
+
+#### Kernel prerequisites (part W0)
+
+Copy mode needs no new kernel code, if these hold under kwemu; W0 is the
+spike that says so, `tests/wltest.c` run by `scripts/test-wlprereq.sh`:
+
+| The relay needs | Passing case | Must fail or differ |
+| --- | --- | --- |
+| a `memfd_create` (and `SHM_ANON`) object passed by `SCM_RIGHTS` over a unix socket and mapped `MAP_SHARED` in both processes | a pattern written by either is read by the other, also after the sender grows the object with `ftruncate` and the receiver maps it again | the same with `MAP_PRIVATE` in the receiver does not see the write |
+| seals (the keymap's memfd) | `F_SEAL_WRITE` set, a read-only map works | `write` and a writable shared map fail with `EPERM` |
+| `eventfd` beside sockets in one `poll` | a write from another thread wakes the poll | without the write the poll times out |
+| `poll` on a vsock socket: a non-blocking `connect` to a host listener, `POLLOUT`, `SO_ERROR` 0, then `POLLIN` when the host writes | 1 MiB echoed while an eventfd and a unix socket share the poll | with no host listener `SO_ERROR` is `ECONNREFUSED` |
+| `MSG_CMSG_CLOEXEC`, `MSG_NOSIGNAL`, `pipe2`, `flock` | each behaves as documented | a write to a closed peer without `MSG_NOSIGNAL` raises `SIGPIPE` |
+
+If the shared mapping fails, the fault is in the riscv-derived pmap's
+handling of one object in two address spaces and is fixed there before
+anything else; nothing in this section works around it.
+
+#### The page
+
+- **Listener.** `web/src/wayland.ts`, reduced from unkernel's:
+  `vm.vsock.listen(1023)` once the kernel runs. The first connection
+  loads `wland/client` and `wland.wasm` (a chunk of their own: a visit
+  that opens no app fetches neither) and calls `createWland({ container,
+  link: createStreamLink(connections) })` with no `buffers`, which is copy
+  mode. One link at a time: a second connection is reset. The `wland`
+  npm package is pinned in `web/package.json` to the version unkernel
+  pins.
+- **Where windows appear.** A **Display** tab in the tab strip, shown
+  while the relay's link is up (`open` to `close`: from the first app to
+  the link's end) and selected when the first window maps. Its panel is
+  the box the terminals share and is wland's container, so apps see the
+  panel as their screen and wland's own window handling (move, resize,
+  maximize, popups, Alt+drag) is used as it is; the page draws no frames
+  and has no window manager. The tab's label is the focused window's
+  title, set as text.
+- **Keyboard.** The selected tab has the keyboard: the Display tab gives
+  it to wland, a terminal tab to its xterm. The page's shortcuts listen on
+  `window` in the capture phase (`web/src/keys.ts`), so the prefix (Ctrl-A,
+  Cmd-J on Apple devices) works over an app as over a terminal; prefix
+  then `w` selects the Display tab, and Ctrl-A twice passes one Ctrl-A to
+  the app.
+- **Clipboard.** wland's bridge, plain text both ways: a paste gesture in
+  the Display tab gives the page's clipboard to the focused app, and an
+  app's copy is written to the page's clipboard only within 5 s of a key
+  or click there. Drags from the host stay off (`dnd: false`).
+- **HiDPI.** The output's scale follows `devicePixelRatio`; X windows are
+  shown at scale 1 and upscaled (`--lodpi`). *Provisional (W3):* at scale
+  2 a copy-mode frame has four times the pixels; if `foot` is sluggish
+  there, the page pins `scale: 1` until W4.
+- **Phone width.** At 600 px and below each new toplevel is maximized to
+  the panel. The on-screen keyboard's gaps (no Alt, no function keys) are
+  the terminals' too and are not solved here.
+
+#### Snapshots (§3.12)
+
+- **Saving** is not blocked: the relay's threads sleep in `poll` and
+  `read`, and a relay with no app has no connection at all, so the instant
+  boot artifact is taken with the relay running.
+- **Restoring.** The page does not name the link in `keep`, so the kernel
+  resets it (§3.10); the relay closes its apps, as wland does whenever a
+  link ends, stays up and dials again for the next app. The page's side
+  belongs to the kernel handle: stopping a kernel disposes wland and
+  removes the Display tab, so a resumed machine starts with none and no
+  window has to be closed by hand. **What the user sees:** terminals come
+  back attached, graphical apps are gone. The Pause dialog and the
+  closing question say so when windows are open, and the resume notice
+  counts them. Keeping the link would not help: a new page's compositor
+  has none of the old one's state and the stream has no resync.
+- **Deferred:** `--profile session` keeps the compositor's state in the
+  guest, so apps would survive a restore, at the price of compositing on
+  the emulated CPU. Assess it after W3 if losing apps proves to matter.
+- **kwshm (W4)** adds host state: unkernel's `ShmSnapshot`. Since every
+  app is closed by a restore, the driver forgets all exports at the
+  restore event and the host starts with none.
+
+#### Performance
+
+Nothing is measured yet; all of this is *provisional* until W3. In copy
+mode each frame costs the guest a read of the damage, a pixel conversion,
+a compare against the shadow and LZ4, all on the emulated CPU, then kwvsock
+(64 KiB packets, a 256 KiB socket buffer, one import call per packet).
+Expected: `foot` and GTK widgets, whose damage is small, feel like the
+terminals; a game that repaints its window (640x400 is 1 MB a frame, 35
+MB/s at Doom's rate) is limited by the relay, not by the game. Buffers
+live in guest memory either way and count against it and in a saved
+session. W3 records frames per second, link bytes per second and the
+relay's CPU share. **W4 removes** the conversion, compare, compression
+and the transfer; it is built only if W3 shows the relay as the limit
+(chocolate-doom under 20 frames per second with the relay above half of
+the CPU).
+
+#### Security
+
+The guest is untrusted, root and the relay included, so **every byte on
+port 1023 is hostile input to the page**, whoever sent it; the rule above
+on who may dial protects guest users from each other, not the page.
+
+- wland's own security section is about its HTTP server (loopback only, an
+  `Origin` check, no authentication, "whoever holds the session holds the
+  desktop"). None of that server runs here; its warning carries over as:
+  whoever holds the link sees what is typed and pasted into the Display
+  tab.
+- **Parsing.** The stream and the Wayland messages are decoded by the
+  compositor in wasm: a memory error there stays in its linear memory.
+  The page's own code around it treats titles and app ids as text.
+- **What an app can do to the page:** draw anything inside the Display
+  panel and nowhere else (so page dialogs never appear inside it); get
+  keys and the pointer while its window has focus in the selected Display
+  tab; replace the page's clipboard text within 5 s of the visitor's key
+  or click there; read the clipboard at a paste gesture; ask for pointer
+  lock or fullscreen, which the browser grants only on a gesture and Esc
+  ends; use the page's memory and CPU with many or large windows, which
+  hurts only this tab, on its own origin. wland reads the clipboard on
+  focus if the origin holds `clipboard-read`; the page never asks for that
+  permission.
+- **kwshm (W4)** gives the host page lists of guest memory: the driver
+  exports only shm objects the caller holds open, pins them, and
+  `/dev/kwshm` is root's.
+
+#### Alternatives
+
+- **kwfb and kwinput (fbdev, Xorg with scfb): deferred, part F.** About
+  700 kernel lines (a lazy fbd-style cdev, three evdev devices) plus a
+  canvas and key map in the page, for less than Wayland gives: Xorg's
+  FreeBSD console code probably needs vt(4), which would take the console
+  from `kwcons` and keep the framebuffer attached from boot, and SDL2 on
+  FreeBSD has no fbdev backend. Built only for a named program that needs
+  `/dev/fb0`, after a spike of Xorg without vt.
+- **virtio-gpu and DRM: rejected.** FreeBSD's in-tree virtio-gpu is a 2D
+  scanout, drm-kmod has no virtio-gpu driver and no aarch64 package, the
+  kernel loads no modules, there is no kwvirtio transport, and the host
+  refuses a snapshot while the device holds resources. Accelerated GL, if
+  wanted, is Mesa's `virpipe` over vsock port 1019 (part G; whether
+  FreeBSD's Mesa builds the vtest winsys is unverified).
+- **Rejected:** the Linux `wlandr` under the linuxulator (not ported, and
+  no AF_VSOCK there); a compositor in the guest (sway, cage), which needs
+  DRM and libinput and repeats what wland does.
+
+#### Implementation order
+
+Each part is one reviewed commit (in the fork for W1a to W1c) with its
+exit test.
+
+| Part | Content | Exit test | Must fail or differ |
+| --- | --- | --- | --- |
+| W0 | `tests/wltest.c` | `test-wlprereq.sh`: the table above | its right column |
+| W1a | fork: `os.zig` and `os/linux.zig`, every file through it | upstream's `zig build test` on Linux; a check that `std.os.linux` appears only under `os/` | the check fails on upstream's tree |
+| W1b | `os/freebsd.zig`, the pipe writer, the X launcher, DRM compiled out; the cross-build job | cross builds for both FreeBSD targets; `zig build test` on the build host (FreeBSD/amd64); the aarch64 binary prints `--version` in the guest | the vsock address test fails without `svm_len`; the stalled-reader test fails with a plain `write` |
+| W1c | the HTTP server and the fixture app on FreeBSD; release targets | wland's headless end-to-end test on the build host | a fixture that draws another colour fails the pixel check |
+| W1d | `mkdistro.sh` builds and installs the relay; `rc.d/wlandr`; kwtty's environment | `test-wlandr.sh` (Node, `wland/headless` on a vsock listener): the fixture app's window arrives with its pixels; with no listener the app is refused and the relay logs `no engine on link vsock:2:1023 (ConnectionRefused)` | `nobody` cannot reach the relay's socket |
+| W2a | `web/src/wayland.ts`, the Display tab, keyboard | `test-display.sh` (Playwright, `/Volumes/Optaine/fbsd-unkernel/pw`): `foot` shows in the tab; typed text reaches it (a file it writes, read by `vm.exec`); after the prefix and `1` typing reaches the terminal | with the listener off (`?wayland=0`) there is no tab and `foot` exits refused |
+| W2b | clipboard, scale, phone width | `wl-copy` text is on the page's clipboard after a key; a paste reaches `wl-paste`; at device scale 2 the canvas has twice the pixels; at 390 px the window fills the panel | a copy while a terminal tab is selected leaves the page's clipboard alone |
+| W2c | snapshots: dialog texts, the notice | `test-session.sh` grows a case: save with `foot` open, resume: its process is gone, the relay runs, a new `foot` shows; `test-instant.sh` with the relay in the artifact | with the link named in `keep` the old process stays and no window comes back |
+| W3 | `gtk3-demo`, xeyes through satellite, chocolate-doom with freedoom; the numbers | `test-wlapps.sh`: each window's title appears and Doom's title screen matches; frames, bytes and CPU recorded here | xeyes with `DISPLAY` unset fails to start |
+| W4a | `sys/wasm/dev/kwshm` (wired pages of the shm object, the five imports, IRQ 7), if W3 asks | `test-kwshm.sh`: the host reads a guest pattern in place; restore forgets exports | a descriptor that is not shm is refused; `nobody` cannot open the device |
+| W4b | the relay's `--buffers kwshm` on FreeBSD; the page's `handleSource` | `test-display.sh` in both modes | link bytes per frame fall from the frame's size to its messages' |
+
 ---
 
 ## 4. Phases
@@ -1138,8 +1444,10 @@ unkernel's abitest/kwtest ideas covers them as a FreeBSD test binary, plus
 
 - A FreeBSD profile in `js/core/instance.ts` and the CLI, and the page
   booting FreeBSD.
-- `vt_fb` on kwfb, evdev/kbd/sysmouse on kwinput, a sound(4) channel on
-  kwsnd.
+- A sound(4) channel on kwsnd.
+- Graphics (§3.13), in its parts W0 to W3, each with its exit test:
+  Wayland apps as windows of the page through wland, with no display or
+  input driver. kwfb and kwinput are deferred there.
 - A `kwvirtio` transport under FreeBSD's virtio framework. With it, p9fs
   serves host directory mounts through unkernel's existing 9p host.
 - AF_VSOCK with the kwvsock transport, and kwtty (section 3.10): exec,
@@ -1160,6 +1468,8 @@ FreeBSD, and the page boots in Chrome and Firefox.
   resume and instant boot.
 - Measure syscall, fork and page-fault costs against unkernel/Linux.
 - The linuxulator for Linux/aarch64 binaries.
+- kwshm, zero-copy Wayland buffers (§3.13, W4), if W3's numbers ask for
+  it.
 
 ---
 
@@ -1174,6 +1484,8 @@ FreeBSD, and the page boots in Chrome and Firefox.
 | ID-register or ABI drift between kwemu's Linux view and FreeBSD/arm64 | Low | A test binary comparing `elf_aux_info` and `mrs` output with real FreeBSD/arm64 under qemu. |
 | Kernel built from main (16) with a 15.x userland | Low | `COMPAT_FREEBSD14/15`; or cross-build world from the same tree (`make.py TARGET=arm64`). |
 | No AF_VSOCK in FreeBSD | Medium for SDK features | A vsock family of our own (section 3.10). |
+| The relay is a fork of a Linux-only Zig program until upstream takes the FreeBSD port | Medium: we carry the fork | One OS layer and no change to the Linux build, so the patch is small to take and to rebase (§3.13). |
+| Copy-mode graphics is too slow on the emulated CPU | Medium: games and large repaints | Measured in W3; kwshm (W4) removes the per-frame work (§3.13). |
 | Park points are about 30 lines in 20 MI loops, and a kernel thread without one fails every snapshot | Medium | One macro, empty on other architectures; a commit per group; a failed cycle names the thread (§3.12). |
 
 ---

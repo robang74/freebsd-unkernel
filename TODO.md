@@ -180,11 +180,15 @@
 ## vsock (`sys/wasm/dev/kwvsock/kwvsock.c`)
 
 - [Medium] Any local user can connect(2) to the host's vsock services
-  (9p 564, GL 1019, host commands 1020, WASI 1021), as on Linux. If a
+  (9p 564, GL 1019, host commands 1020, WASI 1021, the Wayland
+  compositor 1023), as on Linux. If a
   service trusts the guest as its root, a user bypasses the guest's
   permissions. Decide: document it, or have the host accept only
   privileged source ports (< 1024, which bind(2) already guards) for its
   ports below 1024, or a policy sysctl.
+  Left open by the owner while root is the image's only user; the fix
+  then is that connect(2) to a host port below 1024 needs
+  `PRIV_NETINET_RESERVEDPORT` (PLAN.md section 3.13).
 - [Low] Control packets (RESPONSE, RST, CREDIT_UPDATE) are dropped when
   the queue of packets the host refused is full (256) or `malloc` fails;
   a lost RESPONSE leaves the host's connect pending. Only a host that
@@ -399,3 +403,28 @@
 - [Low] `sys/wasm/wasm/park.c` a parked user thread resumes through
   `fork_exit()`, which calls `sv_schedtail` again. The native sysvec has
   none; the linuxulator's stores the child's tid a second time.
+
+## Graphics (PLAN.md section 3.13)
+
+- [Medium] `wland/server/src/os/freebsd.zig` (the fork) `AF_VSOCK` 45 is
+  this kernel's number, not FreeBSD's; a generic FreeBSD `wlandr` would
+  carry it. Ask upstream whether `--link vsock` on FreeBSD should be a
+  build option until FreeBSD has a vsock family of its own.
+- [Medium] `web/src/wayland.ts` wland's keyboard layout is fixed to US,
+  and wland has not run in Safari (its README, Known limits). Check the
+  Display tab on a Mac and an iPad once W2a lands; say so on the page if
+  it does not work there.
+- [Low] `rc.d/wlandr` installing xwayland-satellite after boot needs a
+  relay restart, which closes the open apps: `wlandr` refuses a
+  `--xwayland PATH` that is not executable at start. Looking the path up
+  at the first X client, as it does for Xwayland, would remove the case
+  (an upstream change).
+- [Low] Packages: whether mesa-dri's aarch64 package has llvmpipe, and
+  whether FreeBSD's Mesa builds the virgl vtest winsys (part G), are
+  unverified; W3 checks the first.
+- [Low] `rc.d/wlandr` one relay, root's. A desktop user other than root
+  needs its own relay and a rule for who may dial host port 1023.
+- [Low] `web/src/wayland.ts` files dropped on or pasted into an app, and
+  HTML or images on the clipboard, are not bridged (unkernel's `drop.ts`,
+  `wayland/paste.ts` and `copyout.ts` are the code to adapt).
+

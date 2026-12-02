@@ -424,16 +424,10 @@
   (`writeNoWait`, `isPipe`, `setParentDeathSignal`, `pidAlive`,
   `faultAddr`) into the layer: the full Linux release binaries stay byte
   for byte, the ReleaseSmall `wlandr-link-linux-*` ones differ in code
-  placement (x64 24 bytes longer). Tell upstream in the layer's PR.
-- [High] `wland/core/src/compositor.zig` `presentation_clock_monotonic`
-  wp_presentation.clock_id is 1, Linux's CLOCK_MONOTONIC; on FreeBSD 1
-  is CLOCK_VIRTUAL (MONOTONIC is 4), so an app's presentation times
-  compare with the wrong clock, and the headless E2E's presentation check
-  fails on FreeBSD (commit to presented of hours). Proposed: a FEATURE
-  frame `clock_id` (u32) the relay sends among its leading FEATURE frames
-  when its CLOCK_MONOTONIC is not 1 (the core keeps it per link, the
-  session host too); Linux relays and old cores unchanged. Needs
-  upstream's agreement (STREAM.md).
+  placement (x64 24 bytes longer). Tell upstream in the layer's PR,
+  and offer FEATURE clock_id (STREAM.md) with it: against 4b80081 it
+  changes the full binaries (their session compositor learns the kind)
+  and leaves the link ones byte for byte.
 - [Low] `wland/server/src/os/freebsd.zig` `isPipe` takes anonymous pipes
   only, but it fstats every fd first: a client's fd on a FUSE file or
   FIFO whose server never answers stalls the thread that checks it (and
@@ -451,13 +445,10 @@
   per-call RWF_NOWAIT; look for a kernel-side answer (a non-blocking
   write flag, or the pipe writer moving to a descriptor of its own).
 - [Medium] `wland/tools/relay-e2e-test.ts` does not run on FreeBSD: it
-  reads buffers through `--buffers procfd` (/proc/<pid>/fd). A variant
-  on `--buffers copy` would cover the stream link there.
-- [Medium] `wland/tools/headless-e2e-test.ts` (W1c exit test) has no
-  must-fail evidence yet: a fixture whose simple-shm paints one solid
-  colour still passed `screenshot non-blank (256 colours sampled)` on
-  FreeBSD. Find what that screenshot samples, then show a fixture that
-  draws another colour failing a pixel check.
+  reads buffers through `--buffers procfd` (/proc/<pid>/fd). A
+  `--buffers copy` variant would cover the stream link there; it is not
+  small: phases 1, 2 and 5 check procfd reads, handle lifetimes and
+  composites against the client's buffer, each needing a copy branch.
 - [Low] `wland/.github/workflows/release.yml` packs only the Linux
   binaries; `zig build release` also makes `wlandr{,-link}-freebsd-*`.
   Ask upstream whether the GitHub release should carry them.

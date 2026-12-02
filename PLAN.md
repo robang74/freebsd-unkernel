@@ -1184,6 +1184,13 @@ Our machine is one user of it.
   `dial()` clears `O_NONBLOCK` after its connect, not `SOCK_NONBLOCK`
   (the same value on Linux only); otherwise the link stays non-blocking
   on FreeBSD and its first read fails with `EAGAIN`.
+  *Settled (W1c):* wland's headless end-to-end test passes on the build
+  host (140 checks) once the relay names its CLOCK_MONOTONIC (4 on
+  FreeBSD, where 1 is CLOCK_VIRTUAL) to the compositor in a FEATURE
+  `clock_id` frame, which a Linux relay never sends. Its
+  weston-simple-shm phase checks the fixture's pixels exactly: a fixture
+  with red and blue swapped fails it, while the colour count it had
+  alone still passed.
 - **Estimate.** About 5 working days until `foot` draws from our guest
   (the layer and its Linux half 1, the FreeBSD half with the pipe writer
   and the X launcher 2, tests on the build host and the first runs under

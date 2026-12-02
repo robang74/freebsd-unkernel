@@ -474,12 +474,6 @@
   `--xwayland PATH` that is not executable at start. Looking the path up
   at the first X client, as it does for Xwayland, would remove the case
   (an upstream change).
-- [Medium] `wland/server/src/main.zig` `dial()`: the fix that clears
-  `O_NONBLOCK` (not `SOCK_NONBLOCK`) after the connect is on the fork's
-  branch `w1d-dial-nonblock` (08edb1c, on top of 1fdff1b), which
-  `scripts/mkdistro.sh` pins; take it into the `freebsd` branch and move
-  the pin there. Without it the guest's relay drops every engine link at
-  its first read (`scripts/test-wlandr.sh`).
 - [Medium] `distro/etc/rc.d/wlandr` with xwayland-satellite installed,
   X display `:0` lives in the shared `/tmp`: while the relay is down (a
   `service wlandr restart`, daemon's restart delay) a user can take

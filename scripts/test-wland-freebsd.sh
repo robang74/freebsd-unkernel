@@ -2,20 +2,25 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com>
 #
-# The relay on FreeBSD (PLAN.md section 3.13, part W1b). In the colima
-# container unkernel-build (Zig 0.16), from a copy of /host/wland at
-# /work/wland-freebsd: wlandr for x86_64-freebsd and aarch64-freebsd (the
-# full build and the --link-only ReleaseSmall one), and wland's unit tests
-# for x86_64-freebsd in the variants its AGENTS.md names (zig build
-# test-bin). On the FreeBSD build host (KB_HOST, as kbuild.sh): the unit
-# tests, then a smoke run of the relay built for it:
+# The relay on FreeBSD (PLAN.md section 3.13, parts W1b and W1c). In the
+# colima container unkernel-build (Zig 0.16), from a copy of /host/wland at
+# /work/wland-freebsd: wlandr and wland-fixture for x86_64-freebsd and
+# aarch64-freebsd (the full build and the --link-only ReleaseSmall one),
+# `zig build release` (the Linux and FreeBSD release binaries), and wland's
+# unit tests for x86_64-freebsd in the variants its AGENTS.md names (zig
+# build test-bin). On the FreeBSD build host (KB_HOST, as kbuild.sh; it
+# needs node): the unit tests, wland's headless end-to-end test
+# (tools/headless-e2e-test.ts, the fixture apps against wlandr's WebSocket
+# and wland/headless) with the relay and fixture built for it, then a smoke
+# run of that relay:
 #   1. wlandr --version lists no dmabuf mode;
 #   2. wlandr --link unix:L dials a listener on L, and an app (nc sending
-#      wl_display.get_registry; wland-fixture makes Linux system calls)
-#      that connects to
-#      its wayland socket reaches the link (more bytes);
+#      wl_display.get_registry) that connects to its wayland socket reaches
+#      the link (more bytes);
 #   3. with --link-on-demand and no listener the app is refused and the
 #      relay logs `no engine on link unix:L (ConnectionRefused)`.
+# tools/relay-e2e-test.ts is not run: it reads buffers through
+# --buffers procfd (/proc/<pid>/fd), which FreeBSD has not.
 #   scripts/test-wland-freebsd.sh   -> PASS or FAIL
 #   log in /Volumes/Optaine/fbsd-unkernel/logs/test-wland-freebsd.log
 set -u
@@ -50,11 +55,12 @@ for t in x86_64-freebsd aarch64-freebsd; do
 	step link-$t -Dtarget=$t -Dhttp=false -Dsession=false \
 	    -Doptimize=ReleaseSmall
 done
+step release release
 step test -Dtarget=x86_64-freebsd test-bin
 step test-debug -Dtarget=x86_64-freebsd -Doptimize=Debug test-bin
 step test-nohttp -Dtarget=x86_64-freebsd -Dhttp=false test-bin
 step test-nosession -Dtarget=x86_64-freebsd -Dsession=false test-bin
-ls -l out/*/bin/wlandr
+ls -l out/*/bin/wlandr out/release/release/
 exit $rc
 SH
 if [ $? -ne 0 ]; then
@@ -67,7 +73,9 @@ w=$($SSH "$HOST" 'mktemp -d /tmp/wland-freebsd.XXXXXX') || {
 	echo "FAIL: mktemp on $HOST"; exit 1; }
 if ! docker exec unkernel-build tar -C /work/wland-freebsd/out -cf - \
     full-x86_64-freebsd/bin test test-debug test-nohttp test-nosession |
-    $SSH "$HOST" "tar -C $w -xf -" >> "$LOG" 2>&1; then
+    $SSH "$HOST" "tar -C $w -xf -" >> "$LOG" 2>&1 ||
+    ! COPYFILE_DISABLE=1 tar -C "$TOP/wland" -cf - lib test tools package.json tsconfig.json |
+    $SSH "$HOST" "mkdir $w/src && tar -C $w/src -xf -" >> "$LOG" 2>&1; then
 	$SSH "$HOST" "rm -rf $w"
 	echo "FAIL: copy to $HOST (see $LOG)"
 	exit 1
@@ -91,6 +99,18 @@ for v in test test-debug test-nohttp test-nosession; do
 done
 
 b=$w/full-x86_64-freebsd/bin
+echo "=== headless e2e"
+mkdir -p "$w/src/zig-out" && ln -s "$b" "$w/src/zig-out/bin"
+if ! command -v node > /dev/null; then
+	echo "E2E FAIL: no node on this host"; rc=1
+else
+	(cd "$w/src" && timeout 900 node tools/headless-e2e-test.ts) > "$w/e2e.out" 2>&1
+	r=$?
+	grep -v "^  ok" "$w/e2e.out"
+	echo "$(grep -c "^  ok" "$w/e2e.out") checks ok; exit $r"
+	[ $r -eq 0 ] || { echo "E2E FAIL"; rc=1; }
+fi
+
 export XDG_RUNTIME_DIR=$w/run
 mkdir -m 0700 "$XDG_RUNTIME_DIR"
 fail() { echo "SMOKE FAIL: $*"; rc=1; }

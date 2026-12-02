@@ -425,28 +425,42 @@
   `faultAddr`) into the layer: the full Linux release binaries stay byte
   for byte, the ReleaseSmall `wlandr-link-linux-*` ones differ in code
   placement (x64 24 bytes longer). Tell upstream in the layer's PR.
-- [Medium] `wland/test/fixture` (W1c) `wland-fixture` makes Linux system
-  calls directly and dies of SIGSYS on FreeBSD; the FreeBSD smoke
-  (`scripts/test-wland-freebsd.sh`) uses `nc` as its app until the
-  fixture goes through a layer of its own.
-- [Medium] `wland/server/src/harness.zig` `expectMemfds` checks nothing
-  on FreeBSD: `F_KINFO` gives a memfd (SHM_ANON) no path, so the relay
-  tests' fd-leak counts are Linux-only. Count fds whose fstat `st_dev`
-  and `st_ino` match the test's own memfd, on both OSes.
-- [Medium] `wland/server/src/os/freebsd.zig` `isPipe` accepts a named
-  FIFO, whose fstat and close go to its filesystem: a client serving a
-  FIFO from a FUSE mount it controls can block the link thread
-  (`Writer.start`'s check, the parked fd's close). Accept anonymous pipes
-  only (`st_dev` equal to a pipe the layer made itself).
+- [High] `wland/core/src/compositor.zig` `presentation_clock_monotonic`
+  wp_presentation.clock_id is 1, Linux's CLOCK_MONOTONIC; on FreeBSD 1
+  is CLOCK_VIRTUAL (MONOTONIC is 4), so an app's presentation times
+  compare with the wrong clock, and the headless E2E's presentation check
+  fails on FreeBSD (commit to presented of hours). Proposed: a FEATURE
+  frame `clock_id` (u32) the relay sends among its leading FEATURE frames
+  when its CLOCK_MONOTONIC is not 1 (the core keeps it per link, the
+  session host too); Linux relays and old cores unchanged. Needs
+  upstream's agreement (STREAM.md).
+- [Low] `wland/server/src/os/freebsd.zig` `isPipe` takes anonymous pipes
+  only, but it fstats every fd first: a client's fd on a FUSE file or
+  FIFO whose server never answers stalls the thread that checks it (and
+  the fd's close). An `lseek` ESPIPE test before the fstat would keep
+  vnodes out; the layers should state `isPipe`'s contract as "write and
+  close never wait on a filesystem" (Linux accepts FIFOs, rightly).
+- [Low] `wland/server/src/main.zig` FreeBSD `wlandr --version` still lists
+  `no-fence-wait` and the parser takes the flag, which needs `--dmabuf`;
+  gate both on `os.has_dmabuf`. A golden copy of the Linux usage text
+  would keep it byte for byte by test, not by care.
 - [Medium] `wland/server/src/os/freebsd.zig` `writeNoWait` (POLLOUT, then
   at most PIPE_BUF) can still sleep when the receiver keeps a blocking dup
   of the write end and fills the pipe between the poll and the write; the
   writer thread then hangs and its deadlines with it. FreeBSD has no
   per-call RWF_NOWAIT; look for a kernel-side answer (a non-blocking
   write flag, or the pipe writer moving to a descriptor of its own).
-- [Low] `wland/server/src/main.zig` on FreeBSD `wlandr --help` still
-  describes `--dmabuf` and `--buffers procfd`, which this build refuses;
-  `--version` lists neither.
+- [Medium] `wland/tools/relay-e2e-test.ts` does not run on FreeBSD: it
+  reads buffers through `--buffers procfd` (/proc/<pid>/fd). A variant
+  on `--buffers copy` would cover the stream link there.
+- [Medium] `wland/tools/headless-e2e-test.ts` (W1c exit test) has no
+  must-fail evidence yet: a fixture whose simple-shm paints one solid
+  colour still passed `screenshot non-blank (256 colours sampled)` on
+  FreeBSD. Find what that screenshot samples, then show a fixture that
+  draws another colour failing a pixel check.
+- [Low] `wland/.github/workflows/release.yml` packs only the Linux
+  binaries; `zig build release` also makes `wlandr{,-link}-freebsd-*`.
+  Ask upstream whether the GitHub release should carry them.
 - [Low] `wland/server/src/os/freebsd.zig` `writeNoWait` writes at most
   `PIPE_BUF` (512) bytes per poll, so a large clipboard payload costs two
   system calls per 512 bytes; a FIONSPACE-style query of the pipe's room

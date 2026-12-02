@@ -4,7 +4,7 @@
 // The page's instant boot in headless Chromium (scripts/test-instant.sh
 // serves the page with FBSD_INSTANT and runs this): a fresh profile starts
 // from the shipped snapshot, its data disk made from the template, and its
-// shell answers; Suspend and reload resume the saved session instead. Then
+// shell answers; Pause and reload resume the saved session instead. Then
 // the cases that must boot cold: a profile with other settings (2 GiB),
 // and a build.json whose snapshot SHA-256 does not match the file.
 //   node tests/instant-browser.mjs URL SHOTS-PREFIX  (PW: playwright-core's directory)
@@ -73,7 +73,7 @@ try {
 
 	// A saved session wins over the shipped snapshot.
 	await a.page.click("#suspend");
-	await waitStatus(a.page, /^Suspended/, 60_000);
+	await waitStatus(a.page, /^Paused/, 60_000);
 	await load(a.page, (q) => q.reload());
 	const st2 = await status(a.page);
 	if (/^Resumed in/.test(st2) && (await rows(a.page, 0)).includes("ok-42"))

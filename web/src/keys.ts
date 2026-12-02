@@ -6,7 +6,7 @@
 // web/src/keys.ts:
 // - the prefix: Ctrl-A as in GNU screen, then a key: 0 or t the console,
 //   1 to 9 that terminal, n or c a new terminal, x close the current one,
-//   and the page's own keys (installShortcuts()' `more`: z suspends).
+//   and the page's own keys (installShortcuts()' `more`: z pauses).
 //   Ctrl-A twice sends one Ctrl-A on to the guest (sh's and readline's
 //   start of line, or a screen or tmux in the guest); a held Ctrl-A's
 //   repeats go to the guest as they are. On Apple devices the prefix is

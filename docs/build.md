@@ -32,9 +32,10 @@ xterm.js console, and more terminals as tabs (shells over kwtty). It
 serves the kernel `kboot.sh` last fetched
 (`/Volumes/Optaine/fbsd-unkernel/kernel-main.wasm`) and the minimal
 image from `mkdistro.sh` as a read-only disk, read lazily with HTTP range
-requests, and boots multi-user to a root shell. Suspend saves the running
-machine in the browser's IndexedDB and stops it; the next load resumes it
-instead of booting (`web/src/session.ts`; `scripts/test-session.sh` drives
+requests, and boots multi-user to a root shell. Pause saves the running
+machine in the browser's IndexedDB and holds it; Continue goes on in
+place, and after the tab is closed the next load resumes it instead of
+booting (`web/src/session.ts`, `autosuspend.ts`; `scripts/test-session.sh` drives
 the page in headless Chromium with playwright-core). `npx vite build` in
 `web/` makes a static site in `web/dist/` with both images copied in (the
 kernel stripped of DWARF, about 4 MB). The site is relative, so it works

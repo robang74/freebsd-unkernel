@@ -49,6 +49,8 @@ export interface TerminalsOptions {
 	alive: () => boolean;
 	/** How the shortcuts are written in the hints ("Ctrl-A", keys.ts). */
 	prefix: string;
+	/** Input for the guest from a terminal tab (keys, a paste, mouse reports). */
+	typed?: (d: string) => void;
 }
 
 export interface Terminals {
@@ -249,6 +251,7 @@ export function createTerminals(opts: TerminalsOptions): Terminals {
 	}
 
 	function input(t: Tab, d: string) {
+		opts.typed?.(d);
 		const s = t.session!;
 		// After this key's handling: closing disposes the terminal.
 		if (s.state === "ended" && d.includes("\r"))

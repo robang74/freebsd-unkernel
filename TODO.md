@@ -128,13 +128,20 @@
 - [Low] `web/src/session.ts` the saved session holds the guest's RAM
   (typed passwords, keys, TLS state) unencrypted in IndexedDB, as the
   OPFS data disk holds its files: readable by anything running on the
-  page's origin (freebsd.deglitch.com, its own) or on the machine.
+  page's origin (freebsd.deglitch.com, its own) or on the machine. On
+  phones and tablets a used machine is saved on every hide by default
+  (Suspend when the tab is hidden), so the image is written without the
+  user asking; a stored `auto: false` cannot tell a deliberate off from
+  the default, so such a phone user gets the switch on.
 
 - [Low] `web/src/main.ts` `boot()` (record choice, notes, router, creation,
   resume wiring, exit) and `suspend()` (three local flags, two raced
   promises, `saving` meaning saving or held) are long; split out
   `takeSession()` / `onResumed()` and give `suspend()` an outcome type
   ("held" | "stopped" | "continued") and a `held` flag of its own.
+  `SuspendFacts.running` means "can be saved" (it needs the data disk);
+  the beforeunload handler overrides it inline to mean "alive": two
+  named fields would make that asymmetry explicit.
 
 - [Low] `scripts/test-session.sh` does not drive Suspend when the tab is
   hidden in the browser (Playwright cannot hide a page); its decisions

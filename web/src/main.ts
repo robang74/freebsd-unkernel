@@ -18,13 +18,17 @@
 // (deploy/wisp), which accepts browsers only from this page's origin and
 // limits what anyone can do through it. ?net=0 boots without a network.
 //
-// Suspend (the top bar, the prefix and z, or by itself when the tab is
-// hidden: Settings) saves the running machine in the browser and stops it
-// (session.ts, autosuspend.ts); the next load, or Resume, restores it
-// instead of booting: the console's screen as it was and the terminal tabs
-// attached again to their sessions. Only the tab that has the data disk
-// saves, resumes or deletes the saved session; any cold boot of that tab
-// deletes it, since the boot writes the disk.
+// Pause (the top bar, the prefix and z) saves the running machine in the
+// browser and holds it; so does a hidden tab by itself (Settings: on by
+// default on phones and tablets). Continue, or showing the tab, lets it go
+// on in place; a tab closed meanwhile loses nothing: the next load resumes
+// the session quietly instead of booting, with the console's screen as it
+// was and the terminal tabs attached again to their sessions. A hold that
+// lasts too long becomes a stop, and the page offers Resume. Closing a
+// running machine someone used asks first (Settings), and a user who stays
+// is offered Pause (session.ts, autosuspend.ts). Only the tab that has the
+// data disk saves, resumes or deletes the saved session; any cold boot of
+// that tab deletes it, since the boot writes the disk.
 
 import { createKernelOn, type BootProgress, type KernelHandle } from "../../unkernel/js/core/instance.ts";
 import { SnapshotCommitError, type KernelSnapshot } from "../../unkernel/js/core/snapshot.ts";
@@ -37,7 +41,8 @@ import { createTerminals } from "./terminals.ts";
 import { APPLE, installShortcuts, PREFIX } from "./keys.ts";
 import { setTheme, THEME_CHOICES, type ThemeChoice } from "./theme.ts";
 import { clearSession, loadSession, resumePlan, saveSession, ScreenTail, sessionInfo, type SessionMeta } from "./session.ts";
-import { AutoSuspend, AUTO_SUSPEND_DELAY_S, AUTO_SUSPEND_HOLD_MS, SuspendSaveError } from "./autosuspend.ts";
+import { AutoSuspend, AUTO_SUSPEND_DELAY_S, AUTO_SUSPEND_HOLD_MS, autoSuspendChoice, autoSuspendDelay, isMobile, LEAVE_OFFER_MS,
+    LEAVE_STAYED_MS, Pause, SuspendSaveError, wantLeavePrompt, type SuspendFacts } from "./autosuspend.ts";
 import { instantManifest, plainName, loadInstant, type BuildInfo } from "./instant.ts";
 
 // A deployed site's build.json (scripts/deploy-pages.sh): its sources, the
@@ -56,22 +61,25 @@ async function images(): Promise<{ kernel: URL; root: URL }> {
 	};
 }
 // The settings dialog's choices, kept in the browser and applied at the next
-// boot, but for the theme and suspending a hidden tab, applied at once;
-// ?net=0 turns the network off for one load. index.html reads the theme
-// before the page draws.
-interface Settings { mem: number; net: boolean; keep: boolean; theme: ThemeChoice; auto: boolean }
+// boot, but for the theme, suspending a hidden tab and the question on
+// closing, applied at once; ?net=0 turns the network off for one load.
+// index.html reads the theme before the page draws. autoSuspend is null
+// until the user sets the switch: the device's default (autosuspend.ts).
+interface Settings { mem: number; net: boolean; keep: boolean; theme: ThemeChoice; autoSuspend: boolean | null; askLeave: boolean }
 const SETTINGS_KEY = "fbsd-unkernel-settings";
 const MEMORY_CHOICES = [512, 1024, 2048, 3072];
+const MOBILE = isMobile();
 function loadSettings(): Settings {
-	const d: Settings = { mem: 1024, net: true, keep: true, theme: "system", auto: false };
+	const d: Settings = { mem: 1024, net: true, keep: true, theme: "system", autoSuspend: null, askLeave: true };
 	try {
-		const s = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}") as Partial<Settings>;
+		const s = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}") as Partial<Settings> & { auto?: unknown };
 		return {
 			mem: MEMORY_CHOICES.includes(s.mem as number) ? (s.mem as number) : d.mem,
 			net: typeof s.net === "boolean" ? s.net : d.net,
 			keep: typeof s.keep === "boolean" ? s.keep : d.keep,
 			theme: THEME_CHOICES.includes(s.theme as ThemeChoice) ? (s.theme as ThemeChoice) : d.theme,
-			auto: typeof s.auto === "boolean" ? s.auto : d.auto,
+			autoSuspend: autoSuspendChoice(s),
+			askLeave: typeof s.askLeave === "boolean" ? s.askLeave : d.askLeave,
 		};
 	} catch {
 		return d;
@@ -100,6 +108,7 @@ const rebootButton = $("reboot") as HTMLButtonElement;
 const resetButton = $("reset") as HTMLButtonElement;
 const suspendButton = $("suspend") as HTMLButtonElement;
 const suspendedCard = $("suspended");
+const notice = $("notice");
 const about = $("about") as HTMLDialogElement;
 
 type StatusState = "busy" | "ok" | "err" | "idle";
@@ -146,13 +155,14 @@ const terminals = createTerminals({
 	},
 	alive: () => vm !== null,
 	prefix: PREFIX,
+	typed: (d) => guestInput(d),
 });
 installShortcuts(terminals, $("prefix"), { z: () => suspendButton.click() });
 for (const e of document.querySelectorAll(".kbd-prefix"))
 	e.textContent = PREFIX;
 if (APPLE)
 	$("prefix-note").textContent = "; Ctrl-A goes to the shell as it is";
-// The console, tab 0. What it shows of the guest is kept for a Suspend.
+// The console, tab 0. What it shows of the guest is kept for a Pause.
 const term = terminals.console;
 const screen = new ScreenTail();
 function conWrite(s: string) {
@@ -226,7 +236,7 @@ async function ownDataDisk(): Promise<boolean> {
 
 // One boot, reset or suspend at a time: the buttons follow this state.
 let busy = false;
-// A Suspend is saving, or holds the kernel at its snapshot point.
+// A Pause or a suspend when hidden is saving, or holds the kernel at its snapshot point.
 let saving = false;
 function setBusy(b: boolean) {
 	busy = b;
@@ -237,8 +247,8 @@ function updateButtons() {
 	resetButton.disabled = busy || saving || !diskOwned || !settings.keep;
 	suspendButton.disabled = busy || saving || !vm || !up || !bootOwned;
 	suspendButton.title = vm && up && !bootOwned ?
-	    "Suspend: only the tab that keeps changes on the data disk can save its session" :
-	    "Suspend: save this session and stop";
+	    "Pause: only the tab that keeps changes on the data disk can save its session" :
+	    "Pause: save this session and hold it (the tab can then be closed)";
 }
 
 // Boot, or with `resume` restore the saved session if it matches (a load,
@@ -247,6 +257,9 @@ function updateButtons() {
 async function boot(resume = false, note = "") {
 	setBusy(true);
 	showSuspended(null);
+	pause.reset();
+	hideNotice();
+	hiddenNote = null;
 	userSpace = deferred();
 	up = false;
 	interacted = false;
@@ -405,6 +418,7 @@ async function boot(resume = false, note = "") {
 	if (!inputHooked) {
 		inputHooked = true;
 		term.onData((d) => {
+			guestInput(d);
 			if (inputHeld)
 				inputHeld.push(d);
 			else
@@ -458,7 +472,7 @@ async function boot(resume = false, note = "") {
 		auto.update();
 
 	// A restart (settings, reset) stops this kernel and boots another, and a
-	// Suspend stops it at its snapshot; this one's exit then reports nothing.
+	// hold that became a stop ends it at its snapshot; this one's exit then reports nothing.
 	const self = vm;
 	const r = await self.exited;
 	if (saving)
@@ -471,16 +485,16 @@ async function boot(resume = false, note = "") {
 	conWrite(`\r\n\x1b[2m[kernel exited: ${r.reason}]\x1b[0m\r\n`);
 }
 
-// Suspend: the kernel parks, the session is stored (session.ts) while it
-// waits at its snapshot point, and it stops only once that committed. With
-// `hold` (a hidden tab) it waits there instead, resolving "held", until
-// continueHeld() lets it go on or the hold becomes a stop. A refusal (a
-// stopped process, I/O in flight) or a failed save leaves it running.
+// Pause and suspending a hidden tab: the kernel parks, the session is
+// stored (session.ts) while it waits at its snapshot point, and it is held
+// there only once that committed, resolving "held", until continueHeld()
+// lets it go on or the hold becomes a stop (the Suspended card). A refusal
+// (a stopped process, I/O in flight) or a failed save leaves it running.
 let suspendDone: Promise<void> = Promise.resolve();
 let release: ((how: "stop" | "continue") => void) | null = null;
 // The held session's record (SessionMeta.saved).
 let heldSaved = 0;
-function suspend(hold: boolean): Promise<"held" | "stopped"> {
+function suspend(): Promise<"held" | "stopped"> {
 	const k = vm;
 	if (!k || !up || !bootOwned || busy || saving)
 		return Promise.reject(new Error("the system is not running here"));
@@ -488,11 +502,13 @@ function suspend(hold: boolean): Promise<"held" | "stopped"> {
 	updateButtons();
 	const before = statusNow;
 	const t0 = performance.now();
+	let secs = 0;
+	let wasHeld = false;
 	let meta: SessionMeta | null = null;
 	let goOn = false;
 	let exited = false;
 	void k.exited.then(() => { exited = true; });
-	setStatus(hold ? "Suspending in the background" : "Suspending");
+	setStatus("Saving the session");
 	let held!: () => void;
 	const heldP = new Promise<"held">((r) => { held = () => r("held"); });
 	const p = k.snapshot({
@@ -503,70 +519,86 @@ function suspend(hold: boolean): Promise<"held" | "stopped"> {
 			if (signal.aborted)
 				await clearSession(meta.saved);
 		},
-		...(hold ? {
-			hold: (_snap: KernelSnapshot, signal: AbortSignal) => new Promise<"stop" | "continue">((res) => {
-				heldSaved = meta!.saved;
-				release = (how) => { goOn = how === "continue"; release = null; res(how); };
-				signal.addEventListener("abort", () => release?.("stop"), { once: true });
-				setStatus("Suspended in the background", "idle");
-				held();
-			}),
-		} : {}),
+		hold: (_snap: KernelSnapshot, signal: AbortSignal) => new Promise<"stop" | "continue">((res) => {
+			heldSaved = meta!.saved;
+			secs = (performance.now() - t0) / 1000;
+			wasHeld = true;
+			release = (how) => { goOn = how === "continue"; release = null; res(how); };
+			signal.addEventListener("abort", () => release?.("stop"), { once: true });
+			setStatus("Paused", "idle");
+			$("terms").classList.add("held");
+			held();
+		}),
 	});
-	const done = p.then(() => {
-		saving = false;
-		release = null;
-		if (goOn && !exited) {
-			// Shown again: it went on (continueHeld() deleted the record).
-			setStatus(...before);
-			updateButtons();
-			return "stopped" as const;
-		}
+	// The hold became a stop, or the kernel ended while held: its record
+	// stays, and the Suspended card offers Resume.
+	const heldStopped = () => {
 		if (vm === k) {
 			vm = null;
 			bootGen++;
 			kernelGone();
 		}
-		showSuspended(meta, (performance.now() - t0) / 1000);
+		pause.ended();
+		showSuspended(meta, secs);
 		auto.heldEnded();
 		return "stopped" as const;
+	};
+	const done = p.then(() => {
+		saving = false;
+		release = null;
+		$("terms").classList.remove("held");
+		if (goOn) {
+			// It went on, or ended just then: continueHeld() deleted the
+			// record either way, and an exit is reported by boot().
+			if (!exited)
+				setStatus(...before);
+			updateButtons();
+			return "stopped" as const;
+		}
+		return heldStopped();
 	}, async (e: unknown) => {
 		saving = false;
 		release = null;
+		$("terms").classList.remove("held");
 		const why = (e as Error)?.message ?? String(e);
 		// The kernel's exit settles after the snapshot's rejection: wait a task.
 		await new Promise((r) => setTimeout(r, 0));
 		if (exited) {
 			// It never ran past the snapshot: a record this save wrote stays.
+			if (wasHeld && !goOn)
+				return heldStopped();
 			updateButtons();
 			throw new Error(`the system ended while it was being saved (${why})`);
 		}
 		// The machine went on: a record this save wrote is stale.
 		if (meta)
 			void clearSession(meta.saved).catch(() => {});
-		if (vm === k) {
-			setStatus("Not suspended", "err");
-			conWrite(`\r\n\x1b[31mNot suspended: ${why}. The system runs on.\x1b[0m\r\n`);
-		}
+		if (vm === k)
+			setStatus(...before);
 		updateButtons();
 		throw e instanceof SnapshotCommitError ? new SuspendSaveError(why) : e;
 	});
 	suspendDone = done.then(() => {}, () => {});
-	return hold ? Promise.race([heldP, done]) : done;
+	return Promise.race([heldP, done]);
 }
 
-// Shown again while held: the machine goes on; false if it is gone.
+// Continue, or shown again: the held machine goes on; false if it is gone.
 async function continueHeld(): Promise<boolean> {
 	const k = vm;
-	if (!release || !k)
+	const r = release;
+	if (!r || !k)
 		return false;
 	// Deleted before it goes on: a page closed meanwhile boots cold.
 	await clearSession(heldSaved).catch(() => {});
-	if (!release)
+	if (release !== r)
 		return false;
-	release("continue");
+	r("continue");
 	await suspendDone;
 	return vm === k && !saving;
+}
+async function stopHeld() {
+	release?.("stop");
+	await suspendDone;
 }
 
 // The Suspended state: the terminals give way to a card with Resume.
@@ -584,34 +616,181 @@ $("resume").addEventListener("click", () => {
 	if (!busy && !vm)
 		void boot(true);
 });
+
+// The notice over the terminals: Paused (with Continue), the offer of
+// Pause after the user stayed on the page, or why something was not saved.
+// One at a time; `ms` hides it after that long.
+let noticeRun: (() => void) | null = null;
+let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+type NoticeKind = "paused" | "offer" | "failed" | "";
+let noticeKind: NoticeKind = "";
+function showNotice(kind: NoticeKind, text: string, action?: { label: string; run: () => void }, ms?: number) {
+	clearTimeout(noticeTimer);
+	noticeKind = kind;
+	$("notice-text").textContent = text;
+	const b = $("notice-action");
+	b.hidden = !action;
+	b.textContent = action?.label ?? "";
+	noticeRun = action?.run ?? null;
+	notice.hidden = false;
+	if (ms)
+		noticeTimer = setTimeout(() => hideNotice(kind), ms);
+}
+// Hide the notice (only if it is `kind`'s).
+function hideNotice(kind?: NoticeKind) {
+	if (kind && kind !== noticeKind)
+		return;
+	clearTimeout(noticeTimer);
+	notice.hidden = true;
+	noticeRun = null;
+	noticeKind = "";
+}
+$("notice-action").addEventListener("click", () => {
+	const run = noticeRun;
+	hideNotice();
+	run?.();
+	terminals.focus();
+});
+// A note from a hidden tab waits until it is shown.
+let hiddenNote: string | null = null;
+function noteFailure(text: string) {
+	if (document.hidden)
+		hiddenNote = text;
+	else
+		showNotice("failed", text, undefined, 8000);
+}
+
+// What the page knows for autosuspend.ts.
+function facts(): SuspendFacts {
+	return {
+		running: vm !== null && up && bootOwned && !busy && !saving,
+		suspending: saving,
+		held: release !== null,
+		interacted,
+		hidden: document.hidden,
+	};
+}
+
+const pause = new Pause({
+	suspend,
+	// Continued as the tab was hidden: a phone's hidden tab is considered.
+	continue: async () => {
+		const ok = await continueHeld();
+		if (ok)
+			auto.update();
+		return ok;
+	},
+	stopHeld,
+	holdMs: AUTO_SUSPEND_HOLD_MS,
+	notice: (on) => {
+		if (on)
+			showNotice("paused", "Paused: this session is saved in this browser; you can close this tab.",
+			    { label: "Continue", run: () => pause.continue() });
+		else
+			hideNotice("paused");
+	},
+	log: (m) => klogAdd(`[page] pause: ${m}`),
+	failed: (m) => noteFailure(vm ? `Not saved: ${m}; the system runs on.` : `Not saved: ${m}.`),
+	setTimeout: (fn, ms) => setTimeout(fn, ms),
+	clearTimeout: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
+});
 suspendButton.addEventListener("click", () => {
-	void suspend(false).catch(() => {});
+	hideNotice("offer");
+	pause.pause();
 });
 
 const auto = new AutoSuspend({
-	get delayS() { return settings.auto ? AUTO_SUSPEND_DELAY_S : null; },
-	facts: () => ({ running: vm !== null && up && bootOwned && !busy && !saving, interacted, hidden: document.hidden }),
-	suspend: () => suspend(true),
+	get delayS() { return autoSuspendDelay(settings.autoSuspend, MOBILE); },
+	facts,
+	suspend,
 	resume: () => { if (!busy && !vm) void boot(true); },
 	continue: continueHeld,
-	stopHeld: async () => {
-		release?.("stop");
-		await suspendDone;
-	},
+	stopHeld,
 	holdMs: AUTO_SUSPEND_HOLD_MS,
 	log: (m) => klogAdd(`[page] suspend when hidden: ${m}`),
+	failed: noteFailure,
 	setTimeout: (fn, ms) => setTimeout(fn, ms),
 	clearTimeout: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
 });
 document.addEventListener("visibilitychange", () => {
-	if (document.hidden)
+	if (document.hidden) {
 		auto.hidden();
-	else
-		auto.shown();
+		return;
+	}
+	auto.shown();
+	if (hiddenNote !== null) {
+		showNotice("failed", hiddenNote, undefined, 8000);
+		hiddenNote = null;
+	}
 });
-// Typing or pasting into a terminal makes the machine worth keeping.
-$("terms").addEventListener("keydown", () => { interacted = true; }, true);
-$("terms").addEventListener("paste", () => { interacted = true; }, true);
+// Input for the guest from any terminal (what xterm passes on: not the
+// browser's own keys, such as Cmd-W or a reload, nor the prefix's) ends a
+// pause and drops the notice that offers one. Focus reports, which a guest
+// program may ask for, are not the user's input.
+function guestInput(d: string) {
+	if (d === "\x1b[I" || d === "\x1b[O")
+		return;
+	hideNotice("offer");
+	if (pause.state === "paused")
+		pause.continue();
+}
+// Typing into, pasting into or clicking a terminal makes the machine worth
+// keeping.
+for (const ev of ["keydown", "paste", "pointerdown"]) {
+	$("terms").addEventListener(ev, (e) => {
+		if (e.isTrusted)
+			interacted = true;
+	}, true);
+}
+
+// The question on closing a used machine that runs or is being saved (the
+// browser's own text, after the user interacted; mostly not on phones).
+// Asked in any tab, also one without the data disk, whose machine is lost
+// all the same. Nothing can be saved from inside it, and a user who stays
+// may simply go on working, so nothing happens by itself: a notice offers
+// Pause for a moment.
+let leaveTimer: ReturnType<typeof setTimeout> | undefined;
+let leaveFocus: (() => void) | null = null;
+function leaveStop() {
+	clearTimeout(leaveTimer);
+	if (leaveFocus)
+		removeEventListener("focus", leaveFocus);
+	leaveFocus = null;
+}
+addEventListener("beforeunload", (e) => {
+	const f = { ...facts(), running: vm !== null && up && !busy && !saving };
+	if (!wantLeavePrompt(f, settings.askLeave))
+		return;
+	e.preventDefault();
+	e.returnValue = ""; // engines before the preventDefault() form
+	leaveStop();
+	// Timers wait while Chrome and Safari ask; Firefox asks from its parent
+	// process, so the page also waits to have the focus back. This runs once
+	// the user stayed (or, briefly, while a navigation commits).
+	leaveTimer = setTimeout(() => {
+		const stayed = () => {
+			leaveStop();
+			leaveStayed();
+		};
+		if (document.hasFocus())
+			stayed();
+		else {
+			leaveFocus = stayed;
+			addEventListener("focus", stayed);
+		}
+	}, LEAVE_STAYED_MS);
+});
+// The user stayed: offer Pause, for a moment; doing nothing keeps it running.
+function leaveStayed() {
+	if (!facts().running || pause.state !== "idle")
+		return;
+	showNotice("offer", "Pause to save this session before closing?", {
+		label: "Pause",
+		run: () => { if (facts().running) pause.pause(); },
+	}, LEAVE_OFFER_MS);
+}
+// Left after all (or into the back-forward cache): nothing more to do.
+addEventListener("pagehide", leaveStop);
 
 // A deployed site names the exact sources of its kernel (build.json,
 // scripts/deploy-pages.sh); the kernel contains GPL code (kwemu and parts
@@ -716,6 +895,8 @@ const setNet = $("set-net") as HTMLInputElement;
 const setKeep = $("set-keep") as HTMLInputElement;
 const setThemeSel = $("set-theme") as HTMLSelectElement;
 const setAuto = $("set-auto") as HTMLInputElement;
+const setAskLeave = $("set-askleave") as HTMLInputElement;
+$("set-auto-when").textContent = MOBILE ? "at once" : `after ${AUTO_SUSPEND_DELAY_S}\u00a0s`;
 // Saved over what is stored, which another tab may have changed.
 setThemeSel.addEventListener("change", () => {
 	const theme = setThemeSel.value as ThemeChoice;
@@ -724,16 +905,22 @@ setThemeSel.addEventListener("change", () => {
 	setTheme(theme);
 });
 setAuto.addEventListener("change", () => {
-	const auto = setAuto.checked;
-	settings = { ...settings, auto };
-	saveSettings({ ...loadSettings(), auto });
+	const autoSuspend = setAuto.checked;
+	settings = { ...settings, autoSuspend };
+	saveSettings({ ...loadSettings(), autoSuspend });
+});
+setAskLeave.addEventListener("change", () => {
+	const askLeave = setAskLeave.checked;
+	settings = { ...settings, askLeave };
+	saveSettings({ ...loadSettings(), askLeave });
 });
 $("settings-open").addEventListener("click", () => {
 	setThemeSel.value = settings.theme;
 	setMem.value = String(settings.mem);
 	setNet.checked = settings.net;
 	setKeep.checked = settings.keep;
-	setAuto.checked = settings.auto;
+	setAuto.checked = autoSuspendDelay(settings.autoSuspend, MOBILE) !== null;
+	setAskLeave.checked = settings.askLeave;
 	($("settings-apply") as HTMLButtonElement).disabled = busy || saving;
 	// Escape leaves returnValue as the last close set it.
 	settingsDialog.returnValue = "";
@@ -745,11 +932,11 @@ settingsDialog.addEventListener("close", async () => {
 		return;
 	if (saving) {
 		// Kept for the next boot; a session being saved now will not match.
-		saveSettings({ mem: Number(setMem.value), net: setNet.checked, keep: setKeep.checked, theme: settings.theme, auto: settings.auto });
+		saveSettings({ ...settings, mem: Number(setMem.value), net: setNet.checked, keep: setKeep.checked });
 		return;
 	}
 	// The boot deletes a saved session (a suspended one too).
-	settings = { mem: Number(setMem.value), net: setNet.checked, keep: setKeep.checked, theme: settings.theme, auto: settings.auto };
+	settings = { ...settings, mem: Number(setMem.value), net: setNet.checked, keep: setKeep.checked };
 	saveSettings(settings);
 	setBusy(true);
 	await stopKernel("settings changed");

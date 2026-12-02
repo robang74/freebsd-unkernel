@@ -2,11 +2,13 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com>
 #
-# The page's Suspend and resume (web/src/session.ts, autosuspend.ts): the
-# decisions in Node (tests/session-logic.ts), then the page in headless
-# Chromium (tests/session-browser.mjs): save, reload, resume with the
-# terminal tabs attached and replayed; a record of another kernel build,
-# and one saved before a data disk write, boot cold and delete the record.
+# The page's Pause, resume and question on closing (web/src/session.ts,
+# autosuspend.ts): the decisions in Node (tests/session-logic.ts), then the
+# page in headless Chromium (tests/session-browser.mjs): closing asks and
+# staying offers Pause; Pause, reload (no question), resume quietly with
+# the terminal tabs attached and replayed; Pause and Continue in place; a
+# record of another kernel build, and one saved before a data disk write,
+# boot cold and delete the record.
 # Serves the page with scripts/web.sh on a port of its own.
 #   scripts/test-session.sh   -> PASS or FAIL; log in .../logs/test-session-*.log
 # PW names playwright-core's directory (with its cached Chromium); screenshots
@@ -38,8 +40,10 @@ PW=$PW timeout 1200 node "$TOP/tests/session-browser.mjs" \
     "http://localhost:$PORT/?net=0" "$SHOTS" >> "$LOG" 2>&1 || true
 
 fail=0
-for want in 'session-logic: PASS' 'suspend (' 'other tab ok' 'resume (' \
+for want in 'session-logic: PASS' 'leave question ok' 'pause (' 'other tab ok' \
+    'paused no question ok' 'resume (' 'quiet resume ok' \
     'console screen ok' 'tab replay ok' 'tab variable ok' 'tmp file ok' \
+    'pause continue (' 'key continues ok' \
     'another build boots cold ok' 'written disk boots cold ok' \
     'failed resume keeps the record ok' \
     'session-browser: PASS'; do
@@ -53,5 +57,5 @@ if [ $fail -ne 0 ]; then
 	echo "FAIL ($LOG)"
 	exit 1
 fi
-grep -a '^suspend (\|^resume (' "$LOG" || true
+grep -a '^pause (\|^resume (' "$LOG" || true
 echo "PASS ($LOG)"

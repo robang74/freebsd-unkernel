@@ -41,7 +41,7 @@
 		<button id="settings-open" class="icon" type="button" title="Settings" aria-label="Settings">
 			<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h6.5m3 0H14M2 8h1.5m3 0H14M2 12h8.5m3 0h.5"/><circle cx="10" cy="4" r="1.5"/><circle cx="5" cy="8" r="1.5"/><circle cx="12" cy="12" r="1.5"/></svg>
 		</button>
-		<button id="suspend" class="icon" type="button" title="Suspend: save this session and stop" aria-label="Suspend" disabled>
+		<button id="suspend" class="icon" type="button" title="Pause: save this session and hold it (the tab can then be closed)" aria-label="Pause" disabled>
 			<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4.5v7M10 4.5v7"/></svg>
 		</button>
 		<button id="reboot" class="icon" type="button" title="Reboot" aria-label="Reboot" disabled>
@@ -60,6 +60,7 @@
 </div>
 <main>
 	<div id="terms"></div>
+	<div id="notice" role="status" hidden><span id="notice-text"></span><button id="notice-action" type="button" hidden></button></div>
 	<div id="suspended" hidden>
 		<h2>Suspended</h2>
 		<p>This session (<span id="suspended-size"></span>) is saved in this
@@ -112,8 +113,9 @@
 				<option value="dark">Dark</option>
 			</select>
 		</label>
-		<label class="row"><input type="checkbox" id="set-auto"> Suspend when the tab is hidden (after 30&nbsp;s; it goes on when shown)</label>
-		<p class="hint">The theme and suspending apply at once; the rest when the system boots again, which discards a suspended session.</p>
+		<label class="row"><input type="checkbox" id="set-auto"> Suspend when the tab is hidden (<span id="set-auto-when">after 30&nbsp;s</span>; it goes on when shown)</label>
+		<label class="row"><input type="checkbox" id="set-askleave"> Ask before closing a running session</label>
+		<p class="hint">The theme, suspending and the question apply at once; the rest when the system boots again, which discards a suspended session.</p>
 		<label class="row">Memory
 			<select id="set-mem">
 				<option value="512">512 MB</option>
@@ -192,14 +194,22 @@
 		<code>git</code> and <code>ssh</code>; ping and UDP do not work.</p>
 	</section>
 	<section>
-		<h3>Suspend</h3>
-		<p>Suspend (the pause button, or <span class="kbd-prefix">Ctrl-A</span>
+		<h3>Pause and suspend</h3>
+		<p>Pause (the pause button, or <span class="kbd-prefix">Ctrl-A</span>
 		<b>z</b>) parks every thread of the kernel where its state is all in
-		memory, saves that memory in the browser (IndexedDB) and stops the
-		machine. The next visit resumes it instead of booting: programs,
-		terminals and the console's screen as they were. A new kernel, other
-		settings, or a data disk written since boots afresh. Settings can
-		also suspend a hidden tab by itself.</p>
+		memory, saves that memory in the browser (IndexedDB) and holds the
+		machine there. Continue, or a key typed into a terminal, lets it go
+		on where it was; or close the tab, and the next visit resumes it
+		instead of booting: programs, terminals and the console's screen as
+		they were. Paused for ten minutes, it stops to free its memory, and
+		Resume restores it. A new kernel, other settings, or a data disk
+		written since boots afresh.</p>
+		<p>A hidden tab is suspended the same way, and goes on when shown: on
+		phones and tablets by default, since they discard background tabs,
+		elsewhere if Settings say so. A saved session (the machine's memory,
+		with anything typed into it) stays in this browser until it resumes
+		or the machine boots afresh. Closing the tab while a machine you used
+		runs asks first; stay, and the page offers Pause.</p>
 	</section>
 	<section>
 		<h3>Credits</h3>

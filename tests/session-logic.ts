@@ -3,12 +3,13 @@
 //
 // The page's saved-session decisions without a browser: the record's
 // contents (web/src/session.ts), whether a load resumes, boots cold or
-// deletes it, and Suspend when the tab is hidden (web/src/autosuspend.ts)
-// with fake timers. Run by scripts/test-session.sh before the browser test.
+// deletes it, and Suspend when the tab is hidden, Pause and the question
+// on closing (web/src/autosuspend.ts) with fake timers. Run by scripts/test-session.sh before the browser test.
 //   node tests/session-logic.ts   -> "session-logic: PASS"
 import assert from "node:assert/strict";
 import { checkMeta, resumePlan, savedTerminals, ScreenTail, sessionMeta } from "../web/src/session.ts";
-import { AutoSuspend, AUTO_SUSPEND_DELAY_S, AUTO_SUSPEND_HOLD_MS, AUTO_SUSPEND_TRIES, SuspendSaveError } from "../web/src/autosuspend.ts";
+import { AutoSuspend, AUTO_SUSPEND_DELAY_S, AUTO_SUSPEND_HOLD_MS, AUTO_SUSPEND_SAVE_FAILURES, AUTO_SUSPEND_TRIES, autoSuspendBlocker, autoSuspendChoice,
+    autoSuspendDelay, LEAVE_OFFER_MS, LEAVE_STAYED_MS, Pause, SuspendSaveError, wantLeavePrompt, type SuspendFacts } from "../web/src/autosuspend.ts";
 import type { KernelSnapshot } from "../unkernel/js/core/snapshot.ts";
 
 let failed = 0;
@@ -70,7 +71,7 @@ function rig(o: { delayS?: number | null; suspend?: () => Promise<"held" | "stop
 	let next = 1;
 	const log: string[] = [];
 	const calls: string[] = [];
-	const f = { running: true, interacted: true, hidden: false };
+	const f: SuspendFacts = { running: true, suspending: false, held: false, interacted: true, hidden: false };
 	const a = new AutoSuspend({
 		get delayS() { return o.delayS === undefined ? AUTO_SUSPEND_DELAY_S : o.delayS; },
 		facts: () => ({ ...f }),
@@ -80,6 +81,7 @@ function rig(o: { delayS?: number | null; suspend?: () => Promise<"held" | "stop
 		stopHeld: () => { calls.push("stopHeld"); return Promise.resolve(); },
 		holdMs: AUTO_SUSPEND_HOLD_MS,
 		log: (m) => log.push(m),
+		failed: (m) => calls.push(`failed: ${m}`),
 		setTimeout: (fn, ms) => { timers.set(next, { fn, ms }); return next++; },
 		clearTimeout: (t) => { timers.delete(t as number); },
 	});
@@ -155,13 +157,14 @@ await check("autosuspend refused, retried", async () => {
 	for (let i = 1; i < AUTO_SUSPEND_TRIES; i++)
 		await r.fire(1000);
 	assert.equal(r.a.state, "idle");
-	assert.equal(r.calls.length, AUTO_SUSPEND_TRIES);
+	assert.equal(r.calls.filter((c) => c === "suspend").length, AUTO_SUSPEND_TRIES);
 	assert.match(r.log.at(-1)!, /pid 7 \(sleep\) is stopped.*runs on/);
+	assert.match(r.calls.at(-1)!, /^failed: .*pid 7/);
 });
 
 await check("autosuspend failed saves turn it off", async () => {
 	const r = rig({ suspend: () => Promise.reject(new SuspendSaveError("no room")) });
-	for (let i = 0; i < 2; i++) {
+	for (let i = 0; i < AUTO_SUSPEND_SAVE_FAILURES; i++) {
 		r.f.hidden = true;
 		r.a.hidden();
 		await r.fire(AUTO_SUSPEND_DELAY_S * 1000);
@@ -172,6 +175,198 @@ await check("autosuspend failed saves turn it off", async () => {
 	r.f.hidden = true;
 	r.a.hidden();
 	assert.equal(r.timers.size, 0);
+});
+
+await check("autosuspend defaults: at once on phones and tablets, off on desktops", () => {
+	assert.equal(autoSuspendDelay(null, true), 0);
+	assert.equal(autoSuspendDelay(null, false), null);
+	assert.equal(autoSuspendDelay(true, false), AUTO_SUSPEND_DELAY_S);
+	assert.equal(autoSuspendDelay(true, true), 0);
+	assert.equal(autoSuspendDelay(false, true), null);
+	// A stored switch the user never touched ("auto": false, written either way) is the device's default.
+	assert.equal(autoSuspendChoice({}), null);
+	assert.equal(autoSuspendChoice({ auto: false }), null);
+	assert.equal(autoSuspendChoice({ auto: true }), true);
+	assert.equal(autoSuspendChoice({ autoSuspend: false, auto: true }), false);
+	assert.equal(autoSuspendChoice({ autoSuspend: true }), true);
+	assert.equal(autoSuspendChoice({ autoSuspend: "yes" }), null);
+});
+
+const F = (o: Partial<SuspendFacts> = {}): SuspendFacts => ({ running: true, suspending: false, interacted: true, hidden: true, ...o });
+
+await check("leave question: a used machine that runs or is being saved", () => {
+	assert.equal(wantLeavePrompt(F({ hidden: false }), true), true);
+	assert.equal(wantLeavePrompt(F({ running: false, suspending: true }), true), true); // Pause saving: closing now loses it
+	assert.equal(wantLeavePrompt(F({ running: false }), true), false); // stopped, suspended or booting
+	assert.equal(wantLeavePrompt(F({ interacted: false }), true), false);
+	assert.equal(wantLeavePrompt(F(), false), false); // Settings: off
+	assert.equal(wantLeavePrompt(F({ running: false, suspending: true, held: true }), true), false); // paused: saved
+	assert.ok(LEAVE_STAYED_MS > 0 && LEAVE_OFFER_MS >= 5000 && LEAVE_OFFER_MS <= 15000);
+});
+
+await check("autosuspend blocker", () => {
+	assert.equal(autoSuspendBlocker(F(), 0), null);
+	assert.equal(autoSuspendBlocker(F(), null), "off");
+	assert.equal(autoSuspendBlocker(F({ hidden: false }), 0), "the tab is shown");
+	assert.equal(autoSuspendBlocker(F({ running: false, suspending: true, held: true }), 0), "paused");
+	assert.equal(autoSuspendBlocker(F({ running: false, suspending: true }), 0), "a suspend is in progress");
+	assert.equal(autoSuspendBlocker(F({ running: false }), 0), "the system is not running");
+	assert.match(autoSuspendBlocker(F({ interacted: false }), 0)!, /nothing to keep/);
+});
+
+await check("autosuspend at once", () => {
+	const r = rig({ delayS: 0 });
+	r.f.hidden = true;
+	assert.equal(r.a.hidden(), true); // started before the hidden page may be frozen
+	assert.equal(r.a.state, "saving");
+	assert.equal(r.timers.size, 0);
+	assert.deepEqual(r.calls, ["suspend"]);
+});
+
+await check("autosuspend failures are said once shown", async () => {
+	const r = rig({ delayS: 0, suspend: () => Promise.reject(new SuspendSaveError("no room")) });
+	r.f.hidden = true;
+	r.a.hidden();
+	await new Promise((x) => setTimeout(x, 0));
+	assert.equal(r.a.state, "idle");
+	assert.match(r.calls.at(-1)!, /^failed: .*no room/);
+});
+
+// A Pause and an AutoSuspend on the same facts, as on the page.
+function pauseRig(delayS: number | null = 0) {
+	let settle: ((e?: Error | "stopped") => void) | null = null;
+	let goOn: ((ok: boolean) => void) | null = null;
+	// A suspend that waits for ok() or fail(): held, stopped, or not saved.
+	const save = () => {
+		r.f.suspending = true;
+		r.f.running = false;
+		return new Promise<"held" | "stopped">((res, rej) => {
+			settle = (e) => {
+				settle = null;
+				if (e instanceof Error) { r.f.suspending = false; r.f.running = true; rej(e); return; }
+				if (e === "stopped") { r.f.suspending = false; res("stopped"); return; }
+				r.f.held = true;
+				res("held");
+			};
+		});
+	};
+	const r = rig({ delayS, suspend: save });
+	const calls = { suspend: 0, continue: 0, stopHeld: 0, notice: [] as boolean[], failed: [] as string[] };
+	const timers = new Map<number, { fn: () => void; ms: number }>();
+	let id = 0;
+	const tick = () => new Promise((x) => setTimeout(x, 0));
+	const pause = new Pause({
+		suspend: () => { calls.suspend++; r.calls.push("pause"); return save(); },
+		continue: () => {
+			calls.continue++;
+			return new Promise<boolean>((res) => { goOn = (ok) => { goOn = null; r.f.held = r.f.suspending = false; r.f.running = ok; res(ok); }; });
+		},
+		stopHeld: async () => { calls.stopHeld++; },
+		holdMs: AUTO_SUSPEND_HOLD_MS,
+		notice: (on) => { calls.notice.push(on); },
+		log: () => {},
+		failed: (m) => { calls.failed.push(m); },
+		setTimeout: (fn, ms) => { timers.set(++id, { fn, ms }); return id; },
+		clearTimeout: (t) => { timers.delete(t as number); },
+	});
+	return {
+		r, pause, calls, timers,
+		fire() { const all = [...timers.values()]; timers.clear(); for (const t of all) t.fn(); },
+		async ok(how?: "stopped") { settle!(how); await tick(); },
+		async fail(e: Error) { settle!(e); await tick(); },
+		async goOn(ok = true) { goOn!(ok); await tick(); },
+	};
+}
+
+await check("pause: saved and held with the tab shown; Continue goes on", async () => {
+	const p = pauseRig();
+	p.pause.pause();
+	assert.equal(p.pause.state, "saving");
+	p.pause.pause(); // a second Pause: nothing new
+	assert.equal(p.calls.suspend, 1);
+	await p.ok();
+	assert.equal(p.pause.state, "paused");
+	assert.deepEqual(p.calls.notice, [true]);
+	assert.equal(p.timers.size, 1);
+	assert.equal([...p.timers.values()][0]!.ms, AUTO_SUSPEND_HOLD_MS);
+	assert.equal(wantLeavePrompt(p.r.f, true), false); // paused: closing asks nothing
+	p.pause.continue();
+	assert.equal(p.pause.state, "releasing");
+	assert.deepEqual(p.calls.notice, [true, false]);
+	assert.equal(p.timers.size, 0);
+	await p.goOn();
+	assert.equal(p.pause.state, "idle");
+	assert.equal(p.r.f.running, true);
+	p.pause.continue(); // not paused: nothing
+	assert.equal(p.calls.continue, 1);
+});
+
+await check("pause: hiding and showing the tab neither continues it nor suspends it again", async () => {
+	const p = pauseRig(0);
+	p.pause.pause();
+	await p.ok();
+	p.r.f.hidden = true;
+	assert.equal(p.r.a.hidden(), false);
+	assert.equal(p.r.a.state, "idle");
+	assert.deepEqual(p.r.log, []); // and quiet about it
+	p.r.f.hidden = false;
+	p.r.a.shown();
+	assert.deepEqual(p.r.calls, ["pause"]);
+	assert.equal(p.calls.continue, 0);
+	assert.equal(p.pause.state, "paused");
+	// Continued later, then hidden: suspending when hidden works as before.
+	p.pause.continue();
+	await p.goOn();
+	p.r.f.hidden = true;
+	assert.equal(p.r.a.hidden(), true);
+	assert.deepEqual(p.r.calls, ["pause", "suspend"]);
+});
+
+await check("pause: past the hold limit it stops, and ended() says it was this pause", async () => {
+	const p = pauseRig(null);
+	p.pause.pause();
+	await p.ok();
+	p.fire();
+	assert.equal(p.pause.state, "stopped");
+	assert.equal(p.calls.stopHeld, 1);
+	assert.deepEqual(p.calls.notice, [true, false]);
+	assert.equal(p.pause.ended(), true); // the page then offers Resume
+	p.pause.continue();
+	assert.equal(p.calls.continue, 0);
+
+	const q = pauseRig(null);
+	assert.equal(q.pause.ended(), false); // not paused: suspended when hidden, or nobody's
+	q.pause.pause();
+	await q.ok();
+	assert.equal(q.pause.ended(), true); // its worker died while paused
+	assert.deepEqual(q.calls.notice, [true, false]);
+	assert.equal(q.timers.size, 0);
+	q.pause.reset(); // the next boot or resume
+	q.pause.pause();
+	assert.equal(q.calls.suspend, 2);
+
+	const s = pauseRig(null);
+	s.pause.pause();
+	await s.ok();
+	s.pause.continue();
+	await s.goOn(false); // gone when asked to go on
+	assert.equal(s.pause.state, "stopped");
+	assert.equal(s.pause.ended(), true);
+});
+
+await check("pause: a save that fails leaves it running, and says why", async () => {
+	const p = pauseRig(null);
+	p.pause.pause();
+	await p.fail(new SuspendSaveError("IndexedDB transaction aborted"));
+	assert.equal(p.pause.state, "idle");
+	assert.deepEqual(p.calls.notice, []);
+	assert.equal(p.calls.failed.length, 1);
+	assert.match(p.calls.failed[0]!, /IndexedDB transaction aborted/);
+	p.pause.pause(); // can be tried again
+	assert.equal(p.calls.suspend, 2);
+	await p.ok("stopped"); // stopped instead of held: nothing to continue
+	assert.equal(p.pause.state, "stopped");
+	assert.deepEqual(p.calls.notice, []);
 });
 
 console.log(failed ? `session-logic: FAIL (${failed})` : "session-logic: PASS");

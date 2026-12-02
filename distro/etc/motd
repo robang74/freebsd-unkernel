@@ -1,24 +1,26 @@
 
-Welcome to FreeBSD!
+Welcome to FreeBSD unkernel: FreeBSD in a browser tab.
 
-Release Notes, Errata: https://www.FreeBSD.org/releases/
-Security Advisories:   https://www.FreeBSD.org/security/
-FreeBSD Handbook:      https://www.FreeBSD.org/handbook/
-FreeBSD FAQ:           https://www.FreeBSD.org/faq/
-Questions List:        https://www.FreeBSD.org/lists/questions/
-FreeBSD Forums:        https://forums.FreeBSD.org/
+The FreeBSD 16-CURRENT kernel is compiled to WebAssembly. Programs are the
+unmodified FreeBSD/arm64 world and packages, run by kwemu, an AArch64
+emulator. Nothing runs on a server: the relay only carries network traffic.
 
-Documents installed with the system are in the /usr/local/share/doc/freebsd/
-directory, or can be installed later with:  pkg install en-freebsd-doc
-For other languages, replace "en" with a language code like de or fr.
+Your changes stay in this browser: /usr/local, /root, /home, /var and /etc
+live on a data disk kept in the browser's storage. Pause in the page saves
+the whole machine; the next visit resumes it.
 
-Show the version of FreeBSD installed:  freebsd-version ; uname -a
-Please include that output and any error messages when posting questions.
-Introduction to manual pages:  man man
-FreeBSD directory layout:      man hier
+Packages (FreeBSD's own, from the official mirrors):
+    pkg install htop                 first use bootstraps pkg itself
+    pkg search editor                find packages
 
-Graphical programs open their windows in the page's Display tab. Install
-a font before the first one:   pkg install dejavu
-X11 programs also need:        pkg install xwayland-satellite
+Graphical programs (Wayland) open in the page's Display tab:
+    pkg install dejavu foot          a font first, then the program
+    foot &                           Ctrl-A w (Cmd-J w on a Mac) shows it
+X11 programs also need:  pkg install xwayland-satellite      (then xeyes &)
+OpenGL is software-rendered (no GPU acceleration yet).
 
-To change this login announcement, see motd(5).
+Terminals: Ctrl-A c opens one, Ctrl-A 1-9 switches, Ctrl-A x closes.
+
+Source: https://github.com/stass/freebsd-unkernel
+FreeBSD Handbook: https://docs.FreeBSD.org/en/books/handbook/
+

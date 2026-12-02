@@ -30,6 +30,8 @@ export interface BuildInfo {
 	kernelRepo?: string;
 	unkernel?: string;
 	unkernelRepo?: string;
+	wland?: string;
+	wlandRepo?: string;
 	site?: string;
 	files?: { kernel: string; root: string };
 	instant?: InstantManifest;

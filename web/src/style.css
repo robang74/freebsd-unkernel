@@ -113,6 +113,12 @@ h1 span { color: var(--muted); font-weight: 500; }
 .tab:has(.tab-close) [role="tab"] { padding-right: 2px; }
 .tab.opening [role="tab"] { font-style: italic; opacity: .75; }
 .tab.ended [role="tab"] { text-decoration: line-through; }
+/* The Display tab: a window mapped while it was not shown. */
+.tab.new [role="tab"]::before {
+	content: ""; display: inline-block; vertical-align: middle;
+	width: 6px; height: 6px; margin-right: 6px; border-radius: 50%;
+	background: var(--accent);
+}
 .tab-close {
 	display: grid; place-items: center;
 	width: 20px; height: 20px; margin-right: 3px; padding: 0;

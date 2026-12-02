@@ -1302,7 +1302,8 @@ its parent exits and lives on without it, seen by `EVFILT_PROC` and
   the image with another relay moves the page at its next start or build.
 - **Where windows appear.** A **Display** tab in the tab strip, shown
   while the relay's link is up (`open` to `close`: from the first app to
-  the link's end) and selected when the first window maps. Its panel is
+  the link's end) and marked (a dot) when a window maps while it is not
+  shown; showing it clears the mark. Its panel is
   the box the terminals share and is wland's container, so apps see the
   panel as their screen and wland's own window handling (move, resize,
   maximize, popups, Alt+drag) is used as it is; the page draws no frames
@@ -1313,11 +1314,18 @@ its parent exits and lives on without it, seen by `EVFILT_PROC` and
   `window` in the capture phase (`web/src/keys.ts`), so the prefix (Ctrl-A,
   Cmd-J on Apple devices) works over an app as over a terminal; prefix
   then `w` selects the Display tab, and Ctrl-A twice passes one Ctrl-A to
-  the app.
+  the app. The page decides which window has it (wland's `autoFocus:
+  false`): a window the guest maps takes nothing, so keys typed into a
+  terminal (a password at `su`) never go to an app that maps meanwhile;
+  selecting the Display tab gives it to the window that last had it, else
+  the topmost; a press on a window gives it to that window; when the
+  window holding it closes, the topmost one left takes it.
 - **Clipboard.** wland's bridge, plain text both ways: a paste gesture in
   the Display tab gives the page's clipboard to the focused app, and an
-  app's copy is written to the page's clipboard only within 5 s of a key
-  or click there. Drags from the host stay off (`dnd: false`).
+  app's copy is written to the page's clipboard only while the display
+  has the page's focus, within 5 s of a key or click there (else at the
+  next one); a copy made while a terminal tab is shown leaves the page's
+  clipboard alone. Drags from the host stay off (`dnd: false`).
 - **HiDPI.** The output's scale follows `devicePixelRatio`; X windows are
   shown at scale 1 and upscaled (`--lodpi`). *Provisional (W3):* at scale
   2 a copy-mode frame has four times the pixels; if `foot` is sluggish
@@ -1330,23 +1338,37 @@ its parent exits and lives on without it, seen by `EVFILT_PROC` and
 Playwright) copies `tests/wlfixture` into the guest through the
 development server's test hook (`globalThis.fbsd.kernel().exec`; a build
 has none), runs it from a terminal tab, and sees the Display tab appear,
-selected and labelled with its title, and its 64x48 window with the
-fixture's exact colours (sampled from a screenshot of the window's
-element); the keyboard is in the display, the prefix and `1` give it to
-the terminal, the prefix and `w` back;
-closing the window from the page ends the fixture with status 0. With
-`?wayland=0` no tab appears and the fixture is refused (status 3); before
-the page side existed the same run failed the same way. The Display tab
-exists while the relay's link is up, not always: a page with no app shows
-no empty tab, and the link's `open` and `close` are exact. The first
-window selects the tab and wland gives it the keyboard (its `autoFocus`),
-even from a terminal being typed into: an open question (TODO.md). Its
-panel's
-background is the page's. W2a leaves wland's clipboard bridge off
-(`clipboard: false`) until W2b tests it, and the scale at wland's default
-(`devicePixelRatio`). The Pause button's title and the offer made after
-staying on a closing page say the windows are not saved; W2c owns the
-resume notice.
+labelled with its title, and its window with the fixture's exact colours
+(sampled from a screenshot of the window's element); the prefix and `1`
+give the keyboard to the terminal, the prefix and `w` back; closing the
+window from the page ends the fixture with status 0. With `?wayland=0` no
+tab appears and the fixture is refused (status 3); before the page side
+existed the same run failed the same way. The Display tab exists while
+the relay's link is up, not always: a page with no app shows no empty
+tab, and the link's `open` and `close` are exact. Its panel's background
+is the page's. The Pause button's title and the offer made after staying
+on a closing page say the windows are not saved; W2c owns the resume
+notice.
+
+*Settled (W2b):* the same test runs at device scale 2 with the page's
+clipboard open to it, and the fixture prints the keys it gets, copies on
+a key (`c` at once, `d` two seconds later), reads every selection it does
+not own, follows `wl_output`'s scale (`set_buffer_scale`) and redraws at
+the size a configure asks for. Typed on while the window maps, the keys
+stay in the terminal (the fixture gets none) and the Display tab is
+marked, not selected; on W2a's page (wland's `autoFocus`, the tab
+selected on the first window) the same run lost the typed text to the
+app. A click on the tab gives the window the keyboard, and a click on a
+second window (mapped from another terminal, which marked the tab again
+and took nothing) moves it there. The window shows its 64x48 CSS size
+with a 128x96 canvas and the exact colours. The app's copy after a key in
+the display is on the page's clipboard; a paste chord there reaches the
+app; a copy the app makes once a terminal tab is shown is read by the
+compositor but leaves the page's clipboard alone. At 390 px a new window
+is maximized: it fills the panel (382x795 CSS px, a 764x1590 canvas) and
+the fixture drew that size at scale 2. Screenshots: `shots/display-*.png`
+(1280 px and 390 px, light and dark). `wl-copy` and `foot` are not on the
+image (TODO.md): the fixture stands in for them.
 
 #### Snapshots (§3.12)
 

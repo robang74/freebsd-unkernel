@@ -9,7 +9,10 @@
 # The kernel contains GPL code, so the script refuses to publish a kernel
 # whose source is not public: the freebsd-src tree must be clean and its
 # HEAD in $KERNEL_REPO on GitHub, and the unkernel commit (kwemu, host)
-# in unkernel's public repository. The page links both (build.json).
+# in unkernel's public repository. The page and the image also carry wland
+# (the compositor's wasm, MPL-2.0; the relay in the image): its commit,
+# the one mkdistro.sh built the relay from (distro/wlandr.rev), must be in
+# $WLAND_REPO. The page links all three (build.json).
 # The site ships the kernel and the root image under names made from their
 # SHA-256, and the default machine saved at its shell prompt
 # (scripts/mkinstant.ts), which a first load starts from (web/src/instant.ts);
@@ -33,6 +36,8 @@ KERNEL_REPO=${KERNEL_REPO:-stass/freebsd-src-wasm}
 # unkernel with this port's own commits (branch freebsd); upstream's
 # commits are in it too.
 UNKERNEL_REPO=${UNKERNEL_REPO:-stass/unkernel}
+# wland with this port's own commits (branch freebsd).
+WLAND_REPO=${WLAND_REPO:-stass/wland}
 TOP=$(cd "$(dirname "$0")/.." && pwd)
 SRC=$TOP/freebsd-src
 W=/Volumes/Optaine/fbsd-unkernel
@@ -41,8 +46,12 @@ DRY=${DEPLOY_DRY_RUN:-}
 
 die() { echo "deploy-pages: $*" >&2; exit 1; }
 
-# public REPO SHA: is commit SHA in the GitHub repository REPO?
-public() { gh api "repos/$1/commits/$2" --jq .sha >/dev/null 2>&1; }
+# public REPO SHA: can anyone see commit SHA in the GitHub repository REPO?
+# Asked without credentials, so a private repository fails.
+public() {
+	curl -fsS -o /dev/null -H "Accept: application/vnd.github+json" \
+	    "https://api.github.com/repos/$1/commits/$2" 2>/dev/null
+}
 kernel=$(git -C "$SRC" rev-parse HEAD)
 unkernel=$(git -C "$TOP/unkernel" rev-parse HEAD)
 if [ -z "$DRY" ]; then
@@ -60,6 +69,18 @@ unkernel_repo=https://github.com/$UNKERNEL_REPO
 "$TOP/scripts/kbuild.sh" kernel.full
 KB_FETCH_ONLY=1 "$TOP/scripts/kboot.sh"
 "$TOP/scripts/mkdistro.sh"
+# The page's wland is the relay's commit: vite builds the one checked here
+# (FBSD_WLAND_REV, web/vite.config.ts).
+wland=$(cat "$W/distro/wlandr.rev")
+case $wland in
+*[!0-9a-f]*) die "bad wland commit in $W/distro/wlandr.rev: $wland" ;;
+esac
+[ ${#wland} -eq 40 ] || die "bad wland commit in $W/distro/wlandr.rev: $wland"
+if [ -z "$DRY" ]; then
+	public "$WLAND_REPO" "$wland" ||
+	    die "wland $wland is not in $WLAND_REPO: push it first"
+fi
+export FBSD_WLAND_REV=$wland
 
 cd "$TOP/web"
 [ -d node_modules ] || npm install
@@ -87,6 +108,7 @@ cp "$inst"/instant-*.gz dist/
 INST=$inst KSUM=$ksum RSUM=$rsum KNAME=$kname RNAME=$rname \
 KERNEL=$kernel KERNEL_REPO=https://github.com/$KERNEL_REPO \
 UNKERNEL=$unkernel UNKERNEL_REPO=$unkernel_repo \
+WLAND=$wland WLAND_REPO=https://github.com/$WLAND_REPO \
 SITE=https://github.com/$PAGES_REPO BUILT=$(date -u +%Y-%m-%dT%H:%M:%SZ) \
 node -e '
 const fs = require("node:fs");
@@ -99,6 +121,7 @@ if (m.kernel !== e.KSUM || m.root !== e.RSUM) {
 const b = {
 	kernel: e.KERNEL, kernelRepo: e.KERNEL_REPO,
 	unkernel: e.UNKERNEL, unkernelRepo: e.UNKERNEL_REPO,
+	wland: e.WLAND, wlandRepo: e.WLAND_REPO,
 	site: e.SITE, built: e.BUILT,
 	files: { kernel: e.KNAME, root: e.RNAME },
 	instant: m,
@@ -117,7 +140,7 @@ git init -q -b gh-pages
 git add -A
 git -c user.name="$(git -C "$TOP" config user.name)" \
     -c user.email="$(git -C "$TOP" config user.email)" \
-    commit -q -m "Boot page: kernel $kernel, unkernel $unkernel"
+    commit -q -m "Boot page: kernel $kernel, unkernel $unkernel, wland $wland"
 git push -q -f "https://github.com/$PAGES_REPO.git" gh-pages
 rm -rf .git
 # Pushing gh-pages usually turns Pages on by itself; turn it on if not.

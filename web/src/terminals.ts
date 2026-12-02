@@ -30,7 +30,8 @@
 //   windows: its panel (#display) is stacked with the terminals, and its
 //   tab follows them in the strip while the relay's link is up
 //   (setDisplay()), labelled with the focused window's title
-//   (displayLabel()). Shown, it gives the keyboard to the display
+//   (displayLabel()) and marked while a window mapped since it was last
+//   shown (markDisplay()). Shown, it gives the keyboard to the display
 //   (TerminalsOptions.display.focus); hidden, focus in it is dropped as in
 //   a hidden terminal, so the keys go to the tab shown.
 // - Keyboard shortcuts: keys.ts.
@@ -91,6 +92,9 @@ export interface Terminals {
 	setDisplay(on: boolean): void;
 	/** The Display tab's label: a window's title, or "" for none. */
 	displayLabel(title: string): void;
+	/** Mark the Display tab (a window mapped while it is not shown);
+	 *  showing it clears the mark. */
+	markDisplay(): void;
 }
 
 /** A tab in the strip and its panel. */
@@ -142,6 +146,7 @@ export function createTerminals(opts: TerminalsOptions): Terminals {
 	const tabs = new Map<number, Tab>();
 	let shown = -1;
 	let display: Strip | null = null;
+	let displayTitle = "";
 	/** The terminal shown before the Display tab, which takes its place when it goes. */
 	let lastTerm = 0;
 	const strip = (n: number): Strip | undefined => n === DISPLAY ? display ?? undefined : tabs.get(n);
@@ -226,6 +231,10 @@ export function createTerminals(opts: TerminalsOptions): Terminals {
 		t.tab.setAttribute("aria-selected", String(on));
 		t.tab.tabIndex = on ? 0 : -1;
 		t.item.classList.toggle("active", on);
+		if (on && t === display && t.item.classList.contains("new")) {
+			t.item.classList.remove("new");
+			displayLabel(displayTitle);
+		}
 		// Focus in a hidden one would type into it unseen.
 		if (!on && t.el.contains(document.activeElement))
 			(document.activeElement as HTMLElement).blur();
@@ -296,9 +305,18 @@ export function createTerminals(opts: TerminalsOptions): Terminals {
 	function displayLabel(title: string) {
 		if (!display)
 			return;
+		displayTitle = title;
 		const name = clean(title) || "Display";
+		const mark = display.item.classList.contains("new") ? ", new window" : "";
 		display.label.textContent = name;
-		display.tab.setAttribute("aria-label", name === "Display" ? name : `Display: ${name}`);
+		display.tab.setAttribute("aria-label", (name === "Display" ? name : `Display: ${name}`) + mark);
+	}
+
+	function markDisplay() {
+		if (!display || shown === DISPLAY)
+			return;
+		display.item.classList.add("new");
+		displayLabel(displayTitle);
 	}
 
 	function fitTab(t: Tab) {
@@ -485,5 +503,6 @@ export function createTerminals(opts: TerminalsOptions): Terminals {
 		update,
 		setDisplay,
 		displayLabel,
+		markDisplay,
 	};
 }

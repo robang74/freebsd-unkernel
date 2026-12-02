@@ -3,18 +3,20 @@
 # Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com>
 #
 # The page's Display tab (web/src/wayland.ts, PLAN.md section 3.13) in
-# headless Chromium (tests/display-browser.mjs): the guest's Wayland test
-# client (tests/wlfixture.c, built by mktests.sh, copied in by the test)
-# runs from a terminal tab; its window shows in the Display tab with the
-# fixture's four colours; the keyboard follows the selected tab and the
-# prefix keys work over the display; closing the window from the page ends
-# the client. With the listener off (?wayland=0) there is no tab and the
-# client is refused.
+# headless Chromium at device scale 2 (tests/display-browser.mjs): the
+# guest's Wayland test client (tests/wlfixture.c, built by mktests.sh,
+# copied in by the test) runs from a terminal tab; its window takes no
+# keyboard (the tab is marked) until a click; it shows with the fixture's
+# four colours at twice the pixels; the clipboard bridges both ways, but
+# not while a terminal tab is shown; the prefix keys work over the
+# display; closing the windows from the page ends the clients; at 390 px
+# a new window fills the panel. With the listener off (?wayland=0) there
+# is no tab and the client is refused.
 # Serves the page with scripts/web.sh on a port of its own; the page takes
 # wland's client from the commit of the image's relay (web/vite.config.ts).
 #   scripts/test-display.sh   -> PASS or FAIL; log in .../logs/test-display-*.log
 # PW names playwright-core's directory (with its cached Chromium);
-# screenshots go to .../shots/display-*.png.
+# screenshots go to .../shots/display-*.png (scale 2; -phone-* at 390 px).
 set -eu
 TOP=$(cd "$(dirname "$0")/.." && pwd)
 W=/Volumes/Optaine/fbsd-unkernel
@@ -47,9 +49,12 @@ PW=$PW timeout 1200 node "$TOP/tests/display-browser.mjs" \
     "http://localhost:$PORT/?net=0" "$SHOTS" "$FIX" >> "$LOG" 2>&1 || true
 
 fail=0
-for want in 'boot ok' 'fixture copied ok' 'display tab ok' 'pixels ok' \
-    'display focus ok' 'prefix to terminal ok' 'prefix to display ok' \
-    'close ok' 'no listener ok' 'display-browser: PASS'; do
+for want in 'boot ok' 'fixture copied ok' 'display tab ok' \
+    'no focus steal ok' 'display marked ok' 'click to display ok' \
+    'pixels ok' 'scale 2 ok' 'copy to page ok' 'paste to app ok' \
+    'prefix to terminal ok' 'copy outside kept' 'prefix to display ok' \
+    'new window marked ok' 'click focuses window ok' 'close ok' \
+    'phone width' 'no listener ok' 'display-browser: PASS'; do
 	if ! grep -aqF -- "$want" "$LOG"; then
 		echo "FAIL: missing: $want"
 		fail=1

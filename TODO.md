@@ -521,13 +521,6 @@
   HTML or images on the clipboard, are not bridged (unkernel's `drop.ts`,
   `wayland/paste.ts` and `copyout.ts` are the code to adapt).
 
-- [Medium] `scripts/deploy-pages.sh` the deployed page ships wland's
-  `wland.wasm` (MPL-2.0) of the image relay's commit (`distro/wlandr.rev`),
-  and the image ships the relay, but the script checks only the kernel's
-  and unkernel's commits are public and `build.json` names no wland
-  commit; the About page links upstream `pithings/wland`. Publish the fork
-  that holds the `freebsd` branch, check the relay's commit is in it
-  (`public`), and link that commit next to the others.
 - [Medium] `web/src/main.ts` a second boot in the same browser (an
   existing data disk, the first tab closed without a shutdown: fsck
   repairs it) ends at a bare `#` console prompt, not
@@ -548,14 +541,21 @@
   current commit's `lib/`) in `paths` would fix it.
 - [Low] `web/src/wayland.ts` not covered by `test-display.sh`: the relay's
   link closing and reopening (the tab going and coming back), a kernel
-  stopped while wland loads, and a resume while the Display tab was shown
-  (main.ts saves `currentTerminal()`).
-- [Low] `web/src/main.ts` startDisplay: the first window selects the
-  Display tab and wland's `autoFocus` gives it the keyboard, so keys being
-  typed into a terminal (a password at `su`) can go to an app the guest
-  maps meanwhile, which any guest user can do while the relay's port is
-  free (kwvsock checks no one). Owner question: keep (PLAN.md's "selected
-  when the first window maps"), or show the tab marked and give the
-  keyboard only on a click or the prefix and `w` (needs `autoFocus: false`
-  with the page focusing on a press, or the panel kept inert until shown
-  by the user).
+  stopped while wland loads, a resume while the Display tab was shown
+  (main.ts saves `currentTerminal()`), and the keyboard passing to the
+  topmost window (by z-index) when the focused one closes or is minimized
+  (three windows, the middle one raised).
+- [Medium] `web/src/wayland.ts` clipboard bridge: wland's `clipboard.ts`
+  takes a `selection` from any app, not only the one with the keyboard,
+  and the fixture's copy two seconds after its key (focus gone) was
+  accepted. So while the user types in one app, another guest client
+  (any guest user can reach the relay) can set the selection and have it
+  written to the host's clipboard. Copies made while away also land at
+  the next key in the display (by design). Check whether wland's core
+  ties `set_selection`'s serial to the focused client's latest input; if
+  not, ask upstream to bridge only the focused client's selection.
+- [Low] `scripts/deploy-pages.sh` `public` (unauthenticated GitHub API)
+  proves a commit is visible, but GitHub answers for any commit of the
+  fork network and for commits on no branch. Checking that the published
+  branch contains it (`repos/R/compare/BRANCH...SHA`, status `behind` or
+  `identical`) would prove it stays published.

@@ -25,11 +25,23 @@
 //   (main.ts); the window list and focus give its label. Stopping (the
 //   kernel stopped, or a restore replaced it) disposes wland, so a new
 //   kernel starts with no windows.
-// - Keyboard: wland moves focus between its windows itself (autoFocus);
-//   focus() gives the keyboard back to the display when its tab is shown,
-//   to the window that had it, else the topmost.
-// - Off (PLAN.md W2b tests the clipboard): the clipboard bridge, and drags
-//   from the host (dnd: false).
+// - Keyboard: the page decides (autoFocus: false), so a window the guest
+//   maps takes nothing. focus() (the Display tab selected) gives it to the
+//   window that had it, else the topmost; a press on a window gives it to
+//   that window; when the window holding it goes (or is minimized) while
+//   the display has the page's focus, it passes to the topmost one left.
+//   "Topmost" is wland's stacking (the elements' z-index), not windows()'
+//   order, which is creation order.
+// - Clipboard: wland's bridge, plain text both ways (lib/clipboard.ts): an
+//   app's copy is written to the page's clipboard when the display has the
+//   page's focus and a key or press there is under 5 s old, else at the
+//   next key or press there (a copy made while away lands then); a paste
+//   chord there hands the page's clipboard to the focused app. Drags from
+//   the host stay off (dnd: false).
+// - Phone width (NARROW): a new window is maximized to the panel.
+// - wland's callbacks run inside its event dispatch, where a call into its
+//   engine is not safe: maximizing and passing the keyboard on run after
+//   it (a microtask).
 import type { KernelHandle } from "../../unkernel/js/core/instance.ts";
 import type { VsockConnection, VsockListener } from "../../unkernel/js/core/vsock.ts";
 import type { Wland, WindowEntry } from "wland/client";
@@ -37,14 +49,18 @@ import type { Wland, WindowEntry } from "wland/client";
 /** The host port wland's relay dials (wlandr --link vsock:2:1023). */
 export const WAYLAND_PORT = 1023;
 
+/** At this width and below each new window is maximized to the panel. */
+const NARROW = "(max-width: 600px)";
+
 export interface WaylandHooks {
 	/** wland's container: a positioned box whose size is the apps' screen. */
 	panel: HTMLElement;
 	/** The relay's link opened (true) or closed (false). */
 	link(up: boolean): void;
-	/** The windows or the keyboard focus changed: how many windows, and the
-	 *  title of the focused one (else the last focused, else the topmost). */
-	windows(count: number, title: string): void;
+	/** The windows or the keyboard focus changed: how many windows, the
+	 *  title of the focused one (else the last focused, else the topmost),
+	 *  and whether a window is new since the last call. */
+	windows(count: number, title: string, added: boolean): void;
 	log(line: string): void;
 }
 
@@ -65,8 +81,15 @@ export function attachWayland(vm: KernelHandle, hooks: WaylandHooks): Wayland | 
 	const { panel, log } = hooks;
 	let stopped = false;
 	let mine: Wland | null = null;
-	// The window that last had the keyboard (its key), for focus().
+	// The window that last had the keyboard (its key), for focus(); whether
+	// it still has it; the windows seen (keys), to tell a new one; the new
+	// ones not yet maximized (NARROW).
 	let lastFocused = "";
+	let hadFocus = false;
+	const seen = new Set<string>();
+	const fresh = new Set<string>();
+	// Removes the page's listeners on stop().
+	const ac = new AbortController();
 	// The connections wland's link takes (see the top). `pending` is a
 	// connection waiting for wland (the first while wland loads, or a redial
 	// that replaced it): set only while `loading`. `idle` is wland's link
@@ -99,11 +122,57 @@ export function attachWayland(vm: KernelHandle, hooks: WaylandHooks): Wayland | 
 		if (stopped || !mine)
 			return;
 		const list = mine.windows();
-		const f = list.find((w) => w.focused);
+		let added = false;
+		for (const x of list)
+			if (!seen.has(x.key)) {
+				seen.add(x.key);
+				fresh.add(x.key);
+				added = true;
+			}
+		for (const k of seen)
+			if (!list.some((x) => x.key === k))
+				seen.delete(k);
+		const f = list.find((x) => x.focused && !x.minimized);
+		// The window holding the keyboard went or was minimized.
+		const passOn = !f && hadFocus;
+		hadFocus = !!f;
 		if (f)
 			lastFocused = f.key;
-		const w = f ?? list.find((x) => x.key === lastFocused) ?? list.at(-1);
-		hooks.windows(list.length, w?.title ?? "");
+		const w = f ?? list.find((x) => x.key === lastFocused) ?? topmost(list) ?? list.at(-1);
+		hooks.windows(list.length, w?.title ?? "", added);
+		if (fresh.size || passOn)
+			queueMicrotask(() => after(passOn));
+	};
+	// The top of wland's stack, of the windows not minimized.
+	const topmost = (list: WindowEntry[]): WindowEntry | undefined => {
+		let top: WindowEntry | undefined;
+		let z = -Infinity;
+		for (const x of list) {
+			if (x.minimized)
+				continue;
+			const el = panel.querySelector<HTMLElement>(`[data-wland-window="${CSS.escape(x.key)}"]`);
+			const zi = Number(el?.style.zIndex) || 0;
+			if (zi >= z) {
+				top = x;
+				z = zi;
+			}
+		}
+		return top;
+	};
+	// After wland's dispatch (see the top): maximize the new windows at
+	// phone width; pass the keyboard on to the topmost window if the
+	// display has the page's focus (else focus() gives it).
+	const after = (passOn: boolean) => {
+		if (stopped || !mine)
+			return;
+		const list = mine.windows();
+		if (matchMedia(NARROW).matches)
+			for (const x of list)
+				if (fresh.has(x.key) && !x.maximized)
+					x.setMaximized(true);
+		fresh.clear();
+		if (passOn && !list.some((x) => x.focused && !x.minimized) && panel.contains(document.activeElement))
+			topmost(list)?.raise();
 	};
 	const load = async (first: VsockConnection) => {
 		loading = true;
@@ -116,7 +185,7 @@ export function attachWayland(vm: KernelHandle, hooks: WaylandHooks): Wayland | 
 			container: panel,
 			wasm,
 			link: W.createStreamLink(link),
-			clipboard: false,
+			autoFocus: false,
 			dnd: false,
 			onWindowsChange: changed,
 			onFocusChange: changed,
@@ -134,6 +203,13 @@ export function attachWayland(vm: KernelHandle, hooks: WaylandHooks): Wayland | 
 			},
 		});
 		loading = false;
+		// A press on a window gives it the keyboard (autoFocus is off).
+		panel.addEventListener("pointerdown", (ev) => {
+			const el = (ev.target as Element | null)?.closest?.("[data-wland-window]");
+			const w = el && mine?.windows().find((x) => x.key === el.getAttribute("data-wland-window"));
+			if (w && !w.focused)
+				w.raise();
+		}, { capture: true, signal: ac.signal });
 		// Stopped while wland started: this kernel is gone.
 		if (stopped)
 			wl.dispose();
@@ -180,7 +256,7 @@ export function attachWayland(vm: KernelHandle, hooks: WaylandHooks): Wayland | 
 		windows: () => mine?.windows() ?? [],
 		focus() {
 			const list = mine?.windows().filter((w) => !w.minimized) ?? [];
-			const w = list.find((x) => x.focused) ?? list.find((x) => x.key === lastFocused) ?? list.at(-1);
+			const w = list.find((x) => x.focused) ?? list.find((x) => x.key === lastFocused) ?? topmost(list);
 			if (w)
 				w.raise();
 			else
@@ -190,6 +266,7 @@ export function attachWayland(vm: KernelHandle, hooks: WaylandHooks): Wayland | 
 			if (stopped)
 				return;
 			stopped = true;
+			ac.abort();
 			listener.close();
 			const r = idle;
 			idle = null;

@@ -183,7 +183,7 @@ for (;;) {
 	await sleep(250);
 }
 r = await within(app, 60, "wlfixture after close");
-if (r.exitCode !== 0 || !/wlfixture: shown 64x48\n/.test(r.stdout) || !/wlfixture: closed/.test(r.stdout))
+if (r.exitCode !== 0 || !/wlfixture: shown 64x48 scale 1\n/.test(r.stdout) || !/wlfixture: closed/.test(r.stdout))
 	fail(`the fixture: ${show(r)}`);
 note("close ok");
 hl.dispose();

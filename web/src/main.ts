@@ -189,8 +189,8 @@ function conWrite(s: string) {
 term.onResize(({ cols, rows }) => vm?.resize(cols, rows));
 
 // Show the guest's Wayland windows (wayland.ts) in the Display tab: the
-// tab is there while the relay's link is up, and is selected when a first
-// window maps.
+// tab is there while the relay's link is up, and marked when a window maps
+// while it is not shown.
 function startDisplay(k: KernelHandle): Wayland | null {
 	return attachWayland(k, {
 		panel: $("display"),
@@ -198,14 +198,13 @@ function startDisplay(k: KernelHandle): Wayland | null {
 			windowCount = 0;
 			terminals.setDisplay(up);
 		},
-		windows: (count, title) => {
+		windows: (count, title, added) => {
 			terminals.displayLabel(title);
-			const first = count > 0 && windowCount === 0;
+			// A new window marks the tab and takes no keyboard: a click
+			// or the prefix and w give it (wayland.ts).
+			if (added && terminals.current() !== DISPLAY)
+				terminals.markDisplay();
 			windowCount = count;
-			// wland gives a new window the keyboard (TODO.md: a guest
-			// app can take it from a terminal this way).
-			if (first)
-				terminals.select(DISPLAY);
 		},
 		log: klogAdd,
 	});
@@ -839,7 +838,8 @@ addEventListener("pagehide", leaveStop);
 
 // A deployed site names the exact sources of its kernel (build.json,
 // scripts/deploy-pages.sh); the kernel contains GPL code (kwemu and parts
-// of unkernel), so its source is linked from the page.
+// of unkernel), so its source is linked from the page, with wland's (the
+// Display tab's compositor, MPL-2.0, and the image's relay).
 async function showSource() {
 	const b = await buildInfo;
 	// A development server has no sources to name.
@@ -851,10 +851,15 @@ async function showSource() {
 		e.textContent = text;
 		return e;
 	};
+	// wland: the Display tab's compositor (wasm) and the image's relay.
+	const wland = b.wland && b.wlandRepo ? `${b.wlandRepo}/tree/${b.wland}` : "";
 	$("source").append(" Source: ",
 		a(`${b.kernelRepo}/tree/${b.kernel}`, `kernel ${b.kernel.slice(0, 12)}`), ", ",
 		a(`${b.unkernelRepo}/tree/${b.unkernel}`, `unkernel ${b.unkernel.slice(0, 12)}`), ", ",
+		...(wland ? [a(wland, `wland ${b.wland!.slice(0, 12)}`), ", "] : []),
 		a(b.site, "this page"), ".");
+	if (wland)
+		($("wland-source") as HTMLAnchorElement).href = wland;
 }
 void showSource();
 

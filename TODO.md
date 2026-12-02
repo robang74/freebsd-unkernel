@@ -277,7 +277,9 @@
   a 9p, shm or virtio request in progress (`kernel.ts` `snapshotPoint()`);
   this port has none of those drivers. One that adds them needs its
   in-flight test at the point, or a host answer "busy, try again" that the
-  point treats as it treats kwblk (an unkernel change).
+  point treats as it treats kwblk (an unkernel change). `kwgpu` (PLAN.md
+  section 3.13, part G) is the first: the point waits for its control
+  queue to be empty.
 - [Low] `sys/wasm/wasm/park.c` `wasm_park_idle()` sees a thread woken from
   its park only once it runs (`PCB_STARTED`); that a queued frame holds the
   point rests on ULE's idle loop checking the load before `cpu_idle()`.
@@ -404,6 +406,14 @@
   `fork_exit()`, which calls `sv_schedtail` again. The native sysvec has
   none; the linuxulator's stores the child's tid a second time.
 
+## Host mounts
+
+- [Medium] `sys/fs/p9fs` PLAN.md Phase 4's exit names SDK mounts, and
+  nothing provides them: unkernel's 9p host speaks to an fd transport
+  over vsock port 564, and FreeBSD's p9fs has only a virtio transport.
+  Needed: a p9fs transport over a vsock socket (mounted by a `kw9p`-like
+  tool), or a virtio-9p device model in unkernel's host on `kwvirtio`.
+
 ## Graphics (PLAN.md section 3.13)
 
 - [Medium] `wland/server/src/os/freebsd.zig` (the fork) `AF_VSOCK` 45 is
@@ -419,9 +429,44 @@
   `--xwayland PATH` that is not executable at start. Looking the path up
   at the first X client, as it does for Xwayland, would remove the case
   (an upstream change).
-- [Low] Packages: whether mesa-dri's aarch64 package has llvmpipe, and
-  whether FreeBSD's Mesa builds the virgl vtest winsys (part G), are
-  unverified; W3 checks the first.
+- [Low] Packages: whether mesa-dri's aarch64 package has llvmpipe is
+  unverified; W3 checks it.
+- [High] `sys/wasm/dev/kwgpu` (part G2) the render node is an ioctl
+  surface open to guest users: every handle, offset, box, stride, size
+  and list length is checked before use, pages are freed only after the
+  host answered `RESOURCE_UNREF`, and `tests/kwgputest.c` must exercise
+  each refusal. The security pass of G2's review names these one by one.
+- [Medium] Part G0: FreeBSD's Mesa 26.2 has not run against unkernel's
+  virglrenderer (tested there with Mesa 25.0), and that the package's
+  vtest winsys works is read from Mesa's `meson.build`, not from a run.
+  G0 settles both; G1 does not start before it.
+- [Medium] `distro/patches` (part G2) libdrm on FreeBSD treats every DRM
+  node as PCI (`xf86drm.c`: `drmParseSubsystemType`, `hw.dri.N.busid`,
+  `PCIOCGETCONF`). The patch for a non-PCI node is ours until libdrm and
+  `graphics/libdrm` take it; how `mkdistro.sh` cross-builds the patched
+  package for aarch64, and whether Mesa's surfaceless and Wayland EGL
+  need anything else, are unverified.
+- [Medium] `sys/wasm/dev/kwgpu` (part G2) unverified under kwemu: an
+  `OBJT_PHYS` object returned from `d_mmap_single`. If it does not map,
+  the fix is in `pmap.c`.
+- [Medium] `sys/wasm/dev/kwgpu` the limits (64 MiB a buffer, a quarter of
+  memory wired, the `EXECBUFFER` size and list bounds) are guesses; set
+  them from what Mesa and glmark2 ask for in G2 and G3.
+- [Medium] `web/` (part G4) on a phone a hidden tab with a GL app open
+  cannot be saved, so a discarded tab loses the session. Say so in
+  Settings beside "GPU acceleration"; consider that switch off by default
+  on phones once G4's numbers exist.
+- [Low] `sys/wasm/dev/kwgpu` a device the host stopped leaves the pages
+  of unreleased buffers wired until reboot.
+- [Low] `sys/wasm/dev/kwvirtio` SMP (Phase 5): Linux's kwvirtio sends a
+  notify made on another CPU through a pending bit and IRQ 10 on CPU 0;
+  decide the same when per-CPU instances land.
+- [Low] `wland/server/src/virtgpu.zig` (part G3) upstream's file says
+  nothing in it has run on a real virtio-gpu node; ours is the first
+  FreeBSD one. Whether an import with no host context resolves in the
+  page (`vm.gl.gpu.image(id)`) is unverified.
+- [Low] Vulkan: unkernel's `kwvk` driver (vsock port 1018 to WebGPU) is
+  the only route; it is a glibc C library today. Not planned.
 - [Low] `rc.d/wlandr` one relay, root's. A desktop user other than root
   needs its own relay and a rule for who may dial host port 1023.
 - [Low] `web/src/wayland.ts` files dropped on or pasted into an app, and

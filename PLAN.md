@@ -81,8 +81,8 @@ simply does not exist.
 - arm64 user-ABI MD code: `exec_machdep.c`, `elf_machdep.c`, `trap.c`'s
   syscall argument fetch, `ptrace_machdep.c`, `sigtramp.S`.
 - Frameworks: INTRNG, eventtimer/timecounter, `kern_clocksource.c`,
-  sound(4), virtio with p9fs. Not vt(4) or evdev: the guest has no
-  display or input device (§3.13).
+  sound(4), virtio (for the GPU, §3.13 part G). Not vt(4) or evdev: the
+  guest has no display or input device (§3.13).
 - POSIX shm, `memfd_create`, eventfd and unix sockets with `SCM_RIGHTS`,
   which Wayland clients and the relay use as they are.
 - File systems: tarfs (with zstd), tmpfs, unionfs, nullfs, UFS.
@@ -715,8 +715,9 @@ with the name, and the caller may try again. What can block a cycle:
   readers let the window fill); a UDP flood may not. The host's own check
   of its queues stays behind this.
 - A host request still in progress at the point: a 9p, shm or virtio
-  request, which the host refuses with `-EBUSY` (this port has none of
-  those drivers).
+  request, which the host refuses with `-EBUSY`. This port has no 9p or
+  shm driver; its virtio-gpu driver's commands are waited for at the
+  point (§3.13, part G).
 
 `TDF_SBDRY` sleeps are not special: the abort ends them as a signal would.
 One CPU is assumed throughout; SMP adds a rendezvous as Linux's does.
@@ -1079,9 +1080,11 @@ to wasm (about 65 kB gzipped); its relay `wlandr` runs in the guest, apps
 speak plain Wayland to the relay's unix socket, the relay keeps the file
 descriptors (buffers, keymaps, clipboard pipes) and sends everything else
 over one byte stream to the page, which draws each surface into a canvas
-and sends input back. The guest therefore has no display device, no DRM,
-no input driver, no vt(4), no seat and no compositor, and the kernel gains
-no driver: the link is AF_VSOCK (§3.10), guest to host port 1023. This is
+and sends input back. The guest therefore has no display device, no KMS,
+no input driver, no vt(4), no seat and no compositor, and showing windows
+adds no driver to the kernel: the link is AF_VSOCK (§3.10), guest to host
+port 1023. (GPU acceleration, part G, adds a render node, which is not a
+display.) This is
 the path unkernel.dev uses for its real apps (`unkernel/web/src/wayland.ts`).
 
 wland was built to show the Wayland apps of a Linux host, VM guest or
@@ -1094,7 +1097,9 @@ Pixels cross in one of two ways. **Copy** (first): the relay maps each
 `wl_shm` pool read-only and sends the damaged rectangles, converted,
 trimmed against a shadow copy and LZ4-compressed, in the stream. **kwshm**
 (part W4, only if measurements ask for it): the page reads the buffers in
-guest memory in place and no pixel is sent.
+guest memory in place and no pixel is sent. A GL client's buffers take
+neither path once part G is built: they are GPU resources that already
+live in the page, and the relay sends their names.
 
 **What exists today.** The kernel has kwvsock and no graphics, input or
 shm driver; `UNKERNEL` has no vt, evdev or fbd. POSIX shm, `memfd_create`,
@@ -1150,10 +1155,10 @@ Our machine is one user of it.
   FreeBSD has no such path (fdescfs shows only one's own) and no
   `pidfd_getfd`; a replacement would be a new handle kind that passes the
   descriptor over a unix socket, which a debugging mode does not justify.
-  **No `--dmabuf`** on FreeBSD for now: the two DRM files are compiled out
-  by a layer flag and their ioctls already go through the encoder, so a
-  host with drm-kmod can turn them on later. `wlandr --version` lists only
-  what the build has, as today.
+  **No `--dmabuf`** on FreeBSD in W1: the two DRM files are compiled out
+  by a layer flag and their ioctls already go through the encoder; part
+  G3 turns `--dmabuf virtgpu` on. `wlandr --version` lists only what the
+  build has, as today.
 - **Build.** Zig 0.16 cross-compiles to `x86_64-freebsd` and
   `aarch64-freebsd` against the libc stubs it carries; upstream's CI gets
   that job. `scripts/mkdistro.sh` builds our binary on the build host (Zig
@@ -1211,10 +1216,10 @@ Our machine is one user of it.
   xwayland 24.1 and xwayland-satellite 0.8.3, xeyes, wl-clipboard,
   libdecor, sdl2 2.32 and sdl3 3.4 **with their `WAYLAND` option on**,
   chocolate-doom 3.1 and doom-freedoom, mesa-dri 26.2. Not needed: seatd,
-  libinput, wlroots, any compositor. GL is software only; *provisional
-  (W3):* that mesa-dri's aarch64 package has llvmpipe, else GL apps do
-  not start and SDL games run with the software renderer over `wl_shm`,
-  which chocolate-doom can do.
+  libinput, wlroots, any compositor. GL is software until part G;
+  *provisional (W3):* that mesa-dri's aarch64 package has llvmpipe, else
+  GL apps do not start and SDL games run with the software renderer over
+  `wl_shm`, which chocolate-doom can do.
 
 #### Kernel prerequisites (part W0)
 
@@ -1313,6 +1318,8 @@ its parent exits and lives on without it, seen by `EVFILT_PROC` and
 - **kwshm (W4)** adds host state: unkernel's `ShmSnapshot`. Since every
   app is closed by a restore, the driver forgets all exports at the
   restore event and the host starts with none.
+- **The GPU (part G)** is the one thing here that blocks saving: a
+  snapshot is refused while a GL app is open (see part G, *Snapshots*).
 
 #### Performance
 
@@ -1329,6 +1336,244 @@ relay's CPU share. **W4 removes** the conversion, compare, compression
 and the transfer; it is built only if W3 shows the relay as the limit
 (chocolate-doom under 20 frames per second with the relay above half of
 the CPU).
+
+#### GPU acceleration (part G)
+
+*Owner's decisions:* a native render-node driver, not drm-kmod; snapshots
+as unkernel.dev has them (refused while the GPU holds resources); no
+Vulkan through virtio-gpu.
+
+**What is matched.** unkernel's host offers one virtio device, a
+virtio-gpu (`js/core/virtio-gpu.ts`), whose 3D side
+(`gl-gpu.ts`, `VirglGpuBackend`) is virglrenderer compiled to wasm on one
+WebGL2 context of the page. It offers `VIRTIO_GPU_F_VIRGL` and two capsets
+(VIRGL, 308 bytes; VIRGL2, 1408 bytes) and nothing else: no blob
+resources, no `CONTEXT_INIT`, no host-visible memory. Mesa's virgl driver,
+which FreeBSD's `mesa-dri` 26.2 package builds with both of its window
+systems (DRM and vtest), needs from a kernel only what its DRM winsys
+calls. `virgl_drm_winsys.c` issues eleven virtgpu ioctls; with blob and
+`CONTEXT_INIT` reported absent nine remain (`GETPARAM`, `GET_CAPS`,
+`RESOURCE_CREATE`, `MAP`, `EXECBUFFER` without fence descriptors,
+`RESOURCE_INFO`, `TRANSFER_TO_HOST`, `TRANSFER_FROM_HOST`, `WAIT`), beside
+the generic `VERSION`, `GET_CAP`, `SET_CLIENT_CAP`, `GEM_CLOSE`,
+`PRIME_HANDLE_TO_FD` and `PRIME_FD_TO_HANDLE`. The relay's `--dmabuf
+virtgpu` needs three of these (below).
+
+**The construction.** Two drivers, no DRM core, no KMS, no LinuxKPI:
+
+- **`kwvirtio`** (`sys/wasm/dev/kwvirtio`, about 400 lines): a transport
+  under FreeBSD's virtio(4), implementing `virtio_bus_if` as
+  `virtio_mmio.c` does, with each register access replaced by one of
+  unkernel's nine `wasm_driver_virtio_*` imports (`init`, `features`,
+  `set_features`, `config`, `status`, `queue_max`, `queue_set`, `notify`,
+  `interrupt`), none of which suspends. One nexus child per host device
+  index; all share IRQ 10, whose handler reads and clears the device's
+  interrupt status and runs the config-change and queue handlers. Rings
+  are `virtqueue.c`'s split rings with `VERSION_1` and nothing optional
+  (no indirect descriptors, no `EVENT_IDX`); their addresses and every
+  buffer's are `vtophys()`, which on the direct map is the linear-memory
+  offset the host reads.
+- **`kwgpu`** (`sys/wasm/dev/kwgpu`, 1500 to 2000 lines; the two drivers
+  about 40 to 80 kB of wasm, *provisional* until built): a virtio child
+  for device type 16 that attaches only when `VIRGL` is negotiated and
+  creates `/dev/dri/renderD128`. Everything it holds hangs from an open
+  file or from a buffer:
+  - **A buffer** is a `vm_object` (`OBJT_PHYS`) with all its pages
+    allocated zeroed and wired at `RESOURCE_CREATE`, a kernel-allocated
+    resource id, and the last fence sequence that touched it. The host
+    gets the pages' addresses (`ATTACH_BACKING`) and reads and writes them
+    in place; the kernel never maps them. `MAP` returns an offset that
+    names the handle, and `d_mmap_single` returns the buffer's object, so
+    a user mapping is ordinary pages of an ordinary object. The pages are
+    freed only when the host has answered `RESOURCE_UNREF`, since until
+    then a transfer may still write them.
+  - **An open file** has a handle table (handle to buffer reference) and
+    at most one host context, created at its first command that needs one
+    (`RESOURCE_CREATE`, `EXECBUFFER`, a transfer) and destroyed at close,
+    with every buffer the file created attached to it. Closing the file
+    drops its handles and its context.
+  - **A dmabuf** is a file of its own type (its own `fileops`, as eventfd
+    has) holding one buffer reference. `PRIME_HANDLE_TO_FD` makes one;
+    `PRIME_FD_TO_HANDLE` accepts only that type and returns the file's
+    existing handle for a buffer it already has, as DRM does. It answers
+    `fstat` and `lseek` with the size and `poll` with the buffer's fence.
+    There is no import from another device, since there is none.
+  - **Fences** are one 64-bit sequence for the device. Each `EXECBUFFER`
+    and transfer is sent fenced with the next number and stamps the
+    buffers it names; the host answers fenced commands in order, and the
+    interrupt advances the completed number and wakes sleepers. `WAIT`
+    and a dmabuf's `poll` compare a buffer's stamp with it. No sync
+    files: `VERSION` reports `virtio_gpu` 0.0.0, below the version at
+    which Mesa uses fence descriptors.
+  - **Capsets** are read from the host at the first `GET_CAPS`, which is
+    what makes the host load its renderer, and cached. That wait is
+    interruptible and ends with `ETIMEDOUT` after 30 s, the time unkernel's
+    Linux patch allows.
+
+  With the device absent, or offered without `gl`, no node exists and
+  Mesa picks what it picks today.
+
+What follows from it:
+
+- **Nothing is held when no file is open.** The driver has no
+  framebuffer, no scanout, no console and no context of its own, and it
+  sends no 2D command, so the host's device is empty whenever no guest
+  program has the node or a dmabuf open. The snapshot rule below rests on
+  this.
+- **Mesa is the stock package.** The loader takes the driver name from
+  `VERSION`; `GETPARAM` answers 3D yes, capset fix yes, blob, host-visible
+  memory, cross-device and `CONTEXT_INIT` no, so Mesa stays on the nine
+  ioctls. Ioctl numbers come from libdrm's own `drm.h` and
+  `virtgpu_drm.h` (MIT; copied into the driver), encoded by FreeBSD's
+  `_IOW`/`_IOWR`, which is what a Mesa built on FreeBSD issues.
+- **libdrm needs one patch.** On FreeBSD `xf86drm.c` reports every DRM
+  node as a PCI device and asks `hw.dri.N.busid` and `/dev/pci` about it,
+  so `drmGetDevice2`, `drmGetDevices2` and `drmGetDeviceFromDevId` fail
+  for our node; EGL's device list and its Wayland platform (which finds
+  the node from the compositor's `dev_t`) go through them. No sysctl of
+  ours can stand in, because there is no PCI bus to ask. The patch reports
+  a node whose bus id is not `pci:` as a platform device. *Decision:* it
+  lives in `distro/patches/`, `mkdistro.sh` builds `graphics/libdrm` with
+  it for the image, the package is locked so `pkg upgrade` keeps it, and
+  it is offered to libdrm upstream and to the port; ours goes when the
+  official package has it. *Provisional (G2):* that this is the only
+  place user space needs changing, and how the package is cross-built.
+- **Kernel memory is flat (§3.3)**, so a command, its reply and a
+  buffer's page list are each one contiguous `malloc(9)` block and one
+  descriptor; the 256-entry control queue never needs a long chain.
+  *Provisional (G2 spike):* that an `OBJT_PHYS` object returned from
+  `d_mmap_single` maps under kwemu (W0 showed shared shm objects do); if
+  not, the fix is in the pmap, as for W0.
+- **The snapshot point (§3.12)** waits for the control queue to be empty
+  as it waits for kwblk, so a command in flight delays a snapshot instead
+  of failing it; the host's refusal of a request in progress stays behind
+  that. At the restore event the driver drops its capset cache; the host
+  restores the transport's state, and there is nothing else to restore
+  because nothing was held.
+- **One CPU.** The driver's state is under one mutex, dropped while an
+  ioctl sleeps for a reply. Under SMP (Phase 5) the imports are called as
+  the other drivers' are; nothing here adds a rule.
+
+**Failure and refusals.** A handle, offset or descriptor that names
+nothing is `ENOENT` or `EINVAL` (`EBADF` for a descriptor); a blob,
+`CONTEXT_INIT`, flink or fence-descriptor request is `EINVAL` or
+`ENODEV`, so Mesa takes its other path; a limit reached is `ENOMEM`;
+`WAIT` with `NOWAIT` on a busy buffer is `EBUSY`. Sleeps for a reply are
+interruptible: the command and its buffers belong to the driver and are
+freed when the answer comes, so a killed process leaves nothing behind.
+A device the host has stopped (it stops one on a malformed ring) answers
+nothing more: waiters fail with `EIO` after a timeout, new opens are
+refused, and buffers whose release was not answered stay wired until
+reboot, which is the price of never freeing a page the host may still
+write.
+
+**Security.** The node is a new ioctl surface between guest users and the
+kernel, and a new command path from the guest to the page.
+
+- *Kernel.* Every guest-supplied number is checked before use: handles
+  against the file's table, `MAP` offsets against it too, transfer boxes,
+  strides and offsets against the buffer's size with overflow-checked
+  arithmetic, `EXECBUFFER`'s size and buffer-list length against fixed
+  bounds before anything is allocated or copied in, `GET_CAPS` sizes
+  against the cached capset. Resource and context ids are allocated by
+  the kernel and never taken from user space. Buffer pages are zeroed
+  when allocated and are not reused until the host has released them, so
+  no user reads another's old pixels or kernel memory through one.
+- *Between guest users.* A file sees only its own handles; another
+  user's buffer is reachable only through a dmabuf descriptor that was
+  passed to it. The command stream is opaque to the kernel, as it is to
+  Linux's driver: that a context reaches only resources attached to it is
+  virglrenderer's check, not ours. The node is `root:video` 0660, so the
+  guest's daemons (`nobody`, `www`) cannot reach it; the image's desktop
+  user is root.
+- *The host.* The guest is untrusted, root and kernel included, so the
+  kernel's checks protect the guest and nothing else: **the host must
+  withstand any ring contents and any command stream**. It is unkernel's
+  code and bears that today for Linux guests: `virtio.ts` bounds every
+  ring and buffer address against guest memory, virglrenderer parses the
+  stream inside its own wasm memory, and what reaches the browser is
+  WebGL2 calls, the same surface any web page has. What a guest can do
+  with it is use the tab's GPU memory and time and lose the tab its WebGL
+  context; that hurts this tab only.
+
+**Memory.** A buffer's pages are wired guest memory for the buffer's
+life; the host keeps the texture, not a second copy in the guest. The
+driver counts them in one total with a ceiling (`hw.kwgpu.wired_max`,
+default a quarter of the machine's memory, *provisional* until G3's
+numbers) and refuses a buffer larger than 64 MiB (4096 by 4096 at four
+bytes) or one that would pass the ceiling. A size of zero is one page, as
+in Linux, so the ceiling bounds the number of buffers and of host
+resources as well, and no separate count is kept. The limits bind root
+too. `dev.kwgpu.0` shows the total, the buffers and the open files, and
+the System panel's memory line counts the pages as wired.
+
+**The relay.** With the node present `rc.d/wlandr` adds `--dmabuf
+virtgpu:/dev/dri/renderD128` beside `--buffers copy`: `wl_shm` clients
+are copied as before, and a GL client's `wl_buffer` is a dmabuf that the
+relay names instead of reading. Per buffer it calls `PRIME_FD_TO_HANDLE`,
+`VIRTGPU_RESOURCE_INFO` for the resource id it sends in the commit, and
+`GEM_CLOSE` when nothing names the handle; before each commit it polls
+the dmabuf (up to 100 ms) for the client's rendering to finish. It opens
+the node at the first import and closes it with the last handle. On
+FreeBSD the two DRM files that W1b compiles out are turned on, their
+numbers built by the OS layer's encoder: the two `_IOWR` ioctls are the
+same numbers as on Linux, `GEM_CLOSE` is `_IOW` and is 0x80086409 where
+Linux has 0x40086409, and the relay's check of `VERSION`'s driver name
+holds as it is. *Provisional (G3):* an import alone creates no host
+context here (Linux's driver creates one, and the relay closes the node
+to be rid of it); if the page's lookup turns out to need the resource
+attached, import attaches as Linux does, and such a context never submits,
+which the host lets through a snapshot.
+
+**The page.** `createKernelOn(platform, { gpu: true, gl: true })`: `gpu`
+offers the device, `gl` gives it the renderer and also serves the vtest
+port (below). The renderer (`virgl.mjs` and `virgl.wasm`, about 480 kB,
+built by unkernel's `gl/wasm/build.sh` and deployed beside the page) is
+fetched and started on the guest's first `GET_CAPS` and not before, so a
+visit that runs no GL program fetches nothing and pays nothing. wland
+gets `vm.gl.gpu.image(id)` as its resolver for commits that name a
+resource, so a GL frame goes from the renderer's texture to the Display
+canvas without passing through the guest. Settings gains one switch,
+"GPU acceleration", on where the browser has WebGL2 and read at boot; off
+means neither option is passed and the guest has no node. A lost WebGL
+context ends the GL programs that used it; the next one loads a new
+renderer, as on unkernel.dev.
+
+**Snapshots.** As unkernel.dev: the host refuses a snapshot while the
+device holds any resource or any context that has submitted commands,
+and the page does not work around it (no `GSK_RENDERER=cairo`). So:
+
+- a machine that never used GL, or whose GL programs have all exited,
+  saves as before; the instant boot artifact is unaffected;
+- **any open GL client blocks saving**, and GTK 4 draws with GL by
+  default, so every GTK 4 window does. Pause and the closing question say
+  "close the GL apps first" in place of offering the save; the hidden-tab
+  auto-suspend retries within its limits (§3.12) and then leaves the
+  machine running, which on a phone means a discarded tab loses the
+  session, as it does for any machine that cannot be saved;
+- after a restore the first GL use loads the renderer again.
+
+**The fallback, and the first proof.** Mesa's `virpipe` reaches the same
+renderer with no kernel driver: `GALLIUM_DRIVER=virpipe
+LIBGL_ALWAYS_SOFTWARE=1`, a unix socket `/tmp/.virgl_test`, and a
+forwarder to host port 1019 (`unkernel/gl/bridge/vtest-bridge.c`, built
+for FreeBSD with our `AF_VSOCK`; the host is told not to start Linux's,
+`gl: { forwarder: false }`, and `rc.d/kwgl` runs ours when the page
+passed `kw.gl=1`). Frames come
+back by readback into `wl_shm`, so it is slower and copies, but it works
+with `kwgpu` absent. *Decision:* it is built first, as G0, because it
+proves the unknown that the driver cannot fix (FreeBSD's Mesa 26.2
+against unkernel's virglrenderer, which was tested with Mesa 25.0) before
+any kernel code is written; afterwards it stays as the path for a kernel
+without the driver and for comparing the two. If G0 fails, the fault is
+in the renderer's capsets or patches and is fixed in unkernel before G1.
+
+**Vulkan** is not offered through this device: Venus needs blob
+resources, `CONTEXT_INIT` and host-visible memory, and the host's virtio
+contract has no shared region at all. unkernel's own answer is `kwvk`, a
+user-space Vulkan driver that speaks to WebGPU over vsock port 1018; it
+needs no kernel work and is a separate, later option (its C library is
+built for glibc today).
 
 #### Security
 
@@ -1357,6 +1602,8 @@ on who may dial protects guest users from each other, not the page.
 - **kwshm (W4)** gives the host page lists of guest memory: the driver
   exports only shm objects the caller holds open, pins them, and
   `/dev/kwshm` is root's.
+- **The GPU (part G)** adds an ioctl surface in the kernel and a command
+  stream to the page's renderer; its rules are in part G, *Security*.
 
 #### Alternatives
 
@@ -1367,12 +1614,18 @@ on who may dial protects guest users from each other, not the page.
   from `kwcons` and keep the framebuffer attached from boot, and SDL2 on
   FreeBSD has no fbdev backend. Built only for a named program that needs
   `/dev/fb0`, after a spike of Xorg without vt.
-- **virtio-gpu and DRM: rejected.** FreeBSD's in-tree virtio-gpu is a 2D
-  scanout, drm-kmod has no virtio-gpu driver and no aarch64 package, the
-  kernel loads no modules, there is no kwvirtio transport, and the host
-  refuses a snapshot while the device holds resources. Accelerated GL, if
-  wanted, is Mesa's `virpipe` over vsock port 1019 (part G; whether
-  FreeBSD's Mesa builds the vtest winsys is unverified).
+- **drm-kmod's virtio-gpu over LinuxKPI: rejected** for part G. drm-kmod
+  master (DRM 6.14) has no virtio-gpu driver; the only port is the open
+  pull request freebsd/drm-kmod#517 (Linux's driver on a new LinuxKPI
+  virtio layer, about 9800 lines, bound to `virtio_pci` only). Using it
+  means linking a module tree and LinuxKPI statically, teaching LinuxKPI's
+  arch lists about wasm, clearing both trees of function-pointer casts
+  that trap as indirect calls (§3.7), and avoiding each `vmap()` of
+  scattered pages, which our pmap cannot do (§3.3): about 1 MB of wasm
+  against under 100 kB, for KMS, `card0` and sync files, none of which a
+  guest whose compositor is in the page uses. FreeBSD's in-tree `vtgpu` is a
+  vt(4) scanout with no 3D and no user interface, and a scanout held for
+  the system's life would block every snapshot.
 - **Rejected:** the Linux `wlandr` under the linuxulator (not ported, and
   no AF_VSOCK there); a compositor in the guest (sway, cage), which needs
   DRM and libinput and repeats what wland does.
@@ -1395,6 +1648,16 @@ exit test.
 | W3 | `gtk3-demo`, xeyes through satellite, chocolate-doom with freedoom; the numbers | `test-wlapps.sh`: each window's title appears and Doom's title screen matches; frames, bytes and CPU recorded here | xeyes with `DISPLAY` unset fails to start |
 | W4a | `sys/wasm/dev/kwshm` (wired pages of the shm object, the five imports, IRQ 7), if W3 asks | `test-kwshm.sh`: the host reads a guest pattern in place; restore forgets exports | a descriptor that is not shm is refused; `nobody` cannot open the device |
 | W4b | the relay's `--buffers kwshm` on FreeBSD; the page's `handleSource` | `test-display.sh` in both modes | link bytes per frame fall from the frame's size to its messages' |
+| G0 | virpipe, no kernel code: `vtest-bridge` for FreeBSD and its `rc.d` script, `tests/glread.c` (draws known colours offscreen, reads them back), the page built with the renderer | `test-virpipe.sh` (headless Chromium, software WebGL2): with `GALLIUM_DRIVER=virpipe`, `EGL_PLATFORM=surfaceless eglinfo -B` names virgl and `glread` passes; the renderer is requested at that first use | before it no `virgl.wasm` request was made; with the forwarder stopped `eglinfo` does not name virgl; `glread` told to expect another colour fails |
+| G1 | `kwvirtio`; `kwgpu` attach only (features, config, capset info) | `test-kwvirtio.sh`: the boot log has `kwgpu0` on `kwvirtio0` with `VERSION_1` and `VIRGL` negotiated, `num_capsets` 2, capset 1 (version 1, 308 bytes) and 2 (version 2, 1408 bytes); the renderer was not fetched; a save and restore with the device attached passes and the restored kernel reads the config again | with `gpu` and no `gl` `VIRGL` is not offered and `kwgpu` does not attach; without `gpu` there is no `kwvirtio0` |
+| G2 | the render node: buffers, contexts, `mmap`, fences, limits; `tests/kwgputest.c`; the libdrm patch | `test-kwgpu.sh`: surfaceless `eglinfo -B` names virgl with no `GALLIUM_DRIVER`; `glread` passes; `kwgputest` gets the stated errno for each bad handle, offset, box, size and over-limit request; after the last close the host's device has no resource and no context, the wired total is back at its start and a snapshot is accepted | `nobody` cannot open the node; a snapshot taken while `glread` holds its context is refused and names virtio-gpu; with the node removed `eglinfo` names llvmpipe and the name check fails |
+| G3 | dmabuf files and the two PRIME ioctls; the fork's `--dmabuf virtgpu` on FreeBSD; `rc.d/wlandr`; the page's resolver | `test-display.sh`, GL case: a short `glmark2-es2-wayland` scene shows in a wland window with the expected picture; the page counts commits that name a resource, and link bytes per frame are the messages'; frames per second recorded here beside llvmpipe's and virpipe's | without `--dmabuf` the same run sends each frame's bytes over the link; `PRIME_FD_TO_HANDLE` of a memfd is refused; importing one dmabuf twice returns one handle |
+| G4 | the Settings switch, the Pause and closing texts, GTK 4 | `test-session.sh` cases: with `gtk4-demo` open a save is refused and the page says to close the GL apps; after it exits the save is accepted; after the resume a new `gtk4-demo` draws through virgl; a hidden tab with it open retries, gives up and the machine runs on; a machine that ran no GL program saves and never requested the renderer | the same `gtk4-demo` run with `GSK_RENDERER=cairo` (in the test only) is saved while open, so the refusal is the GPU's; with the switch off there is no node |
+
+Part G comes after W3 and does not wait for W4. G0 to G2 need only vsock
+and the page; G3 needs the relay in the guest (W1d) and the Display tab
+(W2a); G4 needs W2c's dialogs and W3's apps. kwshm (W4) stays a question
+about `wl_shm` clients only.
 
 ---
 
@@ -1471,8 +1734,11 @@ unkernel's abitest/kwtest ideas covers them as a FreeBSD test binary, plus
 - Graphics (§3.13), in its parts W0 to W3, each with its exit test:
   Wayland apps as windows of the page through wland, with no display or
   input driver. kwfb and kwinput are deferred there.
-- A `kwvirtio` transport under FreeBSD's virtio framework. With it, p9fs
-  serves host directory mounts through unkernel's existing 9p host.
+- Host directory mounts. *Open:* unkernel's 9p host is not a virtio
+  device (it speaks 9P over a vsock stream, port 564, to Linux's fd
+  transport), FreeBSD's p9fs has only a virtio transport, and the host's
+  one virtio device is the GPU, so a `kwvirtio` transport does not give
+  mounts. They need a p9fs transport over a vsock socket (`TODO.md`).
 - AF_VSOCK with the kwvsock transport, and kwtty (section 3.10): exec,
   more terminals, `vm.connect`, host commands.
 - The page: settings (memory, network, data disk), the kernel log, and a
@@ -1493,6 +1759,9 @@ FreeBSD, and the page boots in Chrome and Firefox.
 - The linuxulator for Linux/aarch64 binaries.
 - kwshm, zero-copy Wayland buffers (§3.13, W4), if W3's numbers ask for
   it.
+- GPU acceleration (§3.13, parts G0 to G4): the `kwvirtio` transport
+  under FreeBSD's virtio framework and the `kwgpu` render node, GL apps
+  through unkernel's virgl renderer.
 
 ---
 
@@ -1509,6 +1778,7 @@ FreeBSD, and the page boots in Chrome and Firefox.
 | No AF_VSOCK in FreeBSD | Medium for SDK features | A vsock family of our own (section 3.10). |
 | The relay is a fork of a Linux-only Zig program until upstream takes the FreeBSD port | Medium: we carry the fork | One OS layer and no change to the Linux build, so the patch is small to take and to rebase (§3.13). |
 | Copy-mode graphics is too slow on the emulated CPU | Medium: games and large repaints | Measured in W3; kwshm (W4) removes the per-frame work (§3.13). |
+| FreeBSD's Mesa 26.2 does not work against unkernel's virglrenderer, or user space assumes more of DRM than the render node gives | Medium: no accelerated GL | G0 tests Mesa against the renderer before any kernel code; G2 tests the node headless before the relay depends on it; software GL stays (§3.13). |
 | Park points are about 30 lines in 20 MI loops, and a kernel thread without one fails every snapshot | Medium | One macro, empty on other architectures; a commit per group; a failed cycle names the thread (§3.12). |
 
 ---

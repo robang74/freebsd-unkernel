@@ -1223,8 +1223,8 @@ spike that says so, `tests/wltest.c` run by `scripts/test-wlprereq.sh`:
 
 | The relay needs | Passing case | Must fail or differ |
 | --- | --- | --- |
-| a `memfd_create` (and `SHM_ANON`) object passed by `SCM_RIGHTS` over a unix socket and mapped `MAP_SHARED` in both processes | a pattern written by either is read by the other, also after the sender grows the object with `ftruncate` and the receiver maps it again | the same with `MAP_PRIVATE` in the receiver does not see the write |
-| seals (the keymap's memfd) | `F_SEAL_WRITE` set, a read-only map works | `write` and a writable shared map fail with `EPERM` |
+| a `memfd_create` (and `SHM_ANON`) object passed by `SCM_RIGHTS` over a unix socket and mapped `MAP_SHARED` in both processes | a pattern written by either is read by the other, also after the sender grows the object with `ftruncate` and the receiver maps it again | a page the receiver wrote through `MAP_PRIVATE` keeps its copy: the sender's later write does not reach it, nor its write the sender |
+| seals (the keymap's memfd) | `F_SEAL_WRITE` set, a read-only map works | `write` and `ftruncate` fail with `EPERM`, a writable shared map with `EACCES` (Linux: `EPERM`) |
 | `eventfd` beside sockets in one `poll` | a write from another thread wakes the poll | without the write the poll times out |
 | `poll` on a vsock socket: a non-blocking `connect` to a host listener, `POLLOUT`, `SO_ERROR` 0, then `POLLIN` when the host writes | 1 MiB echoed while an eventfd and a unix socket share the poll | with no host listener `SO_ERROR` is `ECONNREFUSED` |
 | `MSG_CMSG_CLOEXEC`, `MSG_NOSIGNAL`, `pipe2`, `flock` | each behaves as documented | a write to a closed peer without `MSG_NOSIGNAL` raises `SIGPIPE` |
@@ -1232,6 +1232,29 @@ spike that says so, `tests/wltest.c` run by `scripts/test-wlprereq.sh`:
 If the shared mapping fails, the fault is in the riscv-derived pmap's
 handling of one object in two address spaces and is fixed there before
 anything else; nothing in this section works around it.
+
+*Settled (W0):* copy mode needs no kernel change. `scripts/test-wlprereq.sh`
+(`tests/wltest.c`, host side `tests/wlprereq-host.ts`) passes every row
+above on `UNKERNEL`: pools from `memfd_create` and `SHM_ANON`, made after
+the fork and sent by `SCM_RIGHTS`, are shared both ways, also after the
+sender grows one and the receiver maps it again read-only, while a page
+the receiver wrote through `MAP_PRIVATE` stays its own; a sealed keymap
+maps read-only, and FreeBSD refuses the writable shared map with
+`EACCES` (the seal takes write out of `maxprot`), which the relay does
+not depend on; 1 MiB echoes through a non-blocking vsock socket polled
+beside an eventfd and a unix socket that wake the same poll, the host's
+end is `POLLHUP` then EOF, and a connect with no listener ends in
+`ECONNREFUSED`. It also holds what the *What differs* table relies on:
+the relay's unix listener (`accept4` with `SOCK_CLOEXEC |
+SOCK_NONBLOCK`, `POLLHUP` when a client exits), a page that writes and
+closes (`POLLHUP`, EOF, then `EPIPE` on a write), pipe hangups, the
+clipboard writer (on a blocking pipe a write of `PIPE_BUF` after
+`POLLOUT` is taken whole, and with the reader stalled no `POLLOUT` comes;
+a FreeBSD pipe grows its buffer on a write, so `POLLOUT` is the test,
+not a failed write), `fstat` telling a pipe, `FD_CLOEXEC` across `exec`,
+`flock`, and `PROC_PDEATHSIG_CTL` (the grandchild gets its signal when
+its parent exits and lives on without it, seen by `EVFILT_PROC` and
+`kill(pid, 0)`).
 
 #### The page
 
@@ -1361,7 +1384,7 @@ exit test.
 
 | Part | Content | Exit test | Must fail or differ |
 | --- | --- | --- | --- |
-| W0 | `tests/wltest.c` | `test-wlprereq.sh`: the table above | its right column |
+| W0 | `tests/wltest.c`, `tests/wlprereq-host.ts` | `test-wlprereq.sh`: the table above | its right column |
 | W1a | fork: `os.zig` and `os/linux.zig`, every file through it | upstream's `zig build test` on Linux; a check that `std.os.linux` appears only under `os/` | the check fails on upstream's tree |
 | W1b | `os/freebsd.zig`, the pipe writer, the X launcher, DRM compiled out; the cross-build job | cross builds for both FreeBSD targets; `zig build test` on the build host (FreeBSD/amd64); the aarch64 binary prints `--version` in the guest | the vsock address test fails without `svm_len`; the stalled-reader test fails with a plain `write` |
 | W1c | the HTTP server and the fixture app on FreeBSD; release targets | wland's headless end-to-end test on the build host | a fixture that draws another colour fails the pixel check |

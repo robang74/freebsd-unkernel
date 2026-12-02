@@ -1532,6 +1532,50 @@ busy rule), so there is nothing to fail or wake. A gone device stays
 gone, and unreported, until the reboot, even restored again on a host
 that has it.
 
+*Settled (G2a):* `scripts/test-kwgpu.sh` (`tests/kwgputest.c` in the
+guest, `tests/kwgpu-host.ts` under Node) passes without Mesa. The node is
+`root:video` 0660 and uid 65534 gets `EACCES`; `VERSION` is `virtio_gpu`
+0.0.0; `GETPARAM` answers as above, with `SUPPORTED_CAPSET_IDs` 1 and 2;
+`GET_CAP` answers `PRIME`, `SYNCOBJ` and `DUMB_BUFFER` 0 and
+`TIMESTAMP_MONOTONIC` 1; `GET_CAPS` copies at most the capset's size. A
+64 by 64 texture is created, mapped, written, sent to the host, cleared,
+read back and waited for, and the readback is what was written, so an
+`OBJT_PHYS` object from `d_mmap_single` maps under kwemu and the spike is
+closed. The stated errnos: a handle that names nothing is `ENOENT`
+(`GEM_CLOSE`: `EINVAL`, as DRM's); a `MAP` offset or `mmap` range outside
+a buffer is `EINVAL`; a transfer box past the level-0 width, height or
+layers, a level past `last_level` or an offset at or past the size is
+`EINVAL`; `EXECBUFFER` with flags (fence descriptors, `RING_IDX`) or
+syncobjs is `EINVAL`; over 1 MiB of commands, over 16384 buffers, a buffer
+over 64 MiB or one past `hw.kwgpu.wired_max` is `ENOMEM`; a bad user
+address is `EFAULT`; a capset id or version the host lacks and an unknown
+`GETPARAM`, `GET_CAP` or any `SET_CLIENT_CAP` are `EINVAL`; an unknown
+ioctl is `ENOTTY`. Node has no WebGL2, so the host's `VirglGpuBackend`
+runs on a renderer core that keeps texels in memory and counts the
+contexts and resources it holds. While `kwgputest hold` has a resource
+and a context that submitted, a snapshot is refused ("virtio-gpu resources,
+virtio-gpu contexts"); after it exits the host holds nothing,
+`dev.kwgpu.0.wired`, `buffers` and `files` are 0, and a snapshot is
+accepted. A file held open (no context) across a restore on a host
+without the 3D side gets `ENXIO` for its commands, a new open gets
+`ENXIO`, and a later snapshot is taken. What G2a decided: fenced
+commands (`EXECBUFFER`, both transfers) are not waited for, as in Linux;
+each answer advances the completed fence, and a buffer is released
+(`RESOURCE_UNREF`) only after the fences naming it completed, because the
+host may answer an unfenced command before an earlier fenced one. Commands
+that make or drop host state (context and resource creation, backing,
+attach, detach, unref) are waited for without signals, so the driver
+always knows what the host holds; only `GET_CAPS` (the renderer's load)
+and `WAIT` are interruptible. A create the host refused is unreffed
+anyway (the host keeps the record of a create its renderer failed). A
+full ring waits for room. Each command, with its payload, is one block
+and so one descriptor (`kwgpu_submit()` asserts it is one physical range).
+The capsets' information is read again at the first `GETPARAM` or
+`GET_CAPS` after a restore. A mapping keeps the object, not the buffer:
+after `GEM_CLOSE` the pages stay mapped and the host no longer has them.
+G2b (Mesa, `eglinfo`, `glread`, the libdrm patch) follows W3's package
+cache.
+
 What follows from it:
 
 - **Nothing is held when no file is open.** The driver has no
@@ -1560,9 +1604,8 @@ What follows from it:
 - **Kernel memory is flat (§3.3)**, so a command, its reply and a
   buffer's page list are each one contiguous `malloc(9)` block and one
   descriptor; the 256-entry control queue never needs a long chain.
-  *Provisional (G2 spike):* that an `OBJT_PHYS` object returned from
-  `d_mmap_single` maps under kwemu (W0 showed shared shm objects do); if
-  not, the fix is in the pmap, as for W0.
+  An `OBJT_PHYS` object returned from `d_mmap_single` maps under kwemu
+  (G2a).
 - **The snapshot point (§3.12)** waits for the control queue to be empty
   as it waits for kwblk, so a command in flight delays a snapshot instead
   of failing it; the host's refusal of a request in progress stays behind
@@ -1580,22 +1623,27 @@ nothing is `ENOENT` or `EINVAL` (`EBADF` for a descriptor); a blob,
 `CONTEXT_INIT`, flink or fence-descriptor request is `EINVAL` or
 `ENODEV`, so Mesa takes its other path; a limit reached is `ENOMEM`;
 `WAIT` with `NOWAIT` on a busy buffer is `EBUSY`. Sleeps for a reply are
-interruptible: the command and its buffers belong to the driver and are
-freed when the answer comes, so a killed process leaves nothing behind.
-A device the host has stopped (it stops one on a malformed ring) answers
-nothing more: waiters fail with `EIO` after a timeout, new opens are
+interruptible where nothing is lost by leaving (`WAIT`, `GET_CAPS`): the
+command belongs to the driver and is freed when the answer comes, so a
+killed process leaves nothing behind. Commands that make or drop host
+state are waited for without signals (the host answers them during the
+notification), so the driver always knows what the host holds. A device
+the host has stopped (it stops one on a malformed ring) answers nothing
+more: the first such command fails with `ETIMEDOUT` after 30 s and marks
+the device stopped; later commands fail with `EIO` at once, new opens are
 refused, and buffers whose release was not answered stay wired until
 reboot, which is the price of never freeing a page the host may still
-write.
+write; an id the host may hold is never reused.
 
 **Security.** The node is a new ioctl surface between guest users and the
 kernel, and a new command path from the guest to the page.
 
 - *Kernel.* Every guest-supplied number is checked before use: handles
   against the file's table, `MAP` offsets against it too, transfer boxes,
-  strides and offsets against the buffer's size with overflow-checked
-  arithmetic, `EXECBUFFER`'s size and buffer-list length against fixed
-  bounds before anything is allocated or copied in, `GET_CAPS` sizes
+  levels and offsets against the buffer's dimensions and size with
+  overflow-checked arithmetic (strides are left to the host, which bounds
+  each row it copies against the backing), `EXECBUFFER`'s size and
+  buffer-list length against fixed bounds before anything is allocated or copied in, `GET_CAPS` sizes
   against the cached capset. Resource and context ids are allocated by
   the kernel and never taken from user space. Buffer pages are zeroed
   when allocated and are not reused until the host has released them, so
@@ -1625,7 +1673,10 @@ numbers) and refuses a buffer larger than 64 MiB (4096 by 4096 at four
 bytes) or one that would pass the ceiling. A size of zero is one page, as
 in Linux, so the ceiling bounds the number of buffers and of host
 resources as well, and no separate count is kept. The limits bind root
-too. `dev.kwgpu.0` shows the total, the buffers and the open files, and
+too. A mapping keeps a released buffer's pages (as ordinary unmanaged
+memory, outside the total) until it is unmapped, bounded by the process's
+address-space limit as anonymous memory is. `dev.kwgpu.0` shows the
+total, the buffers and the open files, and
 the System panel's memory line counts the pages as wired.
 
 **The relay.** With the node present `rc.d/wlandr` adds `--dmabuf

@@ -434,14 +434,6 @@
   event or receive queue) would block every snapshot. Make "answers are
   owed" a per-queue property set at `alloc_virtqueues` before such a
   driver is added.
-- [Low] `sys/wasm/dev/kwgpu/kwgpu.c` the restore handler drops the capset
-  information and nothing reads it again: G2's `GETPARAM`/`GET_CAPS`
-  must refill it on first use. No test yet covers an answer that comes
-  through IRQ 10 (not during the notify), a timeout or an abandoned
-  request, nor a command after a restore that left the device gone
-  (`ENXIO`, and a later snapshot not blocked; `test-kwvirtio.sh` sends
-  none): G2's `kwgputest` should.
-
 - [Medium] `wland/server/src/os/freebsd.zig` (the fork) `AF_VSOCK` is a
   build option (`-Daf-vsock`, default 45, this kernel's number, not
   FreeBSD's), so a generic FreeBSD `wlandr` carries ours. Ask upstream
@@ -505,11 +497,6 @@
   the start of a line.
 - [Low] Packages: whether mesa-dri's aarch64 package has llvmpipe is
   unverified; W3 checks it.
-- [High] `sys/wasm/dev/kwgpu` (part G2) the render node is an ioctl
-  surface open to guest users: every handle, offset, box, stride, size
-  and list length is checked before use, pages are freed only after the
-  host answered `RESOURCE_UNREF`, and `tests/kwgputest.c` must exercise
-  each refusal. The security pass of G2's review names these one by one.
 - [Medium] Part G0: FreeBSD's Mesa 26.2 has not run against unkernel's
   virglrenderer (tested there with Mesa 25.0), and that the package's
   vtest winsys works is read from Mesa's `meson.build`, not from a run.
@@ -520,9 +507,6 @@
   `graphics/libdrm` take it; how `mkdistro.sh` cross-builds the patched
   package for aarch64, and whether Mesa's surfaceless and Wayland EGL
   need anything else, are unverified.
-- [Medium] `sys/wasm/dev/kwgpu` (part G2) unverified under kwemu: an
-  `OBJT_PHYS` object returned from `d_mmap_single`. If it does not map,
-  the fix is in `pmap.c`.
 - [Medium] `sys/wasm/dev/kwgpu` the limits (64 MiB a buffer, a quarter of
   memory wired, the `EXECBUFFER` size and list bounds) are guesses; set
   them from what Mesa and glmark2 ask for in G2 and G3.
@@ -530,6 +514,18 @@
   cannot be saved, so a discarded tab loses the session. Say so in
   Settings beside "GPU acceleration"; consider that switch off by default
   on phones once G4's numbers exist.
+- [Medium] `sys/wasm/dev/kwgpu/kwgpu.c` `kwgpu_execbuffer()` allocates
+  and copies in the command stream (up to 1 MiB) before it waits for room
+  on the ring, so many threads of a `video` user can each hold a block
+  while the ring is full (the renderer loading, or slow fenced answers):
+  kernel memory outside `hw.kwgpu.wired_max`. Wait for room, or bound the
+  payload bytes in flight (say 8 MiB), before the copy.
+- [Low] `tests/kwgputest.c` no test covers an answer that comes through
+  IRQ 10 rather than during the notify, a command the host never answers
+  (timeout, abandoned request), the ENOSPC wait on a full ring, or `WAIT`
+  with `NOWAIT` on a busy buffer (`EBUSY`): the Node host's fake renderer
+  answers everything at once. A renderer core whose fences complete on a
+  timer would cover the last three.
 - [Low] `sys/wasm/dev/kwgpu` a device the host stopped leaves the pages
   of unreleased buffers wired until reboot.
 - [Low] `sys/wasm/dev/kwvirtio` SMP (Phase 5): Linux's kwvirtio sends a

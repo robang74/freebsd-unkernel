@@ -10,7 +10,7 @@ live on a data disk kept in the browser's storage. Pause in the page saves
 the whole machine; the next visit resumes it.
 
 Packages (FreeBSD's own, from the official mirrors):
-    pkg install htop                 first use bootstraps pkg itself
+    pkg install btop                 first use bootstraps pkg itself
     pkg search editor                find packages
 
 Graphical programs (Wayland) open in the page's Display tab:

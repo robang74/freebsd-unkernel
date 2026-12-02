@@ -112,6 +112,9 @@ const CONSOLE_READY = "(kwcons)";
 const WISP = "wss://wisp.deglitch.com/";
 const NET_OFF = new URLSearchParams(location.search).get("net") === "0";
 const WAYLAND_OFF = new URLSearchParams(location.search).get("wayland") === "0";
+// Guest GL through kwgpu and unkernel's renderer (virgl.wasm on WebGL2),
+// served by the dev server only (vite.config.ts): ?gpu=1, for the tests.
+const GPU = import.meta.env.DEV && new URLSearchParams(location.search).get("gpu") === "1";
 
 const $ = (id: string) => document.getElementById(id)!;
 const dot = $("dot");
@@ -323,7 +326,7 @@ async function boot(resume = false, note = "") {
 	setStatus("Downloading");
 	const t0 = performance.now();
 	const { kernel, root } = await images();
-	const platform = webPlatform(kernel);
+	const platform = webPlatform(kernel, GPU ? { module: new URL("virgl.mjs", location.href) } : undefined);
 	const had = diskOwned;
 	const owned = settings.keep && await ownDataDisk();
 	const net = settings.net && !NET_OFF;
@@ -411,6 +414,7 @@ async function boot(resume = false, note = "") {
 		vm = await createKernelOn(platform, {
 			kernel,
 			worker: true,
+			...(GPU ? { gl: true, gpu: true } : {}),
 			disks: [
 				{ kind: "http", url: root.href, readOnly: true },
 				...(owned ? [{

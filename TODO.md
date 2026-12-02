@@ -520,12 +520,33 @@
   virglrenderer (tested there with Mesa 25.0), and that the package's
   vtest winsys works is read from Mesa's `meson.build`, not from a run.
   G0 settles both; G1 does not start before it.
-- [Medium] `distro/patches` (part G2) libdrm on FreeBSD treats every DRM
-  node as PCI (`xf86drm.c`: `drmParseSubsystemType`, `hw.dri.N.busid`,
-  `PCIOCGETCONF`). The patch for a non-PCI node is ours until libdrm and
-  `graphics/libdrm` take it; how `mkdistro.sh` cross-builds the patched
-  package for aarch64, and whether Mesa's surfaceless and Wayland EGL
-  need anything else, are unverified.
+- [High] `scripts/test-kwgpu-mesa.sh` (part G2b) has not passed yet. Seen
+  on one run: our libdrm installs, glread renders on virgl (the host's
+  renderer logs its WebGL calls; a snapshot while `glread -h` holds its
+  context is refused with "virtio-gpu resources in flight", and after it
+  exits one is taken with `dev.kwgpu.0.wired`, `buffers`, `files` 0), and
+  `glread -e 00ff00` fails as it must. `eglinfo -B` (every platform)
+  exits with no status and no renderer line ("MESA-LOADER: failed to
+  retrieve device information", "failed to get driver name for fd -1",
+  "ZINK: failed to choose pdev"), even with the node removed: the test
+  now asks `-p surfaceless` and logs the all-platform run, unverified.
+  The image has no KTRACE (`ktrace`: ENOSYS); the test records ioctls with
+  truss, unverified. A second run lost the machine during
+  `pkg install mesa-dri mesa-demos` (the page rebooted it: fsck SALVAGE
+  on the next boot); find out why. Notes in
+  /Volumes/Optaine/fbsd-unkernel/g2b-notes.md.
+- [Medium] `distro/patches/libdrm` (part G2) owner decision: how a guest
+  that installs Mesa from pkg.FreeBSD.org gets our libdrm (the image
+  carrying it installed and locked, or a repository of ours beside the
+  page with a higher priority). Today only the test's local repository
+  has it (`scripts/mklibdrm.sh`, `mkpkgcache.sh`). Offer the patch to
+  libdrm and to graphics/libdrm.
+- [Low] `scripts/test-kwgpu-mesa.sh` the renderer (virgl.mjs, virgl.wasm)
+  comes from unkernel's `gl/wasm/build.sh` run by hand in the container
+  (it needs meson, installed there with apt) and copied to
+  /Volumes/Optaine/fbsd-unkernel/gl-wasm; a script should do it. The
+  default `mkpkgcache.sh` run now needs mkworld.sh's world and the build
+  host's /usr/ports at the catalog's libdrm version.
 - [Medium] `sys/wasm/dev/kwgpu` the limits (64 MiB a buffer, a quarter of
   memory wired, the `EXECBUFFER` size and list bounds) are guesses; set
   them from what Mesa and glmark2 ask for in G2 and G3.

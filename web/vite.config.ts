@@ -37,6 +37,14 @@ const files: Record<string, string> = {
 	"/minimal.uzip": process.env.FBSD_ROOT ?? `${W}/distro/minimal.uzip`,
 };
 const INSTANT = process.env.FBSD_INSTANT;
+// unkernel's GL renderer (virglrenderer for WebGL2: virgl.mjs and
+// virgl.wasm from unkernel's gl/wasm/build.sh), for the dev server's
+// ?gpu=1 only (main.ts): not in a build.
+const GL = process.env.FBSD_GL ?? `${W}/gl-wasm`;
+const devFiles: Record<string, string> = {
+	"/virgl.mjs": `${GL}/virgl.mjs`,
+	"/virgl.wasm": `${GL}/virgl.wasm`,
+};
 
 function wlandLib(): string {
 	const revFile = `${W}/distro/wlandr.rev`;
@@ -111,7 +119,7 @@ function images(): Plugin {
 					res.end(buildJson());
 					return;
 				}
-				const file = files[url] ?? instantFile(url);
+				const file = files[url] ?? devFiles[url] ?? instantFile(url);
 				if (!file) return next();
 				if (!existsSync(file)) {
 					res.statusCode = 404;
@@ -119,7 +127,8 @@ function images(): Plugin {
 					return;
 				}
 				const st = statSync(file);
-				res.setHeader("content-type", file.endsWith(".wasm") ? "application/wasm" : "application/octet-stream");
+				res.setHeader("content-type", file.endsWith(".wasm") ? "application/wasm" :
+				    file.endsWith(".mjs") ? "text/javascript" : "application/octet-stream");
 				res.setHeader("cache-control", "no-cache");
 				res.setHeader("accept-ranges", "bytes");
 				res.setHeader("etag", `"${st.size}-${st.mtimeMs}"`);

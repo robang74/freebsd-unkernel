@@ -1624,11 +1624,19 @@ What follows from it:
   the node from the compositor's `dev_t`) go through them. No sysctl of
   ours can stand in, because there is no PCI bus to ask. The patch reports
   a node whose bus id is not `pci:` as a platform device. *Decision:* it
-  lives in `distro/patches/`, `mkdistro.sh` builds `graphics/libdrm` with
-  it for the image, the package is locked so `pkg upgrade` keeps it, and
-  it is offered to libdrm upstream and to the port; ours goes when the
-  official package has it. *Provisional (G2):* that this is the only
-  place user space needs changing, and how the package is cross-built.
+  lives in `distro/patches/libdrm/` (excluded from the image overlay);
+  `scripts/mklibdrm.sh` cross-builds `libdrm.so.2` on the build host from
+  the port's distfile and patches plus ours (clang against the world's
+  sysroot, the ports' flags) and repacks the official aarch64 package
+  with it, one port revision up and annotated `kwgpu-libdrm`; its dynamic
+  symbols and needed libraries must equal the official one's.
+  `mkpkgcache.sh` puts it in the local repository in place of the
+  official one. It is offered to libdrm upstream and to the port; ours
+  goes when the official package has it. Mesa's surfaceless EGL needs
+  nothing else (G2b). *Open (owner):* how a guest that installs Mesa from
+  pkg.FreeBSD.org gets it: the image carrying it installed and locked,
+  or a repository of ours served beside the page with a higher priority
+  (TODO.md).
 - **Kernel memory is flat (§3.3)**, so a command, its reply and a
   buffer's page list are each one contiguous `malloc(9)` block and one
   descriptor; the 256-entry control queue never needs a long chain.

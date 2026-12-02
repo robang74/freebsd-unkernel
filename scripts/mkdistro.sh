@@ -57,7 +57,10 @@ fi
 docker exec unkernel-build cat /work/wland-distro/out/bin/wlandr > "$OUT/wlandr"
 rsync -a -e "$SSH" "$OUT/wlandr" "$HOST:fbsd-unkernel/world/wlandr"
 
-rsync -a --delete -e "$SSH" "$TOP/distro/" "$HOST:fbsd-unkernel/world/overlay/"
+# distro/patches holds patches to ports (scripts/mklibdrm.sh), not files
+# of the image.
+rsync -a --delete --delete-excluded --exclude /patches/ -e "$SSH" \
+    "$TOP/distro/" "$HOST:fbsd-unkernel/world/overlay/"
 rsync -a --delete -e "$SSH" "$TOP/guest/" "$HOST:fbsd-unkernel/world/guest/"
 if ! $SSH "$HOST" sh -s >> "$LOG" 2>&1 <<'EOT'
 set -eu

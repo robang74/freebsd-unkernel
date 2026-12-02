@@ -914,20 +914,60 @@ made:
   snapshot (gzip; a Pages file is at most 100 MB), the data disk as a
   kwsparse template and the console's screen. `build.json` names them, the
   kernel and the root image by content hash.
-- The page takes this path when the settings are the defaults, it owns the
-  data disk, and the disk does not exist or was never written. It checks
-  the snapshot's SHA-256, writes the template to the disk and restores.
-  Otherwise it resumes a saved session or boots cold. A returning user's
-  disk fits no shipped snapshot.
+- The page takes this path on a load when the settings are the defaults,
+  it owns the data disk, no saved session is resumed and the disk does not
+  exist yet. It checks the snapshot's SHA-256, writes the template to the
+  disk and restores. Otherwise it resumes a saved session or boots cold. A
+  returning user's disk fits no shipped snapshot. A restore the host
+  refuses erases the disk made from the template (its `/etc` is the
+  deploy's) and boots cold, which makes the disk: the next load does not
+  try again.
 - The shipped snapshot's disk records are another host's (Node's file
   paths; the browser's root is `url size etag`). The page asks the host to
   take the disks on its word (`adoptDisks`, one more unkernel commit:
-  count, sizes and read-only flags are still checked). Its word is good
-  by construction: both come from the names in `build.json`.
+  count, sizes and read-only flags are still checked, and a writable disk
+  must be unwritten since it was made). Its word is good by construction:
+  both come from the names in `build.json`.
 - Every visitor would share what the first boot generated. After this
   restore, and before it passes input on, the page runs
   `/usr/libexec/kwfirstrun` in the guest, which makes a new hostuuid,
   hostid and `/etc/hostid`.
+
+*Settled (part 7):* `scripts/mkinstant.ts` makes the artifact under Node
+and `deploy-pages.sh` ships it after the page's build, from the stripped
+kernel in `dist/`: `instant-<hash>.snap.gz` (the snapshot after
+`snapshot({ stop, dropCaches })`, gzip -9) and
+`instant-<hash>.kwsparse.gz` (the data disk's 796 non-zero blocks), with
+`kernel-<hash>.wasm` and `minimal-<hash>.uzip` beside them (`<hash>`: the
+first 16 hex digits of the SHA-256); `build.json` has `files` and an
+`instant` entry with each file's SHA-256, the kernel's and the root's
+SHA-256, the machine's settings and the console's screen, and the deploy
+fails if they are not the files it ships. mkinstant fails, writing
+nothing, if the machine holds `/etc/ssh/ssh_host_*` or an entropy file.
+The page (`web/src/instant.ts`, `main.ts`) fetches both files, checks
+their sizes and SHA-256 (`crypto.subtle`) and on any mismatch says why
+and boots cold; it restores with `adoptDisks`, shows the shipped screen,
+holds console input until `kwfirstrun` is done, and reports "Started from
+the shipped snapshot in X s". unkernel's `adoptDisks` (commit `b1f375d`,
+for the fork's `freebsd` branch) checks the count, sizes and read-only
+flags that `snapshot()` now records, and that each writable disk has
+write generation 0. Measured 2026-12-01: the artifact is 9.4 MiB to
+download (snapshot 73 MiB encoded, 9.3 MiB gzip; template 0.1 MiB gzip;
+11.0 MiB with the test's extra programs); headless Chromium starts from it
+in 2.6 s from navigation (2.4 s by the page's own count, kwfirstrun
+included), against 14.0 s for a cold boot; under Node a restore with
+kwfirstrun takes 1.2 s, against 13.1 s to the prompt.
+`scripts/test-instant.sh` restores the artifact twice under Node on new
+copies of the template (`tests/instant-host.ts`): a plain restore is
+refused, and the two adopted ones differ in hostuuid, hostid,
+`kern.arandom`, the TCP ISN of one 4-tuple and the next `arc4random(3)`
+draw of a server process that was running in the snapshot (before the
+kernel's rekeying: the same draw, ISNs 69168 apart; without kwfirstrun:
+the same hostuuid); mkinstant refuses a machine with an ssh host key; in
+headless Chromium (`tests/instant-browser.mjs`) a fresh profile starts
+from it on a disk made from the template, a saved session resumes
+instead, 2 GiB of memory and a snapshot whose SHA-256 does not match boot
+cold.
 
 **Security.**
 
@@ -935,10 +975,23 @@ made:
   over the host's imports. The page restores only its own record and the
   deploy's artifact, checked against the hash in `build.json`; it never
   loads one from a file.
-- The shipped snapshot is public, and so is the random state in it. The
-  reseed above runs before any thread is unparked. Processes that were
-  already running keep the stack canaries, address layout and libc
-  generator state anyone can read from the artifact (TODO.md).
+- The shipped snapshot is public, and so is the random state in it. Every
+  restore, before any thread is unparked, reseeds random(4) and the
+  kernel's arc4random from the host, steps the seed generation word in
+  the shared page (AT_FXRNG, exported also with Fortuna), so that libc's
+  arc4random(3) in each process of the snapshot rekeys before its next
+  draw, and raises the MI event `vm_generation`, on which TCP draws its
+  ISN and timestamp secrets again. What stays shared, anyone can read
+  from the artifact (TODO.md): the processes alive in the snapshot (init,
+  the console's getty and shell, kwtty, dhclient, syslogd, devd) keep
+  their stack canaries, address layout, allocator state and anything they
+  derived once from arc4random; the kernel keeps its own stack guard
+  (live frames hold it), the syncache, syncookie and fastopen secrets and
+  the pcb, hostcache, reassembly and other hash seeds. All of these
+  matter only against input from an attacker, and the guest's only
+  inputs are its user's: no inbound network path (outbound TCP ends in
+  the page's user-space stack), no daemon listening outside, no ssh host
+  keys in the template (the deploy fails if there are).
 - A saved session holds whatever was in the guest's memory, unencrypted,
   in the user's own browser storage, as the data disk is.
 

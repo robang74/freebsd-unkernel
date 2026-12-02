@@ -42,6 +42,20 @@ under any path, and needs no special headers: any static host serving
 `.wasm` as `application/wasm` and answering range requests (GitHub Pages
 does).
 
+`scripts/deploy-pages.sh` publishes the page on GitHub Pages (it refuses a
+kernel or unkernel commit that is not public; `DEPLOY_DRY_RUN=1` skips
+those checks and the push, and leaves the site in `web/dist/`). After the
+page's build it runs `scripts/mkinstant.ts`, which boots the page's
+default machine under Node and saves the instant-boot artifact: the
+snapshot and the data disk template (about 9.4 MiB gzip), refusing a
+machine that holds ssh host keys or entropy files. The kernel, the root
+image and the artifact are shipped under content-hashed names, which
+`build.json` lists with their SHA-256; a first visit with the default
+settings starts from the artifact in about 2.5 s instead of booting
+(`scripts/test-instant.sh`; PLAN.md section 3.12). With
+`FBSD_INSTANT=DIR` (mkinstant's output), `scripts/web.sh` serves the
+artifact too.
+
 ## The 32-bit kernel
 
 `kboot.sh` lowers the wasm64 kernel it fetches to 32-bit memory with

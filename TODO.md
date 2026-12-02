@@ -275,12 +275,21 @@
   point rests on ULE's idle loop checking the load before `cpu_idle()`.
   `|| sched_runnable()` in the busy test would make it hold by
   construction.
-- [Medium] `sys/wasm/wasm/snapshot.c` a restore reseeds Fortuna and the
-  kernel's arc4random, but not what was drawn from them once: the TCP ISN
-  secret (`tcp_isn_reseed_interval` 0 never renews it), siphash keys and
-  the stack guard if SSP is on. libc in running processes never learns of
-  the reseed: its generation word is FenestrasX's
-  (`kern_sharedpage.c`), and this kernel runs Fortuna.
+- [Low] `sys/sys/eventhandler.h` `vm_generation` redraws only TCP's ISN
+  and timestamp secrets. Every restore of one snapshot still shares the
+  syncache and syncookie secrets (the latter rotate within 16 s), the
+  fastopen keys, the pcb, hostcache, reassembly, mbuf and mount hash
+  seeds, the ip6 ID seeds, the kernel's `random()` state and the kernel's
+  `__stack_chk_guard` (which cannot change under live frames). Abusing
+  any of them needs packets the guest receives from an attacker, and the
+  guest has no inbound path (PLAN.md section 3.12, Security); add a
+  handler where that changes.
+- [Low] `sys/wasm/wasm/snapshot.c` `snapshot_seed_gen` mirrors the shared
+  page's seed generation and pushes an absolute value: with
+  `RANDOM_FENESTRASX` a restore could push the value FenestrasX already
+  pushed, and libc would not rekey. A step function in
+  `kern_sharedpage.c` that adds one to the word would hold with any
+  other pusher. `debug.fxrng_vdso_enable=0` silently turns the rekey off.
 - [Low] `sys/wasm/wasm/snapshot.c` after a restore, interrupt threads
   that run before kwparkd (they outrank it) may draw from the snapshot's
   random state before `snapshot_reseed()`.
@@ -307,10 +316,49 @@
   `thread_suspend_check()` that leaves the stop pending and lets the
   thread park at the head of the user-mode loop.
 - [Low] `scripts/deploy-pages.sh` the processes alive in the shipped
-  snapshot keep stack canaries, an address layout and libc generator
-  state that anyone can read from the artifact. Restart the daemons in
-  `kwfirstrun`, or give libc a reseed generation in the shared page
-  (`RANDOM_FENESTRASX`).
+  snapshot (init, the console's getty and shell, kwtty, dhclient,
+  syslogd, devd) keep stack canaries, an address layout, jemalloc state
+  and anything they derived once from arc4random, which anyone can read
+  from the artifact; a thread parked inside an arc4random(3) call
+  finishes that call from the snapshot's keystream. Their input is the
+  visitor's own. Restart the daemons in `kwfirstrun` if one that takes
+  outside input (sshd) runs in the snapshot.
+- [Medium] `unkernel/js/core/snapshot.ts` `adoptDisks` skips the
+  identity of every disk, also of a distro disk whose identity is its
+  content and the same on every host. The page pins the root image by
+  its hashed name in `build.json`; a caller that does not would restore
+  over another image of the same size. A per-disk choice (adopt only the
+  disks whose identities cannot be known) would keep that check.
+- [Medium] `web/src/main.ts` a data disk made from the instant-boot
+  template keeps the deploy's `/etc/hostid` for good if kwfirstrun does
+  not finish in that boot: a restore that fails for a reason other than
+  the SDK's `snapshot:` refusal (no memory, a failed fetch), the tab
+  closed before kwfirstrun, kwfirstrun or the erase failing. The next
+  load finds the disk and boots cold on it, and rc.d/hostid keeps the
+  shared hostuuid. By construction: mkinstant leaves a marker
+  (`/var/db/kwfirstrun.pending`) that kwfirstrun removes last, and an
+  rc.d script before hostid runs kwfirstrun on any boot that finds it.
+- [Low] `scripts/mkinstant.ts` the check for what must not be shared is a
+  list of paths (ssh host keys, entropy files), which holds because
+  rc.conf turns off sshd, cron and the entropy files; an allowlist of
+  the data disk's files would hold whatever is enabled. mkinstant also
+  repeats the page's defaults (1 GiB, 8 GiB disk, network) without a
+  check that they match `main.ts`; its console screen keeps the kernel
+  lines' stamps, which the page's console strips.
+- [Low] `web/src/main.ts` `boot()` mixes the cold, resume and instant
+  paths in some 220 lines; an `instantPlan()` beside `resumePlan()` would
+  make the instant gate testable in Node. Not covered by
+  `tests/instant-browser.mjs`: a returning user with a disk and no saved
+  session (must boot cold), a refused restore (erase and cold boot), the
+  network after an instant start on the Wisp backend. While kwfirstrun
+  runs only the console's input is held: a tab opened then gets a shell
+  before the new hostuuid.
+- [Low] `web/vite.config.ts` with `FBSD_INSTANT` set the dev server reads
+  instant.json on every request it does not serve itself, and a missing
+  or malformed one fails them all.
+- [Low] `unkernel/test/block.test.ts` "HttpBase read-ahead: chunks arrive
+  streamed" fails on the Mac (Node 26), with or without the adoptDisks
+  commit; not looked into.
 - [Low] `unkernel/js/core/wasi.ts` `fd_write` to stderr decodes the whole
   iovec before keeping its last 4 KiB: a kernel that writes a length near
   its memory size (a garbage `wasm_panic()` message) makes the host copy

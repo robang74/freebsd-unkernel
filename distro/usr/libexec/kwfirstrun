@@ -8,7 +8,12 @@
 # instant boot) what its first boot would have made for it alone.  Every
 # visitor starts from the same snapshot and data disk template, whose rc
 # ran once, at deploy time.  The page runs this right after such a
-# restore, before it passes input on.
+# restore, before it passes input on; rc.d/kwfirstrun runs it on any boot
+# that still finds the template's marker, MARKER, which this removes last.
+# A run cut short (the tab closed, the restore failed after the page made
+# the disk) leaves the marker, so the disk never keeps the deploy's
+# identity; the page runs it again after resuming a session saved with the
+# marker.  Running it again makes another new identity.
 #
 # The kernel has already reseeded random(4), drawn its own secrets again
 # and told libc's arc4random(3) in each process to rekey.  What is left is
@@ -18,6 +23,7 @@
 # ssh host keys or entropy files, so there is nothing else to replace.
 
 set -e
+MARKER=/var/db/kwfirstrun.pending
 old=$(sysctl -n kern.hostuuid)
 rm -f /etc/hostid /etc/machine-id
 /etc/rc.d/hostid onestart > /dev/null
@@ -27,3 +33,14 @@ if [ "${new}" = "${old}" ]; then
 	exit 1
 fi
 /etc/rc.d/hostid_save onestart
+# hostid_save only warns when it cannot write.
+saved=
+read saved < /etc/hostid || true
+if [ "${saved}" != "${new}" ]; then
+	echo "kwfirstrun: /etc/hostid was not saved" >&2
+	exit 1
+fi
+# Written back before the marker's removal is, which kwblk orders by time
+# only (UFS fsync sends no flush to the host).
+fsync /etc/hostid /etc/machine-id
+rm -f "${MARKER}"

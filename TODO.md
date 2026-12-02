@@ -329,15 +329,6 @@
   its hashed name in `build.json`; a caller that does not would restore
   over another image of the same size. A per-disk choice (adopt only the
   disks whose identities cannot be known) would keep that check.
-- [Medium] `web/src/main.ts` a data disk made from the instant-boot
-  template keeps the deploy's `/etc/hostid` for good if kwfirstrun does
-  not finish in that boot: a restore that fails for a reason other than
-  the SDK's `snapshot:` refusal (no memory, a failed fetch), the tab
-  closed before kwfirstrun, kwfirstrun or the erase failing. The next
-  load finds the disk and boots cold on it, and rc.d/hostid keeps the
-  shared hostuuid. By construction: mkinstant leaves a marker
-  (`/var/db/kwfirstrun.pending`) that kwfirstrun removes last, and an
-  rc.d script before hostid runs kwfirstrun on any boot that finds it.
 - [Low] `scripts/mkinstant.ts` the check for what must not be shared is a
   list of paths (ssh host keys, entropy files), which holds because
   rc.conf turns off sshd, cron and the entropy files; an allowlist of

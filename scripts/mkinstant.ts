@@ -32,7 +32,9 @@ const BLOCK = 4096;
 const SCREEN = 16384;
 // What a deploy's first boot may have made that every visitor would share
 // and that must stay private (rc.d/sshd's keys, rc.d/random's and
-// save-entropy's seed files). The page's kwfirstrun replaces the hostid.
+// save-entropy's seed files). kwfirstrun replaces the hostid: the page runs
+// it after the restore, and the template's marker makes rc.d/kwfirstrun run
+// it on a cold boot of a copy whose run did not finish.
 const PRIVATE = "/etc/ssh/ssh_host_* /var/db/entropy/* /entropy /boot/entropy /var/db/entropy-file";
 
 const args = process.argv.slice(2);
@@ -96,6 +98,10 @@ try {
 		say(`FAIL: the machine holds what must not be shared: ${found.split("\n").join(" ")}`);
 		process.exitCode = 1;
 	}
+	// Every copy of the template is a new machine until kwfirstrun has
+	// given it its own identity and removed this (rc.d/kwfirstrun runs it
+	// on a cold boot that finds it).
+	await sh("touch /var/db/kwfirstrun.pending && fsync /var/db/kwfirstrun.pending /var/db");
 } catch (e) {
 	say(`FAIL: ${(e as Error).message}`);
 	process.exitCode = 1;

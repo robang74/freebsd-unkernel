@@ -931,7 +931,11 @@ made:
 - Every visitor would share what the first boot generated. After this
   restore, and before it passes input on, the page runs
   `/usr/libexec/kwfirstrun` in the guest, which makes a new hostuuid,
-  hostid and `/etc/hostid`.
+  hostid and `/etc/hostid`. A copy of the template whose kwfirstrun did
+  not finish (the tab closed, a restore that failed after the page made
+  the disk) must not keep the deploy's identity on a later cold boot: the
+  template carries a marker that kwfirstrun removes last, and rc runs
+  kwfirstrun on any boot that finds it.
 
 *Settled (part 7):* `scripts/mkinstant.ts` makes the artifact under Node
 and `deploy-pages.sh` ships it after the page's build, from the stripped
@@ -943,7 +947,17 @@ first 16 hex digits of the SHA-256); `build.json` has `files` and an
 `instant` entry with each file's SHA-256, the kernel's and the root's
 SHA-256, the machine's settings and the console's screen, and the deploy
 fails if they are not the files it ships. mkinstant fails, writing
-nothing, if the machine holds `/etc/ssh/ssh_host_*` or an entropy file.
+nothing, if the machine holds `/etc/ssh/ssh_host_*` or an entropy file,
+and leaves the marker `/var/db/kwfirstrun.pending` on the template.
+kwfirstrun removes it after `/etc/hostid` and `/etc/machine-id` hold the
+new identity and are written (`fsync`; kwblk sends the host no flush for
+it, so their write reaching the host before the marker's removal holds
+by kwblk's 1 s flush timer, not by an ordering); `rc.d/kwfirstrun` (after
+kwdata, before hostid) runs kwfirstrun on a boot that finds it, and
+removes `/etc/hostid` if it fails. The page runs kwfirstrun after every
+instant restore, and after resuming a saved session if the marker is
+there (a session saved after kwfirstrun failed). Running kwfirstrun again
+makes another new identity.
 The page (`web/src/instant.ts`, `main.ts`) fetches both files, checks
 their sizes and SHA-256 (`crypto.subtle`) and on any mismatch says why
 and boots cold; it restores with `adoptDisks`, shows the shipped screen,
@@ -960,10 +974,13 @@ kwfirstrun takes 1.2 s, against 13.1 s to the prompt.
 `scripts/test-instant.sh` restores the artifact twice under Node on new
 copies of the template (`tests/instant-host.ts`): a plain restore is
 refused, and the two adopted ones differ in hostuuid, hostid,
-`kern.arandom`, the TCP ISN of one 4-tuple and the next `arc4random(3)`
-draw of a server process that was running in the snapshot (before the
-kernel's rekeying: the same draw, ISNs 69168 apart; without kwfirstrun:
-the same hostuuid); mkinstant refuses a machine with an ssh host key; in
+`kern.arandom`, the TCP ISNs of two 4-tuples and the next `arc4random(3)`
+draw of a server process that was running in the snapshot, and the marker
+is gone (before the kernel's rekeying: the same draw, ISNs 69168 apart;
+without kwfirstrun: the same hostuuid); a third copy restored without
+kwfirstrun has the marker, and its cold boot has a new hostuuid and
+hostid and no marker (without `rc.d/kwfirstrun` it kept the restored
+machine's hostuuid); mkinstant refuses a machine with an ssh host key; in
 headless Chromium (`tests/instant-browser.mjs`) a fresh profile starts
 from it on a disk made from the template, a saved session resumes
 instead, 2 GiB of memory and a snapshot whose SHA-256 does not match boot

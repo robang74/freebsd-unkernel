@@ -422,7 +422,7 @@ async function boot(resume = false, note = "") {
 		    (x) => x.exitCode === 0 ? "" : `exit ${x.exitCode}: ${String(x.stderr).trim()}`,
 		    (x: unknown) => (x as Error)?.message ?? String(x));
 		if (r)
-			pageNote(`kwfirstrun failed (${r}): this machine has the shipped snapshot's hostuuid and hostid.`);
+			pageNote(`kwfirstrun failed (${r}): this machine has the shipped snapshot's hostuuid and hostid until it boots cold.`);
 		const typed = inputHeld;
 		inputHeld = null;
 		for (const d of typed)
@@ -442,6 +442,14 @@ async function boot(resume = false, note = "") {
 		interacted = true;
 		userSpace.resolve();
 		terminals.reattach(meta.terminals, meta.shown);
+		// A session saved after a failed kwfirstrun still has the
+		// deploy's hostuuid and hostid, and the template's marker.
+		const k = vm;
+		void k.exec("sh", ["-c", "[ ! -e /var/db/kwfirstrun.pending ] || exec /usr/libexec/kwfirstrun"],
+		    { signal: AbortSignal.timeout(30_000) }).then(
+		    (x) => x.exitCode === 0 || pageNote(`kwfirstrun failed again (exit ${x.exitCode}): ` +
+			"this machine has the shipped snapshot's hostuuid and hostid until it boots cold."),
+		    () => undefined);
 		setStatus(`Resumed in ${((performance.now() - t0) / 1000).toFixed(1)} s`, "ok");
 		terminals.focus();
 	}

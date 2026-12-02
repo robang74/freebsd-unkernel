@@ -1,0 +1,39 @@
+#!/bin/sh
+#
+# SPDX-License-Identifier: BSD-2-Clause
+#
+# Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com>
+#
+# PROVIDE: kwfirstrun
+# REQUIRE: kwdata
+# BEFORE: hostid hostid_save
+# KEYWORD: nojail
+#
+# A data disk made from the instant-boot template (scripts/mkinstant.ts)
+# carries the deploy's hostuuid and hostid until /usr/libexec/kwfirstrun
+# has given it its own and removed the template's marker.  The page runs
+# kwfirstrun right after the restore; a disk whose run did not finish
+# boots cold with the marker still on it, and gets its own identity here,
+# before anything reads it.
+
+. /etc/rc.subr
+
+name="kwfirstrun"
+desc="New host identity for a disk made from the instant-boot template"
+start_cmd="kwfirstrun_start"
+stop_cmd=":"
+
+kwfirstrun_start()
+{
+	[ -e /var/db/kwfirstrun.pending ] || return 0
+	echo "kwfirstrun: new hostuuid and hostid for a copy of the template"
+	# A failed run must not leave this boot the deploy's /etc/hostid:
+	# rc.d/hostid makes a random one when it is missing.
+	if ! /usr/libexec/kwfirstrun; then
+		rm -f /etc/hostid /etc/machine-id
+		warn "kwfirstrun failed"
+	fi
+}
+
+load_rc_config $name
+run_rc_command "$1"

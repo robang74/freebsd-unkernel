@@ -7,8 +7,10 @@
 #     with instanttest's arc4random server running in it; two restores on
 #     new copies of the data disk template, each after kwfirstrun, have
 #     different hostuuids, hostids, kern.arandom, TCP ISN secrets and libc
-#     arc4random draws in the server that was in the snapshot; a restore
-#     without adoptDisks is refused.
+#     arc4random draws in the server that was in the snapshot, and no
+#     kwfirstrun marker; a restore without adoptDisks is refused; a copy
+#     restored without kwfirstrun boots cold with its own hostuuid and
+#     hostid (rc.d/kwfirstrun).
 #   - Must fail: mkinstant refuses a machine with an ssh host key.
 #   - Browser (tests/instant-browser.mjs, PW: playwright-core's directory):
 #     the page serves the artifact (FBSD_INSTANT) and a fresh profile
@@ -87,7 +89,10 @@ for want in 'ssh host key refused ok' 'mkinstant: PASS' \
     'plain restore refused ok' 'hostuuid differs ok' 'hostid differs ok' \
     '/etc/hostid saved ok' 'kern.arandom differs ok' \
     'TCP ISN secret differs ok' 'libc arc4random differs ok' \
-    'instant-test: PASS'; do
+    'kwfirstrun removed the marker ok' 'template marker ok' \
+    'interrupted restore: new hostuuid ok' \
+    'interrupted restore: new hostid ok' \
+    'interrupted restore: marker removed ok' 'instant-test: PASS'; do
 	if ! grep -aqF -- "$want" "$LOG"; then
 		echo "FAIL: missing: $want"
 		fail=1

@@ -216,6 +216,28 @@
 
 ## Snapshots (PLAN.md section 3.12)
 
+- [Medium] `sys/wasm/wasm/park.c`, `sys/kern/subr_taskqueue.c` a parked
+  taskqueue thread is not woken by an enqueue (`wakeup(tq)` finds no
+  sleeper), so a thread waiting on a task (`bwait` for an I/O that kwblk
+  completes from its taskqueue, `taskqueue_drain()`) cannot reach its own
+  point and fails the cycle. The same holds for every point after a
+  plain sleep (g_up, g_down, uzip, md). Either wake parked queue threads
+  from their wakers, as interrupt threads are, or park a thread on its
+  loop's own sleep channel so that any wakeup restarts it.
+- [Medium] `sys/wasm/wasm/park.c` `park_kick_kthreads()` wakes whatever
+  sleep a kernel thread is in, once a tick for 2 s, not only its loop's
+  idle sleep: a `pause()` used as a hardware delay returns early,
+  `kthread_suspend()` reports a suspension that did not happen, and a
+  daemon without a point is woken 200 times by a failed cycle
+  (`sched_sync` advances its wheel a slot per wakeup). Mark the point's
+  own sleep and kick only that, naming any other sleeper as the blocker.
+- [Low] `sys/wasm/wasm/park.c` once kwparkd has parked itself only the
+  idle thread wakes it; a runnable thread that never lets the idle thread
+  run (a spinning new kernel thread) wedges the machine with everything
+  parked. A callout could end such a cycle.
+- [Low] `sys/wasm/wasm/park.c` a failed cycle prints the user blocker
+  `comm[pid]:wmesg` to the message buffer, which unprivileged users read
+  with dmesg, while `machdep.park.blocker` needs `PRIV_KMEM_READ`.
 - [Medium] `sys/wasm/wasm/park.c` a stopped or traced process (a job
   stopped with ^Z, a ptrace stop) fails every park cycle: its threads are
   suspended on their stacks inside `ast()`. Parking them needs a hook in

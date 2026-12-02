@@ -627,6 +627,19 @@ round. *Provisional (part 3's test, 200 cycles under disk load on
 `UNKERNEL-DEBUG`):* this holds if every sleep a kernel thread can be in
 tests its condition again; one that does not is made to.
 
+A loop parks where it would otherwise sleep, after its work, behind
+`KPARK_PENDING()`; a thread that idles in `IWAIT` (interrupt threads,
+softclock) parks with `KPARK_POINT_LOCKED()` under the thread lock it
+would set `IWAIT` under, so whoever ends that wait also wakes it from
+its park, and it restarts, serves the work and parks again. thread0
+restarts on its boot stack. `machdep.park.kernel` selects the cycle:
+users only (0, part 2a's) or all threads to the point (1);
+`machdep.park.points` counts the cycles that reached it and
+`machdep.park.kthreads` the kernel threads the last one parked. A failed
+cycle lists every kernel thread that did not park on the console.
+`scripts/test-park-kernel.sh` (`tests/parkkernel.sh`) runs the exit
+test; it passes once every loop has its point.
+
 **The cycle.** IRQ 8's handler, or `sysctl machdep.park.request`, wakes
 `kwparkd`:
 

@@ -125,13 +125,10 @@
   Safari evicts unused origins' storage. Size the disk to the quota, or
   ask for persistence where it does not prompt.
 
-- [Medium] `web/src/session.ts` the saved session holds the guest's RAM
-  (typed passwords, keys, TLS state) unencrypted in IndexedDB, and the
-  site's origin (`<owner>.github.io`) is shared by every Pages site of
-  that owner, which can read it, or write a snapshot the kernel would
-  restore if it matched the build and the disk. The OPFS data disk has the
-  same exposure. Serve the page from an origin of its own (a custom
-  domain), or say so on the page.
+- [Low] `web/src/session.ts` the saved session holds the guest's RAM
+  (typed passwords, keys, TLS state) unencrypted in IndexedDB, as the
+  OPFS data disk holds its files: readable by anything running on the
+  page's origin (freebsd.deglitch.com, its own) or on the machine.
 
 - [Low] `web/src/main.ts` `boot()` (record choice, notes, router, creation,
   resume wiring, exit) and `suspend()` (three local flags, two raced

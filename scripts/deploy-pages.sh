@@ -19,6 +19,16 @@
 # publishing it.
 set -eu
 PAGES_REPO=${PAGES_REPO:-stass/freebsd-unkernel}
+# The page's own domain (a CNAME record to OWNER.github.io): the page gets
+# an origin of its own, not the one every github.io page of the owner
+# shares. The CNAME file keeps it set across these force-pushed deploys.
+# PAGES_DOMAIN= (empty) serves it at OWNER.github.io/REPO/ and clears the
+# custom domain: remove the DNS record then, or another GitHub user could
+# claim the name (the owner's verified domains prevent that).
+PAGES_DOMAIN=${PAGES_DOMAIN-freebsd.deglitch.com}
+case $PAGES_DOMAIN in
+*[!A-Za-z0-9.-]*) echo "deploy-pages: bad PAGES_DOMAIN: $PAGES_DOMAIN" >&2; exit 1 ;;
+esac
 KERNEL_REPO=${KERNEL_REPO:-stass/freebsd-src-wasm}
 # unkernel with this port's own commits (branch freebsd); upstream's
 # commits are in it too.
@@ -96,6 +106,7 @@ const b = {
 fs.writeFileSync("dist/build.json", JSON.stringify(b, null, 1) + "\n");
 ' || exit 1
 touch dist/.nojekyll
+[ -z "$PAGES_DOMAIN" ] || printf '%s\n' "$PAGES_DOMAIN" > dist/CNAME
 if [ -n "$DRY" ]; then
 	echo "deploy-pages: dry run: $TOP/web/dist is not published"
 	exit 0
@@ -115,4 +126,14 @@ gh api "repos/$PAGES_REPO/pages" >/dev/null 2>&1 ||
         -f "source[path]=/" >/dev/null 2>&1 ||
     gh api "repos/$PAGES_REPO/pages" >/dev/null ||
     die "cannot turn on GitHub Pages for $PAGES_REPO"
-echo "https://$owner.github.io/$name/"
+if [ -n "$PAGES_DOMAIN" ]; then
+	# Over http the page is not a secure context (no OPFS) and the relay
+	# refuses its origin. The certificate comes some time after the
+	# domain is first set; until then this fails and only warns.
+	gh api -X PUT "repos/$PAGES_REPO/pages" -F https_enforced=true \
+	    >/dev/null 2>&1 ||
+	    echo "deploy-pages: HTTPS not enforced yet (no certificate?)" >&2
+	echo "https://$PAGES_DOMAIN/"
+else
+	echo "https://$owner.github.io/$name/"
+fi

@@ -11,13 +11,14 @@
 # (10^12 bytes); WISP_BUDGET_IF (default eth0) the interface it counts.
 #
 # The host name for the certificate is WISP_HOST, or else the ssh host. The
-# origin defaults to the GitHub Pages one. Idempotent: run again to update the relay, the
-# firewall table or the nginx configuration. Needs sudo on the host.
+# origin defaults to the page's (scripts/deploy-pages.sh PAGES_DOMAIN).
+# Idempotent: run again to update the relay, the firewall table or the
+# nginx configuration. Needs sudo on the host.
 
 set -eu
 
 TARGET=${1:?usage: setup.sh user@host [origin]}
-ORIGIN=${2:-https://stass.github.io}
+ORIGIN=${2:-https://freebsd.deglitch.com}
 HOST=${WISP_HOST:-${TARGET#*@}}
 # Checked before anything changes: a wrong name would leave nginx serving
 # only port 80 when certbot fails.

@@ -18,7 +18,7 @@ import crypto from "node:crypto";
 import WebSocket from "ws";
 
 const URL_ = process.argv[2] ?? "wss://wisp.deglitch.com/";
-const ORIGIN = process.argv[3] ?? "https://stass.github.io";
+const ORIGIN = process.argv[3] ?? "https://freebsd.deglitch.com";
 const FILE = { host: "pkg.freebsd.org", path: "/FreeBSD:16:aarch64/latest/Latest/pkg.pkg" };
 
 const DATA = 2, CLOSE = 4;

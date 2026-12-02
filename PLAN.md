@@ -600,11 +600,22 @@ as for a signal without `SA_RESTART`, and timeouts held in the sleep
 would take `KPARK_DEADLINE()` in `umtx_abs_timeout_init()`, one place
 for all of them.
 
-**Kernel threads** park at `KPARK_POINT(fn, arg)`, one per loop, where the
-thread holds no lock and nothing on its stack is linked anywhere; `fn(arg)`
-enters the loop again. The measured multi-user system has about 30 kernel
-threads (`procstat -at`, 2026-12-01); with md(4) and soft updates they run
-20 loops:
+**Kernel threads** park at a park point, one per loop, right before the
+sleep the loop idles in, where the thread holds no lock but the sleep's
+and nothing on its stack is linked anywhere: `KPARK_MSLEEP(chan, lock,
+fn, arg)` before an `msleep()` (any lock with a `lock_object`),
+`KPARK_TSLEEP()` before a sleep without a lock, `KPARK_CV_WAIT()` before
+a condition-variable wait. While a cycle asks for it the thread parks
+there instead of sleeping: it goes to sleep on `chan` itself, as a parked
+thread, so whatever would have ended the sleep ends the park, and it
+starts afresh in `fn(arg)`, which enters the loop again, serves the work
+and parks again. No wakeup is lost to a park, by construction, and no
+waker needs to know about parking. A thread that idles in `IWAIT`
+(interrupt threads, softclock) parks with `KPARK_IWAIT()` under the
+thread lock it would set `IWAIT` under, so whoever ends that wait also
+wakes it from its park. thread0 restarts on its boot stack. The measured
+multi-user system has 28 kernel threads (`machdep.park.kthreads`); with
+md(4) and soft updates they run 20 loops:
 
 | Group | Loops |
 | --- | --- |
@@ -613,32 +624,42 @@ threads (`procstat -at`, 2026-12-01); with md(4) and soft updates they run
 | GEOM and drivers | `g_run_events`, `g_io_schedule_up`, `g_io_schedule_down`, `g_uzip_wrkthr`, `md_kthread`, `random_kthread` |
 
 Each point is a line in MI code, in a commit per group. A loop with setup
-before it (taskqueue's init callback, the event handlers of `buf_daemon`
-and `sched_sync`) is split so that `fn` is the loop alone. Loop locals do
-not survive a park (the laundry worker's targets, `sched_sync`'s
-`last_work_seen`); each is checked when its point is added.
+before it (taskqueue's init callback, the event handlers of `buf_daemon`,
+`bufspace_daemon`, `vnlru_proc`, `sched_sync` and the laundry worker,
+`vm_pageout_worker`'s first scan time) is split so that `fn` is the loop
+alone. Loop locals do not survive a park; at each point they are dead or
+cheap to lose: the laundry worker forgets the clean pages freed since its
+last background run, the page daemon its last scan's shortfall, `vnlru`
+its `want_reread`. Where the work follows the sleep rather than a test
+for work (`vm_daemon`), `fn` enters after the sleep. `sched_sync` parks
+at the head of a round, not after it, and its restart waits out the
+second of its last round, so a cycle does not turn the syncer's wheel;
+it parks only while running, so a cycle during shutdown fails.
+`softdep_flush` has no point: the port's kernels have no `SOFTUPDATES`,
+and a kernel that adds it fails every cycle on that thread (TODO.md).
 `kthread_suspend_check()` is no park point: it sleeps in place, its caller
 still on the stack.
 
-To bring a sleeping kernel thread to its point the daemon wakes it without
-cause: `sleepq_remove(td, td->td_wchan)`, or for an interrupt thread and
-softclock the end of their `IWAIT`. The loop finds no work and comes
-round. *Provisional (part 3's test, 200 cycles under disk load on
-`UNKERNEL-DEBUG`):* this holds if every sleep a kernel thread can be in
-tests its condition again; one that does not is made to.
+To bring a kernel thread to its point the daemon ends the sleep the
+thread idles in without cause: the point marks its channel
+(`md_parkchan`), and the daemon ends only a sleep on that channel
+(`sleepq_remove()`), or for an interrupt thread and softclock their
+`IWAIT`. The loop finds no work and comes round. A thread sleeping
+anywhere else (a `pause()` used as a delay, a task waiting for I/O,
+`kthread_suspend()`) is left alone to come round by itself, or is named
+as the blocker when the cycle times out.
 
-A loop parks where it would otherwise sleep, after its work, behind
-`KPARK_PENDING()`; a thread that idles in `IWAIT` (interrupt threads,
-softclock) parks with `KPARK_POINT_LOCKED()` under the thread lock it
-would set `IWAIT` under, so whoever ends that wait also wakes it from
-its park, and it restarts, serves the work and parks again. thread0
-restarts on its boot stack. `machdep.park.kernel` selects the cycle:
-users only (0, part 2a's) or all threads to the point (1);
-`machdep.park.points` counts the cycles that reached it and
-`machdep.park.kthreads` the kernel threads the last one parked. A failed
-cycle lists every kernel thread that did not park on the console.
-`scripts/test-park-kernel.sh` (`tests/parkkernel.sh`) runs the exit
-test; it passes once every loop has its point.
+*Settled (part 3):* `scripts/test-park-kernel.sh` (`tests/parkkernel.sh`)
+runs 200 cycles of all threads to the point while `dd` writes to the data
+disk, on `UNKERNEL-DEBUG`; every cycle reaches the point with the 28
+kernel threads parked. Before each group had its points the cycle named
+the group's threads as not parked. `machdep.park.points` counts the
+cycles that reached the point and `machdep.park.kthreads` the kernel
+threads the last one parked; a failed cycle lists every kernel thread
+that did not park on the console. `machdep.park.kernel` selects the
+cycle: all threads to the point (1, the default: a snapshot needs it, and
+the full cycle passes everywhere the users-only one does) or users only
+(0, part 2a's, kept to tell a user blocker from a kernel one).
 
 **The cycle.** IRQ 8's handler, or `sysctl machdep.park.request`, wakes
 `kwparkd`:
@@ -648,7 +669,13 @@ test; it passes once every loop has its point.
 2. With IRQ 11, sync every writable mount (`VFS_SYNC(MNT_WAIT)`); nothing
    dirties files now. A saved session that is later given up then leaves
    a data disk that `fsck_ufs -p` passes.
-3. When kwblk has nothing in flight, park the kernel threads.
+3. When kwblk has nothing in flight, park the kernel threads. Part 4
+   builds this check, with the idle thread's: under `dd` no cycle of part
+   3's test reached the point with a request in flight (a probe counted
+   none in 100 cycles), because the test's disk (`FileDisk` under Node)
+   ends each request inside the submit. The browser's backends (HTTP
+   ranges, the IndexedDB overlay) end them later, so part 4's test runs on
+   one of those.
 4. `kwparkd` parks itself and the idle thread runs. First thing in
    `cpu_idle()`, in a spin section of its own, it checks that no other
    thread has `PCB_STARTED`, that kwblk is idle and that no device bit is

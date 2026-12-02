@@ -216,21 +216,23 @@
 
 ## Snapshots (PLAN.md section 3.12)
 
-- [Medium] `sys/wasm/wasm/park.c`, `sys/kern/subr_taskqueue.c` a parked
-  taskqueue thread is not woken by an enqueue (`wakeup(tq)` finds no
-  sleeper), so a thread waiting on a task (`bwait` for an I/O that kwblk
-  completes from its taskqueue, `taskqueue_drain()`) cannot reach its own
-  point and fails the cycle. The same holds for every point after a
-  plain sleep (g_up, g_down, uzip, md). Either wake parked queue threads
-  from their wakers, as interrupt threads are, or park a thread on its
-  loop's own sleep channel so that any wakeup restarts it.
-- [Medium] `sys/wasm/wasm/park.c` `park_kick_kthreads()` wakes whatever
-  sleep a kernel thread is in, once a tick for 2 s, not only its loop's
-  idle sleep: a `pause()` used as a hardware delay returns early,
-  `kthread_suspend()` reports a suspension that did not happen, and a
-  daemon without a point is woken 200 times by a failed cycle
-  (`sched_sync` advances its wheel a slot per wakeup). Mark the point's
-  own sleep and kick only that, naming any other sleeper as the blocker.
+- [Medium] `sys/sys/kpark.h` each park point repeats its loop's sleep
+  channel and lock by hand (`KPARK_MSLEEP(chan, lock, ...)` followed by
+  `msleep(chan, lock, ...)`), and nothing checks that the two match: a
+  point whose channel drifts from its sleep parks on a channel no waker
+  uses, and the thread is woken only by the cycle's kick. A macro that
+  also performs the sleep (taking the sleep's arguments once) would make
+  the match hold by construction. It could also mark the channel only for
+  that sleep's duration: the mark is per channel, so a cycle's kick ends
+  any sleep of the thread on it (vnlru's back-off needed its own point
+  for that; the syncer's shutdown pacing on `sync_wakeup` is still cut
+  short by a cycle that overlaps shutdown).
+- [Low] `sys/ufs/ffs/ffs_softdep.c` `softdep_flush()` has no park point:
+  the port's kernels have no `SOFTUPDATES`. A kernel that adds it fails
+  every cycle on the flusher; its point is a `KPARK_MSLEEP()` on
+  `&ump->softdep_flushtd` under `LOCK_PTR(ump)`, with the setup before
+  the loop split off. The same holds for the pageout helper threads
+  (`vm_pageout_helper()`, more than one CPU per domain) and aio daemons.
 - [Low] `sys/wasm/wasm/park.c` once kwparkd has parked itself only the
   idle thread wakes it; a runnable thread that never lets the idle thread
   run (a spinning new kernel thread) wedges the machine with everything

@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
+// Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com>
+//
+// The guest's Wayland apps in the Display tab (PLAN.md section 3.13),
+// reduced from unkernel's web/src/wayland.ts: wland
+// (https://github.com/pithings/wland, MPL-2.0), its compositor (wasm) on
+// this thread, with its own window handling as it is. The guest runs
+// wland's relay (rc.d/wlandr): apps speak Wayland to its unix socket, and
+// it dials vsock port WAYLAND_PORT when the first app connects; the apps'
+// pixels come in the stream (copy mode: no `buffers`).
+// - attachWayland() (main.ts, once the kernel runs) listens on the port.
+//   The first connection loads wland (a chunk of its own, with its wasm: a
+//   visit that opens no app fetches neither) and starts it on the Display
+//   panel; the relay's next connection after a drop (the relay killed, or
+//   gone idle) goes to the same wland, which starts a fresh compositor.
+//   The relay counts a completed connect as the compositor attached, and
+//   the SDK's listener completes every connect, so a connection is only
+//   taken when wland will serve it: one at a time (a second one is reset,
+//   so its apps fail at once instead of waiting), none once wland failed
+//   to load (the listener closes: dials are refused). A connection gone
+//   before wland took it (a dial that timed out while wland loaded) is
+//   skipped.
+// - The link's `open` and `close` events are the Display tab's life
+//   (main.ts); the window list and focus give its label. Stopping (the
+//   kernel stopped, or a restore replaced it) disposes wland, so a new
+//   kernel starts with no windows.
+// - Keyboard: wland moves focus between its windows itself (autoFocus);
+//   focus() gives the keyboard back to the display when its tab is shown,
+//   to the window that had it, else the topmost.
+// - Off (PLAN.md W2b tests the clipboard): the clipboard bridge, and drags
+//   from the host (dnd: false).
+import type { KernelHandle } from "../../unkernel/js/core/instance.ts";
+import type { VsockConnection, VsockListener } from "../../unkernel/js/core/vsock.ts";
+import type { Wland, WindowEntry } from "wland/client";
+
+/** The host port wland's relay dials (wlandr --link vsock:2:1023). */
+export const WAYLAND_PORT = 1023;
+
+export interface WaylandHooks {
+	/** wland's container: a positioned box whose size is the apps' screen. */
+	panel: HTMLElement;
+	/** The relay's link opened (true) or closed (false). */
+	link(up: boolean): void;
+	/** The windows or the keyboard focus changed: how many windows, and the
+	 *  title of the focused one (else the last focused, else the topmost). */
+	windows(count: number, title: string): void;
+	log(line: string): void;
+}
+
+export interface Wayland {
+	/** The windows, as wland lists them (none before it loaded). */
+	windows(): WindowEntry[];
+	/** Give the keyboard to the display (its tab was shown). */
+	focus(): void;
+	/** Stop listening and dispose wland: its windows go. */
+	stop(): void;
+}
+
+/** Listen for the relay on `vm` and show its apps in `hooks.panel` (see the top). */
+export function attachWayland(vm: KernelHandle, hooks: WaylandHooks): Wayland | null {
+	if (!vm.vsock)
+		return null;
+	const listener: VsockListener = vm.vsock.listen(WAYLAND_PORT);
+	const { panel, log } = hooks;
+	let stopped = false;
+	let mine: Wland | null = null;
+	// The window that last had the keyboard (its key), for focus().
+	let lastFocused = "";
+	// The connections wland's link takes (see the top). `pending` is a
+	// connection waiting for wland (the first while wland loads, or a redial
+	// that replaced it): set only while `loading`. `idle` is wland's link
+	// waiting for the relay's next connection: set only once wland runs
+	// (`mine`). So at most one of them is set.
+	let loading = false;
+	let pending: VsockConnection | null = null;
+	let idle: ((c: VsockConnection | null) => void) | null = null;
+	const gone = new WeakSet<VsockConnection>();
+	let refusedSaid = false;
+	const take = (): Promise<VsockConnection | null> => {
+		const c = pending;
+		pending = null;
+		if (c && !gone.has(c))
+			return Promise.resolve(c);
+		if (stopped)
+			return Promise.resolve(null);
+		return new Promise((r) => { idle = r; });
+	};
+	const link: AsyncIterable<VsockConnection> & { close(): void } = {
+		[Symbol.asyncIterator]: () => ({
+			next: async (): Promise<IteratorResult<VsockConnection>> => {
+				const c = await take();
+				return c ? { value: c, done: false } : { value: undefined, done: true };
+			},
+		}),
+		close: () => listener.close(),
+	};
+	const changed = () => {
+		if (stopped || !mine)
+			return;
+		const list = mine.windows();
+		const f = list.find((w) => w.focused);
+		if (f)
+			lastFocused = f.key;
+		const w = f ?? list.find((x) => x.key === lastFocused) ?? list.at(-1);
+		hooks.windows(list.length, w?.title ?? "");
+	};
+	const load = async (first: VsockConnection) => {
+		loading = true;
+		pending = first;
+		log(`[page] wayland: the relay connected (vsock port ${WAYLAND_PORT}); loading wland`);
+		const [W, { default: wasm }] = await Promise.all([import("wland/client"), import("wland/wland.wasm?url")]);
+		if (stopped)
+			return;
+		const wl = await W.createWland({
+			container: panel,
+			wasm,
+			link: W.createStreamLink(link),
+			clipboard: false,
+			dnd: false,
+			onWindowsChange: changed,
+			onFocusChange: changed,
+			onEvent(ev) {
+				if (stopped)
+					return;
+				if (ev.type === "open") {
+					log("[page] wayland: compositor started");
+					hooks.link(true);
+				} else if (ev.type === "close") {
+					log("[page] wayland: the relay's link closed; its apps are gone (it dials again for the next app)");
+					hooks.link(false);
+				} else if (ev.type === "error")
+					log(`[page] wayland: ${ev.detail}`);
+			},
+		});
+		loading = false;
+		// Stopped while wland started: this kernel is gone.
+		if (stopped)
+			wl.dispose();
+		else
+			mine = wl;
+	};
+	void (async () => {
+		for (;;) {
+			const c = await listener.accept();
+			if (!c || stopped)
+				return;
+			void c.closed.then(() => gone.add(c));
+			if (idle) {
+				// wland's link waits for the relay's next connection.
+				const r = idle;
+				idle = null;
+				r(c);
+			} else if (!mine && !loading) {
+				load(c).catch((e: unknown) => {
+					// Nothing will serve the relay: refuse its dials from now on (its apps fail at once).
+					// A redial that took the first one's place goes too.
+					const p = pending;
+					loading = false;
+					pending = null;
+					p?.reset();
+					c.reset();
+					listener.close();
+					log(`[page] wayland: wland did not load (${(e as Error)?.message ?? e}); the relay's connections are refused`);
+				});
+			} else if (pending && gone.has(pending)) {
+				// The relay dialed again while wland loaded for a connection it gave up on.
+				pending = c;
+			} else {
+				// wland serves a link (or loads for one): one at a time.
+				c.reset();
+				if (!refusedSaid)
+					log(`[page] wayland: a second connection on vsock port ${WAYLAND_PORT} while the relay's link is up: refused (one relay at a time)`);
+				refusedSaid = true;
+			}
+		}
+	})();
+
+	return {
+		windows: () => mine?.windows() ?? [],
+		focus() {
+			const list = mine?.windows().filter((w) => !w.minimized) ?? [];
+			const w = list.find((x) => x.focused) ?? list.find((x) => x.key === lastFocused) ?? list.at(-1);
+			if (w)
+				w.raise();
+			else
+				panel.focus({ preventScroll: true });
+		},
+		stop() {
+			if (stopped)
+				return;
+			stopped = true;
+			listener.close();
+			const r = idle;
+			idle = null;
+			r?.(null);
+			pending = null;
+			mine?.dispose();
+			mine = null;
+		},
+	};
+}

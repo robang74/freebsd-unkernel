@@ -41,7 +41,7 @@
 		<button id="settings-open" class="icon" type="button" title="Settings" aria-label="Settings">
 			<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h6.5m3 0H14M2 8h1.5m3 0H14M2 12h8.5m3 0h.5"/><circle cx="10" cy="4" r="1.5"/><circle cx="5" cy="8" r="1.5"/><circle cx="12" cy="12" r="1.5"/></svg>
 		</button>
-		<button id="suspend" class="icon" type="button" title="Pause: save this session and hold it (the tab can then be closed)" aria-label="Pause" disabled>
+		<button id="suspend" class="icon" type="button" title="Pause: save this session and hold it (the tab can then be closed; windows in the Display tab are not saved)" aria-label="Pause" disabled>
 			<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4.5v7M10 4.5v7"/></svg>
 		</button>
 		<button id="reboot" class="icon" type="button" title="Reboot" aria-label="Reboot" disabled>
@@ -59,7 +59,7 @@
 	<button type="button" id="reset" disabled title="Erase the data disk: /etc changes, /root, /home, /usr/local and /var">Reset the data disk&hellip;</button>
 </div>
 <main>
-	<div id="terms"></div>
+	<div id="terms"><div id="display" class="term display" role="tabpanel" aria-labelledby="tab-display" tabindex="-1"></div></div>
 	<div id="notice" role="status" hidden><span id="notice-text"></span><button id="notice-action" type="button" hidden></button></div>
 	<div id="suspended" hidden>
 		<h2>Suspended</h2>
@@ -169,6 +169,16 @@
 		itself</span>. Ctrl-Shift and a digit switches too.</p>
 	</section>
 	<section>
+		<h3>Display</h3>
+		<p>Graphical (Wayland) programs started in the guest open their
+		windows in the <b>Display</b> tab, which appears with the first one;
+		<span class="kbd-prefix">Ctrl-A</span> <b>w</b> shows it. The
+		compositor is wland, compiled to WebAssembly and running in this
+		page; its relay in the guest, <code>wlandr</code>, sends the windows'
+		pixels over the virtual socket. Windows are not saved: a session
+		resumed after closing the tab comes back without them.</p>
+	</section>
+	<section>
 		<h3>Disks</h3>
 		<p>The root file system is FreeBSD's minimal base set: UFS, compressed
 		with mkuzip (about 50&nbsp;MB) and read-only, fetched piece by piece
@@ -217,7 +227,10 @@
 		(<a href="https://github.com/pithings/unkernel">source</a>), which runs
 		Linux the same way: this port reuses its AArch64 emulator, its
 		JavaScript host and SDK, and its device protocols. And on the
-		<a href="https://www.freebsd.org">FreeBSD</a> project. The port:
+		<a href="https://www.freebsd.org">FreeBSD</a> project. The Display
+		tab's compositor and the guest's relay are
+		<a href="https://github.com/pithings/wland">wland</a> by Pooya Parsa
+		(its wasm and relay under the MPL 2.0, the rest MIT). The port:
 		<a href="https://github.com/stass/freebsd-unkernel">freebsd-unkernel</a>
 		and its <a href="https://github.com/stass/freebsd-src-wasm">kernel
 		source</a>.</p>

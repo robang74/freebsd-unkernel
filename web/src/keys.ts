@@ -5,7 +5,8 @@
 // The terminal tabs' keyboard shortcuts, adapted from unkernel's
 // web/src/keys.ts:
 // - the prefix: Ctrl-A as in GNU screen, then a key: 0 or t the console,
-//   1 to 9 that terminal, n or c a new terminal, x close the current one,
+//   1 to 9 that terminal, w the Display tab, n or c a new terminal, x
+//   close the current one,
 //   and the page's own keys (installShortcuts()' `more`: z pauses).
 //   Ctrl-A twice sends one Ctrl-A on to the guest (sh's and readline's
 //   start of line, or a screen or tmux in the guest); a held Ctrl-A's
@@ -19,7 +20,7 @@
 // Nothing is taken while a dialog or the menu is open; leaving the window
 // or a click disarms the prefix. The listener is on window in the capture
 // phase, so the terminal never sees a key the shortcuts took.
-import type { Terminals } from "./terminals.ts";
+import { DISPLAY, type Terminals } from "./terminals.ts";
 
 /** macOS, iOS, iPadOS: Cmd-J is the prefix. */
 export const APPLE = /mac|iphone|ipad|ipod|ios/i.test(
@@ -48,6 +49,8 @@ function runKey(t: Terminals, key: string, more: Record<string, () => void>): bo
 		t.select(0);
 	else if (/^[1-9]$/.test(key))
 		t.select(Number(key));
+	else if (key === "w")
+		t.select(DISPLAY);
 	else if (key === "n" || key === "c")
 		t.open();
 	else if (key === "x")

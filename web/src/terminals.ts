@@ -26,6 +26,13 @@
 // - Suspend (main.ts) records each open tab's number and detachable
 //   session (saved()); after a resume, reattach() opens the same tabs on
 //   those sessions, which replay their recent output.
+// - The Display tab (main.ts, wayland.ts) shows the guest's Wayland
+//   windows: its panel (#display) is stacked with the terminals, and its
+//   tab follows them in the strip while the relay's link is up
+//   (setDisplay()), labelled with the focused window's title
+//   (displayLabel()). Shown, it gives the keyboard to the display
+//   (TerminalsOptions.display.focus); hidden, focus in it is dropped as in
+//   a hidden terminal, so the keys go to the tab shown.
 // - Keyboard shortcuts: keys.ts.
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
@@ -35,6 +42,8 @@ import { TERM_THEME } from "./theme.ts";
 const MAX_TERMINALS = 9;
 const SGR = { gray: "\x1b[90m", red: "\x1b[1;31m", off: "\x1b[0m" };
 const SVG_NS = "http://www.w3.org/2000/svg";
+/** The Display tab's number (select(); keys.ts: the prefix and w). */
+export const DISPLAY = 10;
 
 export interface TerminalsOptions {
 	/** The box the terminals are stacked in. */
@@ -51,6 +60,8 @@ export interface TerminalsOptions {
 	prefix: string;
 	/** Input for the guest from a terminal tab (keys, a paste, mouse reports). */
 	typed?: (d: string) => void;
+	/** The Display tab's panel, and what gives the display the keyboard. */
+	display?: { panel: HTMLElement; focus(): void };
 }
 
 export interface Terminals {
@@ -58,8 +69,10 @@ export interface Terminals {
 	readonly console: Terminal;
 	/** The shown tab's number. */
 	current(): number;
-	/** Show tab n (if it is open) and focus it. */
-	select(n: number): void;
+	/** The shown terminal's number, or with the Display tab shown the terminal shown before it. */
+	currentTerminal(): number;
+	/** Show tab n (if it is open) and, unless `focus` is false, give it the keyboard. */
+	select(n: number, focus?: boolean): void;
 	/** Open a new terminal tab and show it. */
 	open(): void;
 	/** The open tabs' numbers and session ids (those that have one). */
@@ -74,18 +87,26 @@ export interface Terminals {
 	focus(): void;
 	/** The kernel started or stopped: "+" follows. */
 	update(): void;
+	/** Show or remove the Display tab (removed, its panel stays, hidden). */
+	setDisplay(on: boolean): void;
+	/** The Display tab's label: a window's title, or "" for none. */
+	displayLabel(title: string): void;
 }
 
-interface Tab {
+/** A tab in the strip and its panel. */
+interface Strip {
 	n: number;
 	el: HTMLElement;
-	term: Terminal;
-	fit: FitAddon;
 	/** Its tab in the strip (the role="tab" button) and that button's text. */
 	tab: HTMLButtonElement;
 	label: HTMLElement;
 	/** Its wrapper in the strip, with the close button. */
 	item: HTMLElement;
+}
+
+interface Tab extends Strip {
+	term: Terminal;
+	fit: FitAddon;
 	/** null for the console. */
 	session: ShellSession | null;
 	/** A program's title for it (OSC 0 or 2), or "". */
@@ -120,6 +141,11 @@ function icon(paths: string): SVGSVGElement {
 export function createTerminals(opts: TerminalsOptions): Terminals {
 	const tabs = new Map<number, Tab>();
 	let shown = -1;
+	let display: Strip | null = null;
+	/** The terminal shown before the Display tab, which takes its place when it goes. */
+	let lastTerm = 0;
+	const strip = (n: number): Strip | undefined => n === DISPLAY ? display ?? undefined : tabs.get(n);
+	const clean = (s: string) => s.replace(/[\p{C}]/gu, "").trim().slice(0, 80);
 
 	function addTab(n: number): Tab {
 		const el = document.createElement("div");
@@ -164,7 +190,7 @@ export function createTerminals(opts: TerminalsOptions): Terminals {
 			});
 			term.onTitleChange((s) => {
 				// No control or bidi characters: they could disguise it.
-				t.title = s.replace(/[\p{C}]/gu, "").trim().slice(0, 80);
+				t.title = clean(s);
 				render(t);
 			});
 		}
@@ -194,7 +220,7 @@ export function createTerminals(opts: TerminalsOptions): Terminals {
 		    s?.state === "ended" ? `tty${t.n}: ended` : `tty${t.n}: opening`;
 	}
 
-	function setShown(t: Tab, on: boolean) {
+	function setShown(t: Strip, on: boolean) {
 		t.el.classList.toggle("shown", on);
 		t.el.inert = !on;
 		t.tab.setAttribute("aria-selected", String(on));
@@ -206,20 +232,73 @@ export function createTerminals(opts: TerminalsOptions): Terminals {
 	}
 
 	function select(n: number, focus = true) {
-		const t = tabs.get(n);
-		if (!t)
+		const s = strip(n);
+		if (!s)
 			return;
 		if (n !== shown) {
-			const old = tabs.get(shown);
+			const old = strip(shown);
 			if (old)
 				setShown(old, false);
-			setShown(t, true);
+			setShown(s, true);
 			shown = n;
 		}
+		s.item.scrollIntoView({ block: "nearest", inline: "nearest" });
+		const t = tabs.get(n);
+		if (!t) {
+			if (focus)
+				opts.display?.focus();
+			return;
+		}
+		lastTerm = n;
 		fitTab(t);
-		t.item.scrollIntoView({ block: "nearest", inline: "nearest" });
 		if (focus)
 			t.term.focus();
+	}
+
+	function setDisplay(on: boolean) {
+		const panel = opts.display?.panel;
+		if (!panel || on === !!display)
+			return;
+		if (!on) {
+			const d = display!;
+			if (shown === DISPLAY) {
+				// The keyboard follows only if the display had it.
+				const had = d.el.contains(document.activeElement);
+				setShown(d, false);
+				shown = -1;
+				select(tabs.has(lastTerm) ? lastTerm : 0, had);
+			}
+			d.item.remove();
+			display = null;
+			return;
+		}
+		const item = document.createElement("span");
+		item.className = "tab";
+		item.setAttribute("role", "presentation");
+		const tab = document.createElement("button");
+		tab.type = "button";
+		tab.setAttribute("role", "tab");
+		tab.setAttribute("aria-controls", panel.id);
+		tab.id = "tab-display";
+		tab.title = `The guest's Wayland windows (${opts.prefix} w)`;
+		const label = document.createElement("span");
+		label.className = "tab-label";
+		tab.append(label);
+		item.append(tab);
+		tab.addEventListener("click", () => select(DISPLAY));
+		// After every terminal's tab: addTab() puts those after their predecessors.
+		opts.strip.append(item);
+		display = { n: DISPLAY, el: panel, tab, label, item };
+		setShown(display, false);
+		displayLabel("");
+	}
+
+	function displayLabel(title: string) {
+		if (!display)
+			return;
+		const name = clean(title) || "Display";
+		display.label.textContent = name;
+		display.tab.setAttribute("aria-label", name === "Display" ? name : `Display: ${name}`);
 	}
 
 	function fitTab(t: Tab) {
@@ -358,6 +437,7 @@ export function createTerminals(opts: TerminalsOptions): Terminals {
 			remove(t);
 			void s.close();
 		}
+		setDisplay(false);
 		select(0, false);
 	}
 
@@ -370,17 +450,19 @@ export function createTerminals(opts: TerminalsOptions): Terminals {
 		}
 		if (e.key !== "ArrowLeft" && e.key !== "ArrowRight" && e.key !== "Home" && e.key !== "End")
 			return;
-		const keys = [...tabs.keys()].sort((a, b) => a - b);
+		const keys = [...tabs.keys(), ...(display ? [DISPLAY] : [])].sort((a, b) => a - b);
 		const i = keys.indexOf(shown);
 		const j = e.key === "Home" ? 0 : e.key === "End" ? keys.length - 1 :
 		    (i + (e.key === "ArrowLeft" ? -1 : 1) + keys.length) % keys.length;
 		e.preventDefault();
 		select(keys[j]!);
-		tabs.get(keys[j]!)!.tab.focus();
+		strip(keys[j]!)!.tab.focus();
 	});
 	opts.add.addEventListener("click", () => open());
 	opts.add.title = `New terminal (${opts.prefix} n)`;
 
+	if (opts.display)
+		opts.display.panel.inert = true;
 	const con = addTab(0);
 	select(0, false);
 	new ResizeObserver(() => {
@@ -392,13 +474,16 @@ export function createTerminals(opts: TerminalsOptions): Terminals {
 	return {
 		console: con.term,
 		current: () => shown,
+		currentTerminal: () => shown === DISPLAY ? lastTerm : shown,
 		select,
 		open,
 		saved,
 		reattach,
 		close,
 		closeAll,
-		focus: () => tabs.get(shown)?.term.focus(),
+		focus: () => select(shown),
 		update,
+		setDisplay,
+		displayLabel,
 	};
 }

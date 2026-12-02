@@ -189,6 +189,8 @@ main {
 .term { position: absolute; inset: 0; visibility: hidden; }
 .term.shown { visibility: visible; }
 .term .xterm { height: 100%; }
+/* wland's container (wayland.ts): the apps' screen. */
+.term.display { overflow: hidden; background: var(--bg); outline: none; }
 .term .xterm-viewport { background: var(--term-bg) !important; }
 #unsupported {
 	position: absolute; inset: 0;

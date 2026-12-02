@@ -29,6 +29,12 @@
 // is offered Pause (session.ts, autosuspend.ts). Only the tab that has the
 // data disk saves, resumes or deletes the saved session; any cold boot of
 // that tab deletes it, since the boot writes the disk.
+//
+// The guest's Wayland apps show in the Display tab (wayland.ts): the page
+// listens for the guest's relay on vsock once the kernel runs (?wayland=0:
+// it does not, and the apps are refused). The windows belong to the
+// running kernel: stopping it closes them, and a saved session resumes
+// without them.
 
 import { createKernelOn, type BootProgress, type KernelHandle } from "../../unkernel/js/core/instance.ts";
 import { SnapshotCommitError, type KernelSnapshot } from "../../unkernel/js/core/snapshot.ts";
@@ -37,8 +43,9 @@ import { kwsparseHeader } from "../../unkernel/js/core/kwsparse.ts";
 import { dataDiskInfo, resetDataDisk } from "../../unkernel/js/web/disk.ts";
 import { ConsoleRouter } from "../../unkernel/js/core/console.ts";
 import { setupSystemPanel } from "./system-panel.ts";
-import { createTerminals } from "./terminals.ts";
+import { createTerminals, DISPLAY } from "./terminals.ts";
 import { APPLE, installShortcuts, PREFIX } from "./keys.ts";
+import { attachWayland, type Wayland } from "./wayland.ts";
 import { setTheme, THEME_CHOICES, type ThemeChoice } from "./theme.ts";
 import { clearSession, loadSession, resumePlan, saveSession, ScreenTail, sessionInfo, type SessionMeta } from "./session.ts";
 import { AutoSuspend, AUTO_SUSPEND_DELAY_S, AUTO_SUSPEND_HOLD_MS, autoSuspendChoice, autoSuspendDelay, isMobile, LEAVE_OFFER_MS,
@@ -101,6 +108,7 @@ const DATA_DISK_SIZE = 8 * 1024 * 1024 * 1024;
 const SHELL_PROMPT = "root@freebsd-unkernel:~ #";
 const WISP = "wss://wisp.deglitch.com/";
 const NET_OFF = new URLSearchParams(location.search).get("net") === "0";
+const WAYLAND_OFF = new URLSearchParams(location.search).get("wayland") === "0";
 
 const $ = (id: string) => document.getElementById(id)!;
 const dot = $("dot");
@@ -122,6 +130,9 @@ function setStatus(text: string, state: StatusState = "busy") {
 }
 
 let vm: KernelHandle | null = null;
+// The running kernel's display (wayland.ts), and how many windows it has.
+let wayland: Wayland | null = null;
+let windowCount = 0;
 // Each boot's number: output of a kernel stopped for a restart is dropped.
 let bootGen = 0;
 
@@ -156,8 +167,13 @@ const terminals = createTerminals({
 	alive: () => vm !== null,
 	prefix: PREFIX,
 	typed: (d) => guestInput(d),
+	display: { panel: $("display"), focus: () => wayland?.focus() },
 });
 installShortcuts(terminals, $("prefix"), { z: () => suspendButton.click() });
+// For the page's tests (tests/display-browser.mjs, on the development
+// server only): the running kernel and its display.
+if (import.meta.env.DEV)
+	Object.assign(globalThis, { fbsd: { kernel: () => vm, display: () => wayland } });
 for (const e of document.querySelectorAll(".kbd-prefix"))
 	e.textContent = PREFIX;
 if (APPLE)
@@ -172,10 +188,36 @@ function conWrite(s: string) {
 // The guest's console tty follows the terminal's size (programs get SIGWINCH).
 term.onResize(({ cols, rows }) => vm?.resize(cols, rows));
 
+// Show the guest's Wayland windows (wayland.ts) in the Display tab: the
+// tab is there while the relay's link is up, and is selected when a first
+// window maps.
+function startDisplay(k: KernelHandle): Wayland | null {
+	return attachWayland(k, {
+		panel: $("display"),
+		link: (up) => {
+			windowCount = 0;
+			terminals.setDisplay(up);
+		},
+		windows: (count, title) => {
+			terminals.displayLabel(title);
+			const first = count > 0 && windowCount === 0;
+			windowCount = count;
+			// wland gives a new window the keyboard (TODO.md: a guest
+			// app can take it from a terminal this way).
+			if (first)
+				terminals.select(DISPLAY);
+		},
+		log: klogAdd,
+	});
+}
+
 // The kernel stopped or is about to: its sessions go, and so does
 // anything waiting to open one. Whatever sets vm to null calls this.
 function kernelGone() {
 	userSpace.reject(new Error("The kernel stopped"));
+	wayland?.stop();
+	wayland = null;
+	windowCount = 0;
 	terminals.closeAll();
 	terminals.update();
 }
@@ -415,6 +457,8 @@ async function boot(resume = false, note = "") {
 	// A resize while the kernel downloaded and started is not lost.
 	vm.resize(term.cols, term.rows);
 	terminals.update();
+	if (!WAYLAND_OFF)
+		wayland = startDisplay(vm);
 	if (!inputHooked) {
 		inputHooked = true;
 		term.onData((d) => {
@@ -513,7 +557,7 @@ function suspend(): Promise<"held" | "stopped"> {
 	const heldP = new Promise<"held">((r) => { held = () => r("held"); });
 	const p = k.snapshot({
 		commit: async (snap, signal) => {
-			meta = await saveSession(snap, { net: bootNet, screen: screen.text(), terminals: terminals.saved(), shown: terminals.current() }, signal);
+			meta = await saveSession(snap, { net: bootNet, screen: screen.text(), terminals: terminals.saved(), shown: terminals.currentTerminal() }, signal);
 			// Given up after it was stored (the commit's timeout): the
 			// machine runs on past it, so it must not resume.
 			if (signal.aborted)
@@ -784,7 +828,8 @@ addEventListener("beforeunload", (e) => {
 function leaveStayed() {
 	if (!facts().running || pause.state !== "idle")
 		return;
-	showNotice("offer", "Pause to save this session before closing?", {
+	const windows = windowCount ? " The Display tab's windows are not saved." : "";
+	showNotice("offer", `Pause to save this session before closing?${windows}`, {
 		label: "Pause",
 		run: () => { if (facts().running) pause.pause(); },
 	}, LEAVE_OFFER_MS);

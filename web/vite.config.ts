@@ -14,10 +14,20 @@
 // also answers /build.json with the shipped snapshot's manifest
 // (DIR/instant.json) and the files it names, as a deploy does
 // (scripts/deploy-pages.sh), so the page can start from it.
+// wland's client (src/wayland.ts, "wland/client" and "wland/wland.wasm")
+// is lib/ of the wland checkout (../wland) at the commit the image's relay
+// was built from, which mkdistro.sh records in distro/wlandr.rev: the page
+// and the relay speak the same wire version by construction, and
+// rebuilding the image with another relay (scripts/mkdistro.sh, its
+// WLAND_REV) moves the page with it at the next start or build. Each
+// commit's lib/ (with wland's LICENSE: MPL-2.0 and MIT) is extracted once
+// to the scratch volume; FBSD_WLAND_REV names another commit (for an
+// FBSD_ROOT image of another relay).
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { createReadStream, copyFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { createReadStream, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { defineConfig, type Plugin } from "vite";
 
 const W = "/Volumes/Optaine/fbsd-unkernel";
@@ -27,6 +37,31 @@ const files: Record<string, string> = {
 	"/minimal.uzip": process.env.FBSD_ROOT ?? `${W}/distro/minimal.uzip`,
 };
 const INSTANT = process.env.FBSD_INSTANT;
+
+function wlandLib(): string {
+	const revFile = `${W}/distro/wlandr.rev`;
+	const rev = (process.env.FBSD_WLAND_REV ??
+	    (existsSync(revFile) ? readFileSync(revFile, "utf8") : "")).trim();
+	if (!/^[0-9a-f]{40}$/.test(rev))
+		throw new Error(`no relay commit in ${revFile} (or FBSD_WLAND_REV): run scripts/mkdistro.sh`);
+	const dir = `${W}/wland-web/${rev}`;
+	if (!existsSync(`${dir}/lib/client.ts`)) {
+		const tmp = `${dir}.tmp.${process.pid}`;
+		rmSync(tmp, { recursive: true, force: true });
+		mkdirSync(tmp, { recursive: true });
+		const wland = fileURLToPath(new URL("../wland", import.meta.url));
+		// Each step throws on failure (a commit not in the checkout).
+		execFileSync("git", ["-C", wland, "archive", "-o", `${tmp}/lib.tar`, rev, "lib", "LICENSE"], { stdio: "inherit" });
+		execFileSync("tar", ["-xf", `${tmp}/lib.tar`, "-C", tmp]);
+		rmSync(`${tmp}/lib.tar`);
+		if (!existsSync(`${tmp}/lib/client.ts`) || !existsSync(`${tmp}/lib/wland.wasm`))
+			throw new Error(`wland ${rev} has no lib/client.ts and lib/wland.wasm`);
+		rmSync(dir, { recursive: true, force: true });
+		renameSync(tmp, dir);
+	}
+	return dir;
+}
+const WLAND = wlandLib();
 
 // The FBSD_INSTANT manifest and files: read at each request, so a new
 // artifact is served without a restart.
@@ -123,7 +158,13 @@ const isolation = { "cross-origin-opener-policy": "same-origin", "cross-origin-e
 export default defineConfig({
 	base: "./",
 	plugins: [images()],
-	server: { headers: isolation, fs: { allow: [".", "../unkernel/js"] } },
+	resolve: {
+		alias: [
+			{ find: /^wland\/client$/, replacement: `${WLAND}/lib/client.ts` },
+			{ find: /^wland\/wland\.wasm/, replacement: `${WLAND}/lib/wland.wasm` },
+		],
+	},
+	server: { headers: isolation, fs: { allow: [".", "../unkernel/js", WLAND] } },
 	preview: { headers: isolation },
 	build: { target: "esnext" },
 });

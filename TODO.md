@@ -530,3 +530,41 @@
   HTML or images on the clipboard, are not bridged (unkernel's `drop.ts`,
   `wayland/paste.ts` and `copyout.ts` are the code to adapt).
 
+- [Medium] `scripts/deploy-pages.sh` the deployed page ships wland's
+  `wland.wasm` (MPL-2.0) of the image relay's commit (`distro/wlandr.rev`),
+  and the image ships the relay, but the script checks only the kernel's
+  and unkernel's commits are public and `build.json` names no wland
+  commit; the About page links upstream `pithings/wland`. Publish the fork
+  that holds the `freebsd` branch, check the relay's commit is in it
+  (`public`), and link that commit next to the others.
+- [Medium] `web/src/main.ts` a second boot in the same browser (an
+  existing data disk, the first tab closed without a shutdown: fsck
+  repairs it) ends at a bare `#` console prompt, not
+  `root@freebsd-unkernel:~ #`, so SHELL_PROMPT never matches and the status
+  stays "Booting" (seen by `tests/display-browser.mjs` before it gave each
+  run a fresh browser context). Find why the prompt differs (root's
+  `.shrc` on the data disk?) and match the boot's end some other way.
+- [Medium] `tests/display-browser.mjs` copies `tests/wlfixture` into the
+  guest through the page's development-only hook (`fbsd.kernel().exec`):
+  the image has no test clients. `foot` (PLAN.md W2a's demo) was not tried:
+  from the development server (`localhost`) the Wisp relay refuses the
+  page's connections, so `pkg install` cannot fetch. Try it from the
+  deployed page, and add `foot`'s typing check to `test-display.sh` once
+  the image or the test can install it.
+- [Low] `web/tsconfig.json` cannot resolve `wland/client` (a Vite alias to
+  the relay commit's `lib/` on the scratch volume), so wayland.ts's wland
+  types are not checked in an editor. A stable path (a symlink to the
+  current commit's `lib/`) in `paths` would fix it.
+- [Low] `web/src/wayland.ts` not covered by `test-display.sh`: the relay's
+  link closing and reopening (the tab going and coming back), a kernel
+  stopped while wland loads, and a resume while the Display tab was shown
+  (main.ts saves `currentTerminal()`).
+- [Low] `web/src/main.ts` startDisplay: the first window selects the
+  Display tab and wland's `autoFocus` gives it the keyboard, so keys being
+  typed into a terminal (a password at `su`) can go to an app the guest
+  maps meanwhile, which any guest user can do while the relay's port is
+  free (kwvsock checks no one). Owner question: keep (PLAN.md's "selected
+  when the first window maps"), or show the tab marked and give the
+  keyboard only on a click or the prefix and `w` (needs `autoFocus: false`
+  with the page focusing on a press, or the panel kept inert until shown
+  by the user).

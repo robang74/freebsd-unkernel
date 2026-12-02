@@ -1287,9 +1287,12 @@ its parent exits and lives on without it, seen by `EVFILT_PROC` and
   loads `wland/client` and `wland.wasm` (a chunk of their own: a visit
   that opens no app fetches neither) and calls `createWland({ container,
   link: createStreamLink(connections) })` with no `buffers`, which is copy
-  mode. One link at a time: a second connection is reset. The `wland`
-  npm package is pinned in `web/package.json` to the version unkernel
-  pins.
+  mode. One link at a time: a second connection is reset. The page's
+  wland is the relay's: `web/vite.config.ts` takes `lib/` (TypeScript and
+  the committed `wland.wasm`) from the wland checkout at the commit
+  `mkdistro.sh` built the image's relay from (`distro/wlandr.rev`), so the
+  page and the relay speak one wire version by construction; rebuilding
+  the image with another relay moves the page at its next start or build.
 - **Where windows appear.** A **Display** tab in the tab strip, shown
   while the relay's link is up (`open` to `close`: from the first app to
   the link's end) and selected when the first window maps. Its panel is
@@ -1315,6 +1318,28 @@ its parent exits and lives on without it, seen by `EVFILT_PROC` and
 - **Phone width.** At 600 px and below each new toplevel is maximized to
   the panel. The on-screen keyboard's gaps (no Alt, no function keys) are
   the terminals' too and are not solved here.
+
+*Settled (W2a):* `scripts/test-display.sh` (`tests/display-browser.mjs`,
+Playwright) copies `tests/wlfixture` into the guest through the
+development server's test hook (`globalThis.fbsd.kernel().exec`; a build
+has none), runs it from a terminal tab, and sees the Display tab appear,
+selected and labelled with its title, and its 64x48 window with the
+fixture's exact colours (sampled from a screenshot of the window's
+element); the keyboard is in the display, the prefix and `1` give it to
+the terminal, the prefix and `w` back;
+closing the window from the page ends the fixture with status 0. With
+`?wayland=0` no tab appears and the fixture is refused (status 3); before
+the page side existed the same run failed the same way. The Display tab
+exists while the relay's link is up, not always: a page with no app shows
+no empty tab, and the link's `open` and `close` are exact. The first
+window selects the tab and wland gives it the keyboard (its `autoFocus`),
+even from a terminal being typed into: an open question (TODO.md). Its
+panel's
+background is the page's. W2a leaves wland's clipboard bridge off
+(`clipboard: false`) until W2b tests it, and the scale at wland's default
+(`devicePixelRatio`). The Pause button's title and the offer made after
+staying on a closing page say the windows are not saved; W2c owns the
+resume notice.
 
 #### Snapshots (§3.12)
 

@@ -101,16 +101,24 @@ kwdata_layer()
 {
 	mkdir -p /data/etc /data/var /data/usr/local /data/root /data/home ||
 	    return 1
-	# The first use seeds root's home from the image.
+	# The first use seeds root's home from the image.  The copies are
+	# durable before the marker that says they are there: the kernel has
+	# no soft updates, so a host that stops within the syncer's delay (a
+	# browser tab closed) would leave the marker over files of zeros, and
+	# root without its .profile (and prompt) for good.
 	if [ ! -e /data/root/.kwdata ]; then
-		cp -Rp /root/. /data/root/ && touch /data/root/.kwdata ||
-		    return 1
+		cp -Rp /root/. /data/root/ &&
+		    (cd /root && find . \( -type f -o -type d \) -print0) |
+		    (cd /data/root && xargs -0 fsync) &&
+		    touch /data/root/.kwdata &&
+		    fsync /data/root/.kwdata /data/root || return 1
 	fi
 	# The pkg package installs a pkg.conf of comments: add AUTOCLEAN
-	# unless the user set it either way.
+	# unless the user set it either way (fsynced, as root's home is).
 	if ! grep -qs '^[[:space:]]*AUTOCLEAN' /data/usr/local/etc/pkg.conf; then
 		{ mkdir -p /data/usr/local/etc &&
-		    echo 'AUTOCLEAN = true;' >> /data/usr/local/etc/pkg.conf; } ||
+		    echo 'AUTOCLEAN = true;' >> /data/usr/local/etc/pkg.conf &&
+		    fsync /data/usr/local/etc/pkg.conf; } ||
 		    warn "kwdata: cannot set pkg's AUTOCLEAN"
 	fi
 	kwdata_mount -t nullfs /data/usr/local /usr/local &&

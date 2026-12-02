@@ -521,13 +521,25 @@
   HTML or images on the clipboard, are not bridged (unkernel's `drop.ts`,
   `wayland/paste.ts` and `copyout.ts` are the code to adapt).
 
-- [Medium] `web/src/main.ts` a second boot in the same browser (an
-  existing data disk, the first tab closed without a shutdown: fsck
-  repairs it) ends at a bare `#` console prompt, not
-  `root@freebsd-unkernel:~ #`, so SHELL_PROMPT never matches and the status
-  stays "Booting" (seen by `tests/display-browser.mjs` before it gave each
-  run a fresh browser context). Find why the prompt differs (root's
-  `.shrc` on the data disk?) and match the boot's end some other way.
+- [Medium] `distro/etc/rc.d/kwdata` (data disk durability) a host that
+  stops without a shutdown (every browser tab closed without Pause) loses
+  what the guest wrote in the syncer's last ~30 s (`kern.filedelay`), and
+  the kernel has no `SOFTUPDATES`, so a file can come back with its size
+  but zeros for its contents, which fsck does not see; a file past its
+  cylinder group's on-disk `cg_initediblk` (raised by a delayed cg write)
+  is UNALLOCATED to fsck, which removes it even if it was fsynced. kwdata
+  (`scripts/test-unclean.sh`) and kwfirstrun fsync what they seed; a
+  user's own files are not covered. Options: shorter syncer delays in the
+  image's `sysctl.conf` (cheap; more rewrites of hot blocks), or
+  `SOFTUPDATES` (no zero-filled files; needs `softdep_flush()`'s park
+  point, the [Low] item on it).
+- [Low] `distro/etc/rc.d/kwdata` `newfs -U` marks the data disk for soft
+  updates, which the kernel cannot do: after every unclean stop
+  `fsck_ufs -p` fails ("UNEXPECTED SOFT UPDATE INCONSISTENCY") and
+  `fsck_ufs -y` repairs the disk. Harmless, but the console shows a
+  spurious inconsistency; drop `-U` (and `tunefs -n disable` existing
+  disks) unless the kernel gains `SOFTUPDATES` (`scripts/test-unclean.sh`
+  then sees preen's output, not `-y`'s).
 - [Medium] `tests/display-browser.mjs` copies `tests/wlfixture` into the
   guest through the page's development-only hook (`fbsd.kernel().exec`):
   the image has no test clients. `foot` (PLAN.md W2a's demo) was not tried:

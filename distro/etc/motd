@@ -17,7 +17,7 @@ Graphical programs (Wayland) open in the page's Display tab:
     pkg install dejavu foot          a font first, then the program
     foot &                           Ctrl-A w (Cmd-J w on a Mac) shows it
 X11 programs also need:  pkg install xwayland-satellite      (then xeyes &)
-OpenGL is software-rendered (no GPU acceleration yet).
+OpenGL programs also need the drivers:  pkg install mesa-dri
 
 Terminals: Ctrl-A c opens one, Ctrl-A 1-9 switches, Ctrl-A x closes.
 

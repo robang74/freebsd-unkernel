@@ -1161,16 +1161,18 @@ Our machine is one user of it.
   build has, as today.
 - **Build.** Zig 0.16 cross-compiles to `x86_64-freebsd` and
   `aarch64-freebsd` against the libc stubs it carries; upstream's CI gets
-  that job. `scripts/mkdistro.sh` builds our binary on the build host (Zig
-  0.16.0 is a FreeBSD package) with `-Dtarget=aarch64-freebsd -Dhttp=false
-  -Dsession=false -Doptimize=ReleaseSmall` and installs
-  `/usr/libexec/wlandr`, dynamically linked to the image's libc and libthr.
-  *Provisional (spike in W1b):* that this cross build runs in the guest,
-  and that Zig 0.16's `std.Io`, which the relay uses for threads, sleeps
-  and files, works on FreeBSD. If the stubs do not fit our world, the
-  build names the world's sysroot with `--libc`, as kwtty's build uses the
-  world's compiler; if `std.Io` fails, the fix belongs in Zig's FreeBSD
-  backend and the port waits on it.
+  that job. `scripts/mkdistro.sh` builds our binary in the unkernel build
+  container (the FreeBSD package is Zig 0.17, which wland does not build
+  with) with `-Dtarget=aarch64-freebsd -Dhttp=false -Dsession=false
+  -Doptimize=ReleaseSmall` and installs `/usr/libexec/wlandr`, dynamically
+  linked to the image's libc and libthr. `-Daf-vsock=N` names the kernel's
+  vsock family (default 45, ours).
+  *Settled (W1b):* the stubs fit, no `--libc` sysroot is needed: the
+  relay and its unit tests, built in the container, run on the build host
+  (16-CURRENT/amd64), and `std.Io`'s threads, sleeps and files work there
+  (`scripts/test-wland-freebsd.sh`). *Provisional (W1d):* that the
+  aarch64 build runs in the guest under kwemu; if it does not, the fault
+  is the guest's (kwemu or the world), as the same source runs natively.
 - **Estimate.** About 5 working days until `foot` draws from our guest
   (the layer and its Linux half 1, the FreeBSD half with the pipe writer
   and the X launcher 2, tests on the build host and the first runs under

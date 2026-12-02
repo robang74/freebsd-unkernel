@@ -416,26 +416,41 @@
 
 ## Graphics (PLAN.md section 3.13)
 
-- [Medium] `wland/server/src/os/freebsd.zig` (the fork) `AF_VSOCK` 45 is
-  this kernel's number, not FreeBSD's; a generic FreeBSD `wlandr` would
-  carry it. Ask upstream whether `--link vsock` on FreeBSD should be a
-  build option until FreeBSD has a vsock family of its own.
-- [Medium] `wland/server/src/os/freebsd.zig` (W1b) the libc wrappers must
-  fold errno into the returned usize themselves (`-errno` on -1), so
-  `errno(rc)` stays stateless; and the SIGBUS handler in `shm.zig`, which
-  calls `os.mmap`, must save and restore errno once that is libc.
-- [Medium] `wland/server/src/shm.zig` the SIGBUS guard reaches the OS
-  through `std.posix` (`sigaction`, `SIG` as an enum) and reads
-  `info.fields.sigfault.addr`, Linux's `siginfo_t`; FreeBSD's has `addr`
-  at the top. Move the fault address read into the layer (W1b).
-- [Medium] `wland/server/src/os.zig` nothing checks that every layer
-  offers every name `os/linux.zig` does: Zig analyses lazily, so a name
-  used only in a test or a rare option fails late. With `os/freebsd.zig`,
-  add a test that walks `os/linux.zig`'s decls and asserts `@hasDecl` on
-  the other layer (W1b).
-- [Low] `wland/server/src` tests that FreeBSD lacks as written:
-  `harness.zig` readlinks `/proc/self/fd`, `pipe_writer.zig` opens
-  `/dev/ptmx`; W1b runs `zig build test` on the build host and adapts them.
+- [Medium] `wland/server/src/os/freebsd.zig` (the fork) `AF_VSOCK` is a
+  build option (`-Daf-vsock`, default 45, this kernel's number, not
+  FreeBSD's), so a generic FreeBSD `wlandr` carries ours. Ask upstream
+  whether the default should be none until FreeBSD has a vsock family.
+- [Low] `wland/server/src/os/linux.zig` W1b moved five Linux calls
+  (`writeNoWait`, `isPipe`, `setParentDeathSignal`, `pidAlive`,
+  `faultAddr`) into the layer: the full Linux release binaries stay byte
+  for byte, the ReleaseSmall `wlandr-link-linux-*` ones differ in code
+  placement (x64 24 bytes longer). Tell upstream in the layer's PR.
+- [Medium] `wland/test/fixture` (W1c) `wland-fixture` makes Linux system
+  calls directly and dies of SIGSYS on FreeBSD; the FreeBSD smoke
+  (`scripts/test-wland-freebsd.sh`) uses `nc` as its app until the
+  fixture goes through a layer of its own.
+- [Medium] `wland/server/src/harness.zig` `expectMemfds` checks nothing
+  on FreeBSD: `F_KINFO` gives a memfd (SHM_ANON) no path, so the relay
+  tests' fd-leak counts are Linux-only. Count fds whose fstat `st_dev`
+  and `st_ino` match the test's own memfd, on both OSes.
+- [Medium] `wland/server/src/os/freebsd.zig` `isPipe` accepts a named
+  FIFO, whose fstat and close go to its filesystem: a client serving a
+  FIFO from a FUSE mount it controls can block the link thread
+  (`Writer.start`'s check, the parked fd's close). Accept anonymous pipes
+  only (`st_dev` equal to a pipe the layer made itself).
+- [Medium] `wland/server/src/os/freebsd.zig` `writeNoWait` (POLLOUT, then
+  at most PIPE_BUF) can still sleep when the receiver keeps a blocking dup
+  of the write end and fills the pipe between the poll and the write; the
+  writer thread then hangs and its deadlines with it. FreeBSD has no
+  per-call RWF_NOWAIT; look for a kernel-side answer (a non-blocking
+  write flag, or the pipe writer moving to a descriptor of its own).
+- [Low] `wland/server/src/main.zig` on FreeBSD `wlandr --help` still
+  describes `--dmabuf` and `--buffers procfd`, which this build refuses;
+  `--version` lists neither.
+- [Low] `wland/server/src/os/freebsd.zig` `writeNoWait` writes at most
+  `PIPE_BUF` (512) bytes per poll, so a large clipboard payload costs two
+  system calls per 512 bytes; a FIONSPACE-style query of the pipe's room
+  would batch it, if FreeBSD pipes answer one.
 - [Medium] `web/src/wayland.ts` wland's keyboard layout is fixed to US,
   and wland has not run in Safari (its README, Known limits). Check the
   Display tab on a Mac and an iPad once W2a lands; say so on the page if

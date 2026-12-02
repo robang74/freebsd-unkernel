@@ -33,7 +33,7 @@ OUT=/Volumes/Optaine/fbsd-unkernel/distro
 LOG=/Volumes/Optaine/fbsd-unkernel/logs/mkdistro.log
 # The relay's commit in the wland fork; the pin moves when the relay should.
 WLAND=${WLAND:-$TOP/wland}
-WLAND_REV=${WLAND_REV:-08edb1c5fb766f3f673b434caaddfee5b36089e6}
+WLAND_REV=${WLAND_REV:-4b800811ffd6760a2295b052c520019c4795570d}
 mkdir -p "$OUT" "$(dirname "$LOG")"
 
 # The relay, from the commit (not the working tree), for the guest:

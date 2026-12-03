@@ -12,8 +12,12 @@
 //     and foot opens a window in the Display tab;
 //   * the image is read lazily (a small part of it served), with no
 //     preflight;
-//   * Pause and a reload resume it; a load of Minimal (the default) does
-//     not resume that session and boots cold, with the data disk kept;
+//   * Pause and a reload resume it, and so does a reload without
+//     ?distro=: a visitor who never chose an image follows the saved
+//     session, and a Reboot in that tab stays on it;
+//   * Settings' Minimal radio boots Minimal cold, with the data disk kept;
+//     with Minimal chosen, a session paused on ?distro=desktop is not
+//     resumed by a plain load, which says why;
 //   * Settings' Desktop radio boots it again; an unknown ?distro= boots
 //     Minimal with a warning.
 //   node tests/desktop-browser.mjs URL SHOTS-PREFIX IMAGE PORT NAME
@@ -152,17 +156,49 @@ try {
 	await expectGuest("kw-distro after resume", "cat /usr/lib/kw-distro", /^0 desktop$/);
 	ok(`desktop resume (${st})`);
 
+	// No image chosen: the plain URL follows the saved session.
 	await page.click("#suspend");
 	await waitStatus(/^Paused/, 60_000);
-	st = await boot(url, "minimal after a desktop session");
-	if (!/booted in/.test(st) || !/not resumed: .*Desktop/.test(await klog()) || await page.evaluate(() => globalThis.__meta()))
-		throw new Error(`${st} | ${(await klog()).split("\n").filter((l) => l.startsWith("[page]")).join(" | ")}`);
+	st = await boot(url, "plain load of a desktop session");
+	if (!/^Resumed in/.test(st))
+		throw new Error(`not resumed: ${st} | ${(await klog()).split("\n").filter((l) => l.startsWith("[page]")).join(" | ")}`);
+	await expectGuest("kw-distro after a plain load", "cat /usr/lib/kw-distro", /^0 desktop$/);
+	ok(`plain load resumes desktop (${st})`);
+	// A boot that does not read the session (Reboot after the guest's
+	// reboot) stays on the image this tab followed.
+	await page.click("#reboot");
+	await waitStatus(/^Kernel exited/, 120_000);
+	await page.click("#reboot");
+	await waitStatus(/booted in/);
+	await expectGuest("kw-distro after Reboot", "cat /usr/lib/kw-distro", /^0 desktop$/);
+	ok("reboot stays on desktop");
+
+	// An explicit choice wins: Minimal from Settings boots cold.
+	await page.click("#settings-open");
+	if (!await page.isChecked("#opt-distro-desktop"))
+		throw new Error("Settings: Desktop is not shown as the running image");
+	await page.check("#opt-distro-minimal");
+	await page.click("#settings-apply");
+	await waitStatus(/^(?![\s\S]*booted in)/, 60_000);
+	await waitStatus(/booted in/);
 	await expectGuest("kw-distro", "cat /usr/lib/kw-distro", /^0 minimal$/);
 	// Each image has its own /root (kwdata): Desktop's is in its upper.
 	await expectGuest("data disk kept", "cat /data/distros/desktop/root/distro-mark; test ! -e /root/distro-mark && echo apart",
 	    /^0 kept-on-desktop\napart$/);
 	await expectGuest("no foot on minimal", "pkg -N info foot 2>&1; command -v foot || echo nofoot", /nofoot/);
 	ok("minimal boots cold, data disk kept");
+
+	// With Minimal chosen, a session paused on ?distro=desktop is dropped
+	// by a plain load, with the reason.
+	await boot(desktop, "desktop cold boot over a minimal setting");
+	await expectGuest("kw-distro", "cat /usr/lib/kw-distro", /^0 desktop$/);
+	await page.click("#suspend");
+	await waitStatus(/^Paused/, 60_000);
+	st = await boot(url, "minimal setting after a desktop session");
+	if (!/booted in/.test(st) || !/not resumed: .*Desktop/.test(await klog()) || await page.evaluate(() => globalThis.__meta()))
+		throw new Error(`${st} | ${(await klog()).split("\n").filter((l) => l.startsWith("[page]")).join(" | ")}`);
+	await expectGuest("kw-distro", "cat /usr/lib/kw-distro", /^0 minimal$/);
+	ok("minimal setting drops a desktop session");
 
 	await page.click("#settings-open");
 	if (!await page.isChecked("#opt-distro-minimal") || await page.isDisabled("#opt-distro-desktop"))

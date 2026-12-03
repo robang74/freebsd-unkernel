@@ -41,6 +41,23 @@ const files: Record<string, string> = {
 };
 const INSTANT = process.env.FBSD_INSTANT;
 const DISTROS = process.env.FBSD_DISTROS;
+// The one origin, besides the page's, the page takes a root image from
+// (src/distro.ts imageUrl()): FBSD_IMAGE_STORE, the Blob store's public
+// base URL (deploy-pages.sh sets it from scripts/local.env's BLOB_BASE_URL;
+// the store's token never reaches the page) or the dev server test's
+// second origin. Unset, images come from beside the page only. https, but
+// for a loopback origin (the test's).
+function imageStore(v: string | undefined): string {
+	if (!v)
+		return "";
+	const u = new URL(v);
+	const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(u.hostname);
+	if ((u.protocol !== "https:" && !(u.protocol === "http:" && loopback)) || u.username || u.password ||
+	    u.pathname !== "/" || u.search || u.hash || v.replace(/\/$/, "") !== u.origin)
+		throw new Error(`FBSD_IMAGE_STORE is not an https origin: ${v}`);
+	return u.origin;
+}
+const IMAGE_STORE = imageStore(process.env.FBSD_IMAGE_STORE);
 // unkernel's GL renderer (virglrenderer for WebGL2: virgl.mjs and
 // virgl.wasm), for GPU acceleration, and guest Vulkan's translator
 // (kwvk-naga.wasm), for Vulkan (main.ts), from scripts/mkvirgl.sh: served
@@ -198,6 +215,7 @@ const isolation = { "cross-origin-opener-policy": "same-origin", "cross-origin-e
 
 export default defineConfig({
 	base: "./",
+	define: { __IMAGE_STORE__: JSON.stringify(IMAGE_STORE) },
 	plugins: [images()],
 	resolve: {
 		alias: [

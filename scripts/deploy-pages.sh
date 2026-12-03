@@ -44,7 +44,9 @@
 # minimal image's id). build.json lists both images in `distros` (name,
 # url, size, sha256, image id); the page cannot read the size from Blob's
 # responses. The token stays in scripts/local.env: publish.ts reads it
-# from there. The desktop image's packages (GPL ones among them) are
+# from there. The page takes an off-site image from that store only: the
+# build fixes its BLOB_BASE_URL in the page (FBSD_IMAGE_STORE,
+# web/vite.config.ts). The desktop image's packages (GPL ones among them) are
 # FreeBSD's official packages, whose source is the public ports tree and
 # its distfiles; our libdrm's is distro/patches/libdrm and
 # scripts/mklibdrm.sh over the port's distfile.
@@ -158,6 +160,17 @@ PKGPUB=$TOP/distro/usr/share/keys/unkernel/pkg.pub
 grep -qF "url: \"https://$PAGES_DOMAIN/pkg/\${ABI}\"," "$TOP/distro/etc/pkg/unkernel.conf" ||
     die "distro/etc/pkg/unkernel.conf does not name https://$PAGES_DOMAIN/pkg/: guests would not find our libdrm"
 
+# The store the page takes the desktop image from: its public base URL,
+# read and checked by deploy/blob/env.ts as publish.ts reads it (the token
+# stays unread).
+store=
+if [ "$DESKTOP" = 1 ]; then
+	store=$(node --input-type=module -e \
+	    'const { store } = await import(process.argv[1]); console.log(store().base);' \
+	    "$TOP/deploy/blob/env.ts") || die "no Blob store in scripts/local.env"
+fi
+export FBSD_IMAGE_STORE=$store
+
 cd "$TOP/web"
 [ -d node_modules ] || npm install
 rm -rf dist
@@ -208,8 +221,8 @@ if [ "$DESKTOP" = 1 ]; then
 $out
 EOF
 	case $durl in
-	https://*.public.blob.vercel-storage.com/"$dname") ;;
-	*) die "deploy/blob/publish.ts printed a bad URL" ;;
+	"$store/$dname") ;;
+	*) die "deploy/blob/publish.ts printed a URL outside $store" ;;
 	esac
 	[ "$usize" = "$dsize" ] && [ "$usum" = "$dsum" ] ||
 	    die "$DIMG changed during the deploy"

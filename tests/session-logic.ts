@@ -122,29 +122,36 @@ await check("resume plan", () => {
 
 await check("distros", () => {
 	const site = new URL("https://freebsd.example.org/x/index.html");
-	const blob = "https://abc123.public.blob.vercel-storage.com/desktop-0123456789abcdef.uzip";
-	assert.equal(imageUrl("minimal-0123.uzip", site)?.href, "https://freebsd.example.org/x/minimal-0123.uzip");
-	assert.equal(imageUrl(blob, site)?.href, blob);
+	const store = "https://abc123.public.blob.vercel-storage.com";
+	const blob = `${store}/desktop-0123456789abcdef.uzip`;
+	assert.equal(imageUrl("minimal-0123.uzip", site, store)?.href, "https://freebsd.example.org/x/minimal-0123.uzip");
+	assert.equal(imageUrl(blob, site, store)?.href, blob);
+	// Off-site, only the deploy's own store (fixed at build time).
 	for (const bad of ["http://abc123.public.blob.vercel-storage.com/d.uzip", "https://evil.example/d.uzip",
-	    "https://abc.public.blob.vercel-storage.com.evil.example/d.uzip", `${blob}?x=1`, "https://u@abc.public.blob.vercel-storage.com/d.uzip",
-	    "https://abc.public.blob.vercel-storage.com:444/d.uzip", "https://abc.public.blob.vercel-storage.com/a/d.uzip",
+	    "https://other99.public.blob.vercel-storage.com/d.uzip",
+	    "https://abc123.public.blob.vercel-storage.com.evil.example/d.uzip", `${blob}?x=1`, "https://u@abc123.public.blob.vercel-storage.com/d.uzip",
+	    "https://abc123.public.blob.vercel-storage.com:444/d.uzip", "https://abc123.public.blob.vercel-storage.com/a/d.uzip",
 	    "../minimal.uzip", "javascript:alert(1)", "http://127.0.0.1:5298/d.uzip", 42])
-		assert.equal(imageUrl(bad, site), null, String(bad));
-	// A development server's test serves the image from another loopback origin.
-	assert.equal(imageUrl("http://127.0.0.1:5298/d.uzip", new URL("http://localhost:5297/"))?.port, "5298");
+		assert.equal(imageUrl(bad, site, store), null, String(bad));
+	// A build without a store takes images beside the page only.
+	assert.equal(imageUrl(blob, site, ""), null);
+	assert.equal(imageUrl("minimal-0123.uzip", site, "")?.pathname, "/x/minimal-0123.uzip");
+	// A development server's test pins its second local origin the same way.
+	assert.equal(imageUrl("http://127.0.0.1:5298/d.uzip", new URL("http://localhost:5297/"), "http://127.0.0.1:5298")?.port, "5298");
+	assert.equal(imageUrl("http://127.0.0.1:5299/d.uzip", new URL("http://localhost:5297/"), "http://127.0.0.1:5298"), null);
 	const b = { files: { kernel: "k.wasm", root: "minimal-old.uzip" }, distros: [
 		{ name: "minimal", url: "minimal-new.uzip", size: 5, sha256: "a".repeat(64), image: "minimal-1" },
 		{ name: "desktop", url: blob, size: 7, sha256: "b".repeat(64), image: "desktop-1" },
 		{ name: "other", url: "o.uzip", size: 1 }] };
-	const have = distroImages(b, site);
+	const have = distroImages(b, site, store);
 	assert.deepEqual([...have.keys()], ["minimal", "desktop"]);
 	assert.equal(have.get("desktop")?.size, 7);
 	// An older deploy: Minimal only, under files.root, its size not known.
-	const old = distroImages({ files: b.files }, site);
+	const old = distroImages({ files: b.files }, site, store);
 	assert.deepEqual([...old.keys()], ["minimal"]);
 	assert.equal(old.get("minimal")?.url.pathname, "/x/minimal-old.uzip");
 	assert.equal(old.get("minimal")?.size, undefined);
-	assert.deepEqual(distroImages({ ...b, distros: [{ ...b.distros[1], url: "https://evil.example/d.uzip" }] }, site).has("desktop"), false);
+	assert.deepEqual(distroImages({ ...b, distros: [{ ...b.distros[1], url: "https://evil.example/d.uzip" }] }, site, store).has("desktop"), false);
 	assert.deepEqual(chooseDistro(null, "minimal", have), { name: "minimal", warn: null });
 	assert.deepEqual(chooseDistro(null, "desktop", have), { name: "desktop", warn: null });
 	assert.deepEqual(chooseDistro("desktop", "minimal", have), { name: "desktop", warn: null });
@@ -152,9 +159,20 @@ await check("distros", () => {
 	assert.equal(chooseDistro("nosuch", "desktop", have).name, "minimal");
 	// Not echoed unless plain (the note goes to the console).
 	assert.equal(chooseDistro("\x1b[2J", "minimal", have).warn, "unknown distro: booting Minimal");
-	assert.equal(imageUrl(`${blob}?`, site), null);
+	assert.equal(imageUrl(`${blob}?`, site, store), null);
 	assert.deepEqual(chooseDistro(null, "desktop", old).name, "minimal");
 	assert.match(chooseDistro("desktop", "minimal", old).warn ?? "", /not on this site/);
+	// A setting the visitor never chose (null) follows the saved session, as
+	// GPU acceleration does; a choice or ?distro= wins over it.
+	assert.deepEqual(chooseDistro(null, null, have), { name: "minimal", warn: null });
+	assert.deepEqual(chooseDistro(null, null, have, "desktop"), { name: "desktop", warn: null });
+	assert.deepEqual(chooseDistro(null, null, have, "minimal"), { name: "minimal", warn: null });
+	assert.deepEqual(chooseDistro(null, null, have, "nosuch"), { name: "minimal", warn: null });
+	assert.deepEqual(chooseDistro(null, "minimal", have, "desktop"), { name: "minimal", warn: null });
+	assert.deepEqual(chooseDistro("minimal", null, have, "desktop"), { name: "minimal", warn: null });
+	assert.deepEqual(chooseDistro("desktop", "minimal", have, "minimal"), { name: "desktop", warn: null });
+	assert.match(chooseDistro(null, null, old, "desktop").warn ?? "", /Desktop is not on this site/);
+	assert.equal(chooseDistro(null, null, old, "desktop").name, "minimal");
 });
 
 await check("screen tail", () => {

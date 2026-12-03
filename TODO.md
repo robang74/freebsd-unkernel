@@ -5,13 +5,7 @@
 - [Medium] `web/src/distro.ts` the Desktop image's blocks are not checked
   against anything: a per-chunk SHA-256 list (about 100 KB for 780 MB in
   256 KiB chunks, same-origin, named in build.json) checked by HttpBase as
-  chunks arrive would make integrity hold by construction; and
-  `imageUrl()` accepts any Vercel public store, not this deploy's (pin the
-  store id at build time).
-- [Medium] `web/src/main.ts` a session paused on `?distro=desktop` by a
-  user whose setting is Minimal is deleted by the next load without the
-  parameter (GPU instead follows the saved session when never set). Decide
-  whether the image should follow the saved session the same way.
+  chunks arrive would make integrity hold by construction.
 - [Medium] `unkernel/js/core/block.ts` HttpBase `size`: a caller's size at
   or over the chunk size is not proved at open (only "at least a chunk");
   a too-small size truncates the disk silently. A one-byte read of

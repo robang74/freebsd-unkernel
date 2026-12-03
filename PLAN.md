@@ -2121,25 +2121,33 @@ FreeBSD forces it.
   load and a Distro pair of radios in Settings (`#opt-distro-<name>`),
   saved with the other settings and applied at the next boot; an unknown
   name, or an image the site does not have, boots `minimal` with a warning
-  line. The images come from `build.json`'s `distros` (`web/src/distro.ts`):
-  a URL is accepted only as a file beside the page or an https file on
-  Vercel Blob (`*.public.blob.vercel-storage.com`; from a loopback page, a
-  loopback origin too, for `scripts/test-desktop-browser.sh`), and its
-  size goes to the disk (unkernel's `HttpBaseOptions.size`), since Blob
-  does not let the page read Content-Range. A site without the list offers
-  Minimal only. Trust: `build.json` is the site's own; the image is read
-  lazily and no block is checked against its SHA-256 (a per-chunk hash
-  list would do it, TODO.md); its content-hashed name, which the deploy
-  never overwrites or deletes, on Blob's TLS endpoint (and whoever holds
-  the store's token) is what holds it to the deploy's bytes, and the
-  image runs as root over the whole data disk. The note under each radio gives its size and says that
+  line. Until the visitor chooses an image (no `?distro=`, no choice in
+  Settings) the image follows the saved session, as GPU acceleration does
+  (section 3.13): a session paused on `?distro=desktop` resumes on a plain
+  load, and with no session the image is Minimal. The images come from
+  `build.json`'s `distros` (`web/src/distro.ts`): a URL is accepted only
+  as a file beside the page or a file at the top of this deploy's Blob
+  store, whose origin the build fixes in the page (`FBSD_IMAGE_STORE`,
+  from `BLOB_BASE_URL` in `scripts/local.env`; the store's token never
+  reaches the page; `scripts/test-desktop-browser.sh` names its second
+  local origin the same way), so a `build.json` naming any other store
+  boots Minimal; and its size goes to the disk (unkernel's
+  `HttpBaseOptions.size`), since Blob does not let the page read
+  Content-Range. A site without the list offers Minimal only. Trust:
+  `build.json` is the site's own; the image is read lazily and no block is
+  checked against its SHA-256 (a per-chunk hash list would do it,
+  TODO.md); its content-hashed name, which the deploy never overwrites or
+  deletes, on Blob's TLS endpoint (and whoever holds the store's token) is
+  what holds it to the deploy's bytes, and the image runs as root over the
+  whole data disk. The note under each radio gives its size and says that
   Desktop is fetched only as programs read it, boots cold and keeps its
   changes apart (`/data/distros/desktop`) on the same data disk. A saved
   session records its image (`web/src/session.ts`), so a session saved on
-  the other image is not resumed and the boot is cold, as for the memory,
-  network and GPU. Instant boot stays minimal-only (`instantFits()`): it
-  applies only to a data disk that does not exist yet, and a visitor who
-  picks Desktop nearly always has one from the default boot.
+  the other image than the one a choice or `?distro=` boots is not resumed
+  and the boot is cold, as for the memory, network and GPU. Instant boot
+  stays minimal-only (`instantFits()`): it applies only to a data disk
+  that does not exist yet, and a visitor who picks Desktop nearly always
+  has one from the default boot.
 - **Layout.** The writable layer of section 3.5: `/etc`, `/usr/local` and
   `/var` are unions over the image, so the packages baked into
   `/usr/local` and their database in `/var/db/pkg` show through, and the

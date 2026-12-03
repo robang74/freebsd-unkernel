@@ -5,7 +5,8 @@
 # The Desktop image on the page (tests/desktop-browser.mjs): the dev
 # server's build.json lists both images (FBSD_DISTROS), the desktop one on
 # a second origin that answers as Vercel Blob does, and headless Chromium
-# boots it, opens foot, resumes it and goes back to Minimal.
+# boots it, opens foot, resumes it (a plain reload too) and goes back to
+# Minimal.
 # Needs the kernel (scripts/kboot.sh), distro/minimal.uzip and
 # distro/desktop.uzip with their .id files (scripts/mkdistro.sh desktop),
 # and playwright-core in $W/pw.
@@ -39,7 +40,9 @@ cat > "$DISTROS" <<JSON
  {"name":"desktop","url":"http://127.0.0.1:$BLOB_PORT/$DNAME","size":$(stat -f %z "$D/desktop.uzip"),"sha256":"$DSUM","image":"$DID"}]
 JSON
 
-FBSD_DISTROS=$DISTROS "$TOP/scripts/web.sh" --port "$PORT" --strictPort > "$W/logs/test-desktop-browser-web.log" 2>&1 &
+# The page takes an off-site image from FBSD_IMAGE_STORE only: here the
+# second origin, as a deploy's is its Blob store.
+FBSD_DISTROS=$DISTROS FBSD_IMAGE_STORE=http://127.0.0.1:$BLOB_PORT "$TOP/scripts/web.sh" --port "$PORT" --strictPort > "$W/logs/test-desktop-browser-web.log" 2>&1 &
 WEB=$!
 stop() { kill $WEB 2>/dev/null || true; pkill -P $WEB 2>/dev/null || true; }
 trap stop EXIT
@@ -56,7 +59,9 @@ PW=$PW timeout 3600 node "$TOP/tests/desktop-browser.mjs" \
 fail=0
 for want in 'desktop boot ok' 'pkg info foot ok' 'foot window (' \
     'lazy reads, no preflight ok' 'desktop resume (' \
-    'minimal boots cold, data disk kept ok' 'settings desktop ok' \
+    'plain load resumes desktop (' 'reboot stays on desktop ok' \
+    'minimal boots cold, data disk kept ok' \
+    'minimal setting drops a desktop session ok' 'settings desktop ok' \
     'unknown distro boots minimal ok' 'desktop-browser: PASS'; do
 	if ! grep -aqF -- "$want" "$LOG"; then
 		echo "FAIL: missing: $want"

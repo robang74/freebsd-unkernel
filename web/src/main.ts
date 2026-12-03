@@ -65,13 +65,16 @@ const buildInfo: Promise<BuildInfo | null> = fetch(new URL("build.json", locatio
 // The renderer is in a directory named by its content hash (virgl.mjs
 // loads virgl.wasm from beside itself).
 // The root images, Minimal and (on a deploy that has it) Desktop: distro.ts.
+// An off-site one only from this deploy's store, fixed at build time
+// (web/vite.config.ts).
+declare const __IMAGE_STORE__: string;
 async function images(): Promise<{ kernel: URL; distros: Map<DistroName, DistroImage>; renderer: URL; vkShader: URL }> {
 	const b = await buildInfo;
 	const f = b?.files;
 	const gl = plainName(f?.gl);
 	return {
 		kernel: new URL(plainName(f?.kernel) ?? "kernel.wasm", location.href),
-		distros: distroImages(b, new URL(location.href)),
+		distros: distroImages(b, new URL(location.href), __IMAGE_STORE__),
 		renderer: new URL(gl ? `${gl}/virgl.mjs` : "virgl.mjs", location.href),
 		vkShader: new URL(gl ? `${gl}/kwvk-naga.wasm` : "kwvk-naga.wasm", location.href),
 	};
@@ -84,13 +87,14 @@ async function images(): Promise<{ kernel: URL; distros: Map<DistroName, DistroI
 // or on.
 // index.html reads the theme before the page draws. autoSuspend is null
 // until the user sets the switch: the device's default (autosuspend.ts);
-// gpu too: the saved session's, else GPU_DEFAULT (session.ts gpuOn()).
-interface Settings { distro: DistroName; mem: number; net: boolean; gpu: boolean | null; vk: boolean; keep: boolean; theme: ThemeChoice; autoSuspend: boolean | null; askLeave: boolean }
+// gpu too: the saved session's, else GPU_DEFAULT (session.ts gpuOn()); and
+// distro: the saved session's, else DISTRO_DEFAULT (distro.ts chooseDistro()).
+interface Settings { distro: DistroName | null; mem: number; net: boolean; gpu: boolean | null; vk: boolean; keep: boolean; theme: ThemeChoice; autoSuspend: boolean | null; askLeave: boolean }
 const SETTINGS_KEY = "fbsd-unkernel-settings";
 const MEMORY_CHOICES = [512, 1024, 2048, 3072];
 const MOBILE = isMobile();
 function loadSettings(): Settings {
-	const d: Settings = { distro: DISTRO_DEFAULT, mem: 1024, net: true, gpu: null, vk: true, keep: true, theme: "system", autoSuspend: null, askLeave: true };
+	const d: Settings = { distro: null, mem: 1024, net: true, gpu: null, vk: true, keep: true, theme: "system", autoSuspend: null, askLeave: true };
 	try {
 		const s = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}") as Partial<Settings> & { auto?: unknown };
 		return {
@@ -186,6 +190,12 @@ let up = false;
 // The running kernel has the data disk, the network, and the GPU.
 let bootOwned = false;
 let bootDistro: DistroName = DISTRO_DEFAULT;
+// What this tab's last boot picked, for a boot that does not read the saved
+// session (a retry, Reboot, Reset, Settings): an image or GPU setting the
+// visitor never chose keeps following it (distro.ts chooseDistro(),
+// session.ts gpuOn()).
+let followDistro: DistroName | undefined;
+let followGpu: boolean | undefined;
 let bootNet = false;
 let bootGpu = GPU_DEFAULT;
 // Worth keeping when the tab is hidden: typed into since it booted, or resumed.
@@ -358,12 +368,6 @@ async function boot(resume = false, note = "") {
 	const t0 = performance.now();
 	const { kernel, distros, renderer, vkShader } = await images();
 	siteDistros = distros;
-	const pick = chooseDistro(DISTRO_PARAM, settings.distro, distros);
-	if (pick.warn)
-		pageNote(pick.warn);
-	const distro = pick.name;
-	const rootImage = distros.get(distro)!;
-	const root = rootImage.url;
 	const had = diskOwned;
 	const owned = settings.keep && await ownDataDisk();
 	const net = settings.net && !NET_OFF;
@@ -374,7 +378,15 @@ async function boot(resume = false, note = "") {
 	let meta: SessionMeta | null = null;
 	let snap: KernelSnapshot | null = null;
 	const saved = diskOwned && resume ? await sessionInfo().catch(() => null) : null;
-	const gpu = gpuOn(settings.gpu, GPU_PARAM, GPU_WHY, saved?.gpu);
+	const pick = chooseDistro(DISTRO_PARAM, settings.distro, distros, saved?.distro ?? followDistro);
+	if (pick.warn)
+		pageNote(pick.warn);
+	const distro = pick.name;
+	followDistro = distro;
+	const rootImage = distros.get(distro)!;
+	const root = rootImage.url;
+	const gpu = gpuOn(settings.gpu, GPU_PARAM, GPU_WHY, saved?.gpu ?? followGpu);
+	followGpu = gpu;
 	if (diskOwned) {
 		const plan = resumePlan(saved, { owned, distro, memoryMiB: settings.mem, net, gpu });
 		if (plan.resume) {
@@ -1072,8 +1084,7 @@ if (VK_WHY) {
 }
 const setKeep = $("set-keep") as HTMLInputElement;
 const optDistro = (n: DistroName) => $(`opt-distro-${n}`) as HTMLInputElement;
-const distroSetting = (): DistroName => optDistro("desktop").disabled ? settings.distro :
-    optDistro("desktop").checked ? "desktop" : "minimal";
+const distroShown = (): DistroName => optDistro("desktop").checked ? "desktop" : "minimal";
 const setThemeSel = $("set-theme") as HTMLSelectElement;
 const setAuto = $("set-auto") as HTMLInputElement;
 const setAskLeave = $("set-askleave") as HTMLInputElement;
@@ -1097,16 +1108,20 @@ setAskLeave.addEventListener("change", () => {
 });
 // The GPU switch as the dialog opened, and what Apply keeps: the box as
 // applied, but a setting not set yet (null) stays so while the box shows
-// GPU_DEFAULT unchanged, so it follows the default.
+// GPU_DEFAULT unchanged, so it follows the default. The image radio as the
+// dialog opened: Apply keeps the setting (null too) unless it was changed.
 let gpuShown = false;
 const gpuSetting = () => GPU_WHY ? settings.gpu :
     settings.gpu === null && setGpu.checked === gpuShown && setGpu.checked === GPU_DEFAULT ? null : setGpu.checked;
+let distroOpened: DistroName = DISTRO_DEFAULT;
+const distroSetting = (): DistroName | null => distroShown() === distroOpened ? settings.distro : distroShown();
 $("settings-open").addEventListener("click", () => {
 	setThemeSel.value = settings.theme;
 	// A site without the Desktop image offers Minimal only.
 	optDistro("desktop").disabled = !siteDistros?.has("desktop");
 	$("opt-distro-desktop-row").hidden = optDistro("desktop").disabled;
 	optDistro(bootDistro).checked = true;
+	distroOpened = bootDistro;
 	setMem.value = String(settings.mem);
 	setNet.checked = settings.net;
 	setGpu.checked = (settings.gpu ?? bootGpu) && !GPU_WHY;
@@ -1130,7 +1145,7 @@ settingsDialog.addEventListener("close", async () => {
 		return;
 	}
 	// The boot deletes a saved session (a suspended one too).
-	if (DISTRO_PARAM !== null && distroSetting() !== bootDistro) {
+	if (DISTRO_PARAM !== null && distroShown() !== bootDistro) {
 		DISTRO_PARAM = null;
 		const u = new URL(location.href);
 		u.searchParams.delete("distro");

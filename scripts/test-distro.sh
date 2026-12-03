@@ -14,8 +14,9 @@
 # /root/keep-old on it; the one in use was made with the image of commit
 # e71699d): boot 1 sees its files and package through the
 # unions and adds a package (indexinfo, served with pkg from
-# pkgcache/repo.tar by the host), boot 2 sees it kept, and two image
-# changes (the recorded id and package list edited on the disk) check that
+# pkgcache/repo.tar by the host) and one with a new directory, boot 2 sees
+# them kept, and two image changes (the recorded id and package list
+# edited on the disk) check that
 # a changed database is kept with a note (boot 3, console and motd) and an
 # unchanged one is dropped for the image's (boot 4).
 # Passes if every expected line appears, rc reports no failures and the
@@ -109,6 +110,11 @@ U="http://10.0.2.2:$PORT"
 PS=/usr/local/sbin/pkg-static
 ST=/data/distros/minimal
 ADD="env ASSUME_ALWAYS_YES=yes IGNORE_OSVERSION=yes $PS add"
+# A package (made in the guest) whose directory is new to /usr/local and
+# precedes its file's in the archive: pkg extracts the file into a
+# temporary directory and renames that over the directory it made, a
+# rename over an empty directory of the union's upper.
+KWT="mkdir -p /tmp/kwt/usr/local/share/kwt && echo x > /tmp/kwt/usr/local/share/kwt/f && printf 'name: kwt\\nversion: \"1\"\\norigin: test/kwt\\ncomment: \"test\"\\ndesc: \"test\"\\nmaintainer: \"test@example.org\"\\nwww: \"https://example.org\"\\nprefix: /usr/local\\n' > /tmp/kwt.m && printf '@dir share/kwt\\nshare/kwt/f\\n' > /tmp/kwt.p && $PS create -M /tmp/kwt.m -r /tmp/kwt -p /tmp/kwt.p -o /tmp && $ADD /tmp/kwt-1.pkg; echo dir-add-rc=\$? \$(cat /usr/local/share/kwt/f)"
 
 if [ "${1:-}" = --old-disk ]; then
 	mkfile -n 1g "$DATA"
@@ -130,8 +136,8 @@ feed | KB_NET=1 timeout 1000 "$TOP/scripts/kboot.sh" --timeout 980 \
 rm -f "$DATA"
 cp "$OLD" "$DATA"
 chmod 644 "$DATA"
-boot 1 "mount | grep unionfs | sed 's/^/mnt: /'; echo keep-old=\$(cat /root/keep-old); echo old-pkg=\$($PS query %n pkg); echo lower=\$(head -n 1 $ST/lower); ls -ld /data | sed 's/^/data: /'; fetch -qo /tmp/i.pkg $U/indexinfo.pkg && $ADD /tmp/i.pkg > /dev/null; echo add-rc=\$?"
-boot 2 "echo kept=\$($PS query %n indexinfo) \$(ls /usr/local/bin/indexinfo); printf 'minimal-old\\npkg-2.9.0\\n' > $ST/lower"
+boot 1 "mount | grep unionfs | sed 's/^/mnt: /'; echo keep-old=\$(cat /root/keep-old); echo old-pkg=\$($PS query %n pkg); echo lower=\$(head -n 1 $ST/lower); ls -ld /data | sed 's/^/data: /'; fetch -qo /tmp/i.pkg $U/indexinfo.pkg && $ADD /tmp/i.pkg > /dev/null; echo add-rc=\$?; $KWT"
+boot 2 "echo kept=\$($PS query %n indexinfo) \$(ls /usr/local/bin/indexinfo) \$(cat /usr/local/share/kwt/f); printf 'minimal-old\\npkg-2.9.0\\n' > $ST/lower"
 boot 3 "echo still=\$($PS query %n indexinfo); echo motd-note=\$(grep -c 'pkg upgrade' /var/run/motd); ls /var/db/kwdata.notice 2>&1 | sed 's/^/notice: /'; { echo minimal-old; $PS query %n-%v | sort; } > $ST/lower"
 boot 4 "echo left=\$($PS query %n-%v | wc -l | tr -d ' '); echo history=\$(wc -l < $ST/history | tr -d ' '); echo motd-note=\$(grep -c 'pkg upgrade' /var/run/motd)"
 
@@ -169,9 +175,10 @@ check 1 '^keep-old=old'
 check 1 '^old-pkg=pkg'
 check 1 '^lower=minimal-[0-9a-f]\{16\}'
 check 1 '^add-rc=0'
+check 1 '^dir-add-rc=0 x'
 check 1 '^data: drwx------ '
 refute 1 'image updated'
-check 2 '^kept=indexinfo /usr/local/bin/indexinfo'
+check 2 '^kept=indexinfo /usr/local/bin/indexinfo x'
 check 3 '^minimal image updated: minimal-[0-9a-f]\{16\}'
 check 3 "packages changed .*: pkg upgrade"
 check 3 '^still=indexinfo'

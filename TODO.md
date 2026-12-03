@@ -136,6 +136,20 @@
   pcm core built for wasm, which kwsnd needs too.
 - [Low] the minimal set includes `/rescue` (18 MB uncompressed, of a
   339 MB root); kwbox covers it.
+- [Medium] `sys/fs/unionfs/union_vnops.c` (unionfs_rename()) a rename
+  over a directory is allowed when the target's union node has no lower
+  vnode and the upper directory is not opaque. A node made by a lookup
+  that skipped the lower layer (undelete(2)'s `DOWHITEOUT` lookup in
+  unionfs_lookup()) and kept alive by another reference has no lower
+  vnode although a lower directory exists, so a racing rename can merge
+  the lower directory's entries under the new one. Decide from the lower
+  layer at rename time (look the name up in the target directory's lower
+  vnode), or do not cache nodes made with the lower lookup skipped.
+- [Low] `sys/fs/unionfs/union_vnops.c` (unionfs_rename()) pkg(8)'s
+  rename of the directory it extracted into over the one it created still
+  fails (EINVAL) when the name has a lower directory: `pkg delete` then
+  `pkg add` of a package whose directory is also in the image. Carrying
+  `UF_OPAQUE` to the renamed directory would allow it.
 
 ## Page (`web/`, `scripts/deploy-pages.sh`)
 

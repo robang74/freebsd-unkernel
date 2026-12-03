@@ -463,6 +463,11 @@
   Tests: wlandr-host.ts (socket path, nobody refused, a video member
   served), display-gl-browser.mjs (relay restart path), and a foot
   window from `su -l` of a test user in wlapps-browser.mjs.
+- [Medium] GTK4 on virgl: gtk4-demo's Shadertoy says "unable to create
+  GL context". virgl over WebGL2 likely offers desktop GL below GTK4's
+  3.2 core minimum; untried: `GDK_GL_API=gles` (GTK 4.14+) or
+  `GDK_DEBUG=gl-gles`, with `eglinfo -B` for what virgl offers. If GLES
+  works, set it for every session where SDL_AUDIODRIVER is set.
 - [Medium] `sys/wasm/dev/kwgpu/kwgpu.c` (`kwgpu_gem_close`,
   `kwgpu_prime_import`): GEM_CLOSE holds the file's `ctx_sx` across its
   DETACH so a concurrent import of the same buffer attaches after it; no

@@ -7,8 +7,8 @@
 # autologin, read every file on the root (clustered reads through
 # geom_uzip), fetch a file from an HTTP server on the host's loopback
 # (kwnet: DHCP, then TCP to the gateway 10.0.2.2), check the console's
-# SDL audio driver (dummy: the guest has no sound device) and
-# rc.d/kwlibdrm's reminder (with a stand-in pkg-static), and power off.
+# environment (no SDL audio driver named), /dev/dsp and kwsnd in
+# /dev/sndstat (with no host audio), rc.d/kwlibdrm's reminder (with a stand-in pkg-static), and power off.
 # Then the writable layer (rc.d/kwdata) on a data disk, a copy of OLD, made
 # by an image from before /usr/local and /var were unions (nullfs; pkg and
 # /root/keep-old on it; the one in use was made with the image of commit
@@ -85,6 +85,9 @@ feed() {
 	await '^libdrm-ours=' 20
 	printf 'echo sdl-audio=$SDL_AUDIODRIVER,$SDL_AUDIO_DRIVER\n'
 	await '^sdl-audio=' 20
+	# kwsnd: /dev/dsp with or without the host's audio (none here).
+	printf 'echo dsp=$(ls /dev/dsp); grep -c "^pcm0: <kwsnd " /dev/sndstat | sed "s/^/sndstat-kwsnd=/"\n'
+	await '^sndstat-kwsnd=' 20
 	printf 'R=repository /etc/rc.d/kwlibdrm start | sed "s/^/libdrm-other: /"; grep -c "pkg install -f -r unkernel libdrm" /var/run/motd | sed "s/^/libdrm-motd=/"; rm $p\n'
 	await '^libdrm-motd=' 20
 	printf 'shutdown -p now\n'
@@ -146,7 +149,7 @@ for want in '^uname=FreeBSD 16' '^Welcome to FreeBSD unkernel' '/dev/kwblk0.uzip
     'tmpfs on /data' '/data/usr/local on /usr/local (unionfs' \
     '/data/var on /var (unionfs' '^boot-ok' '^bytes= *[1-9]' "^net-md5=$WANT" \
     '^libdrm-ours=0' '^libdrm-other: .*pkg install -f -r unkernel libdrm' \
-    '^libdrm-motd=1' '^sdl-audio=dummy,dummy' \
+    '^libdrm-motd=1' '^sdl-audio=,[[:space:]]*$' '^dsp=/dev/dsp[[:space:]]*$' '^sndstat-kwsnd=1' \
     'inet 10.0.2.15' 'All buffers synced' \
     'kernel exited: .*(code 0)'; do
 	if ! grep -aq -- "$want" "$LOG"; then

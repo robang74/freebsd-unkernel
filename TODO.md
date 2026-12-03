@@ -123,6 +123,29 @@
 - [Low] uniprocessor only: with SMP, route requests to CPU 0 as the Linux
   driver does, and make `wasm_intr_establish` atomic.
 
+## kwsnd (`sys/wasm/dev/kwsnd/kwsnd.c`, PLAN.md section 3.16)
+
+- [Medium] `web/src/main.ts` the page offers no capture: the driver adds
+  a record channel when the host has a source, but the page passes no
+  `soundIn`. unkernel's page asks for the microphone at the first
+  recording (`js/web/audio-in.ts`, `?mic=0` to opt out); a restore takes
+  it from the snapshot's devices, as `sound`.
+- [Medium] `tests/` no browser check that the page's AudioContext gets
+  the guest's PCM (unkernel's `test/glimmer-check.mjs` does it for its
+  page); `scripts/test-kwsnd.sh` covers the kernel and the SDK host only.
+- [Low] `web/src/main.ts` no mute control (unkernel's page keeps one,
+  remembered in `sound-muted`).
+- [Medium] `tests/kwsnd-host.ts` plays only at sound(4)'s default block
+  size with a host that keeps up: no case for tiny or large fragments
+  (`SNDCTL_DSP_SETFRAGMENT`, needs a small C program in `tests/`) under a
+  host stall, which would cover the ring sizing in
+  kwsnd_chan_setfragments() and the burst bound in kwsnd_start().
+- [Low] no mixer: `/dev/mixer0` is missing (Linux's kwsnd has none
+  either); OSS programs that insist on a mixer fail to open it.
+- [Low] the host's answer to `wasm_driver_sound_write()` (frames it still
+  has queued) is dropped, so `SNDCTL_DSP_GETODELAY` leaves out the host's
+  queue; Linux reports it as `runtime->delay`.
+
 ## GEOM
 
 - [Medium] `sys/geom/geom_io.c` `g_io_transient_map_bio`: without an MMU
@@ -140,13 +163,6 @@
 
 ## Distro image (`scripts/mkdistro.sh`)
 
-- [Medium] `scripts/mkdistro.sh`, `guest/kwtty/kwtty.c` (account_env())
-  SDL's audio driver is `dummy` for every login and kwtty session: the
-  guest has no sound device. When kwsnd (PLAN.md phase 4) gives it one,
-  drop `SDL_AUDIODRIVER`/`SDL_AUDIO_DRIVER` from both, or SDL programs
-  stay silent. snd_dummy(4) would cover every audio client (cron, rc.d,
-  `su` without `-`, OpenAL) without the variables; it needs the sound(4)
-  pcm core built for wasm, which kwsnd needs too.
 - [Low] the minimal set includes `/rescue` (18 MB uncompressed, of a
   339 MB root); kwbox covers it.
 - [Medium] `sys/fs/unionfs/union_vnops.c` (unionfs_rename()) a rename
@@ -567,7 +583,8 @@
   GL context". virgl over WebGL2 likely offers desktop GL below GTK4's
   3.2 core minimum; untried: `GDK_GL_API=gles` (GTK 4.14+) or
   `GDK_DEBUG=gl-gles`, with `eglinfo -B` for what virgl offers. If GLES
-  works, set it for every session where SDL_AUDIODRIVER is set.
+  works, set it in kwtty's account_env() and login.conf's setenv
+  (`scripts/mkdistro.sh`).
 - [Medium] `sys/wasm/dev/kwgpu/kwgpu.c` (`kwgpu_gem_close`,
   `kwgpu_prime_import`): GEM_CLOSE holds the file's `ctx_sx` across its
   DETACH so a concurrent import of the same buffer attaches after it; no

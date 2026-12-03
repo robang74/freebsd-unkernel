@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com>
 //
 // The instant-boot artifact (PLAN.md section 3.12, part 7): boot the page's
-// default machine under Node (1 GiB, network, vsock, GPU acceleration, the
+// default machine under Node (1 GiB, network, vsock, GPU acceleration, sound, the
 // root image and a blank data disk of the page's size), wait for the shell
 // prompt, check that nothing first-boot-generated that must stay private
 // is on it, and save the machine. OUTDIR gets
@@ -83,6 +83,8 @@ const gpuBackend = new VirglGpuBackend(inlineGpuLink(new GpuRenderer(() => {
 })), (m) => say(`gpu: ${m}`));
 const vm = await createKernel({
 	kernel, initrd: null, memoryMiB: MEMORY_MIB, vsock: true, gpu: true, gpuBackend,
+	// The page plays the guest's sound (kwsnd); here it goes nowhere.
+	sound: true,
 	disks: [await openDisk(root, { readOnly: true }), await openDisk(data)],
 	net: new NetStack({ backend: directBackend() }),
 	cmdline: "vfs.root.mountfrom=ufs:/dev/kwblk0.uzip",

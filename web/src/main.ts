@@ -39,6 +39,7 @@
 import { createKernelOn, type BootProgress, type KernelHandle } from "../../unkernel/js/core/instance.ts";
 import { SnapshotCommitError, type KernelSnapshot } from "../../unkernel/js/core/snapshot.ts";
 import { webPlatform } from "../../unkernel/js/web/platform.ts";
+import { createAudioOut, type AudioOut } from "../../unkernel/js/web/audio.ts";
 import { kwsparseHeader } from "../../unkernel/js/core/kwsparse.ts";
 import { dataDiskInfo, resetDataDisk } from "../../unkernel/js/web/disk.ts";
 import { ConsoleRouter } from "../../unkernel/js/core/console.ts";
@@ -198,6 +199,10 @@ let followDistro: DistroName | undefined;
 let followGpu: boolean | undefined;
 let bootNet = false;
 let bootGpu = GPU_DEFAULT;
+// This boot's Web Audio output for the sound card (kwsnd), on unless a
+// restored snapshot had none: it starts at the first click or key while the
+// guest plays (unkernel's js/web/audio.ts), and closes with the kernel.
+let audio: AudioOut | null = null;
 // Worth keeping when the tab is hidden: typed into since it booted, or resumed.
 let interacted = false;
 // A deploy replaced the site under this tab (siteUpdated()).
@@ -265,6 +270,8 @@ function kernelGone() {
 	userSpace.reject(new Error("The kernel stopped"));
 	wayland?.stop();
 	wayland = null;
+	void audio?.close();
+	audio = null;
 	windowCount = 0;
 	terminals.closeAll();
 	terminals.update();
@@ -475,10 +482,16 @@ async function boot(resume = false, note = "") {
 			}
 		},
 	});
+	// A restore needs the devices its snapshot had (a session saved
+	// before the sound card has none, until a cold boot).
+	const from = snap ?? instant?.snap;
+	const sound = from ? from.devices?.sound !== undefined : true;
+	audio = sound ? createAudioOut({ log: (m) => { if (gen === bootGen) klogAdd(m); } }) : null;
 	try {
 		vm = await createKernelOn(platform, {
 			kernel,
 			worker: true,
+			sound: audio ?? false,
 			...(gpu ? { gl: true, gpu: true } : {}),
 			...(vk ? { vk: true } : {}),
 			disks: [
@@ -538,6 +551,8 @@ async function boot(resume = false, note = "") {
 		}
 		setStatus("Boot failed", "err");
 		conWrite(`\r\n\x1b[31m${String(e)}\x1b[0m\r\n`);
+		void audio?.close();
+		audio = null;
 		setBusy(false);
 		return;
 	}

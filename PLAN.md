@@ -1268,11 +1268,8 @@ Our machine is one user of it.
   (`$` is the user's name). `WAYLAND_DISPLAY` is the socket's path
   (libwayland takes one that starts with `/`), so every user names the
   one relay while `XDG_RUNTIME_DIR` stays the user's own, as unkernel's
-  Linux guest gives root the user's relay by path. Both also set SDL's
-  audio driver to `dummy` (`SDL_AUDIODRIVER`, SDL 2's name, and
-  `SDL_AUDIO_DRIVER`, SDL 3's): the guest has no sound device, and an SDL
-  program that opens audio with its video exits without one; with it the
-  program runs silent.
+  Linux guest gives root the user's relay by path. Neither names an SDL
+  audio driver: `/dev/dsp` (kwsnd, §3.16) is there on every boot.
 - **Who can reach the page.** Root and the members of group video: the
   relay's socket and X's are root:video 0770, and the image's
   `/etc/adduser.conf` (`defaultgroups=video`) puts each user made with
@@ -2251,6 +2248,54 @@ FreeBSD forces it.
   caching proxy that adds the headers (as unkernel's mirror does) serves
   the same file.
 
+### 3.16 Sound: kwsnd
+
+`sys/wasm/dev/kwsnd` is a sound(4) hardware-channel driver (pcm0,
+`/dev/dsp`, `/dev/sndstat`) on the host interface of unkernel's Linux
+kwsnd (`sound/drivers/kwsnd.c`; the host is `js/core/sound.ts`, Web Audio
+on the page through `js/web/audio.ts`). sound(4)'s feeders and virtual
+channels do the format, rate and mixing work, so the driver offers what
+the host takes: U8 and S16_LE, mono or stereo, 8000-48000 Hz, in one ring
+of up to 64 KiB.
+
+- `wasm_driver_sound_init()` answers once, at attach: < 0 for no host
+  audio, else the host's preferred rate (shown in `/dev/sndstat` with
+  `hw.snd.verbose=1`) and `KWSND_INIT_CAPTURE` when the host has a capture
+  source, which adds a record channel.
+- A start sends open, prepare (rate, channels, ALSA format 1 = U8, 2 =
+  S16_LE) and start; a stop or abort sends stop and close. sound(4) has no
+  driver hook for a program's open or close, so the host sees a stream
+  per run of the hardware channel (with virtual channels, from the first
+  program that plays to the last that stops).
+- A callout every 2 to 10 ms (the block time, clamped) on the host's
+  monotonic clock moves the frames the elapsed time is worth to
+  `wasm_driver_sound_write()` (the host copies them during the call) or
+  from `wasm_driver_sound_read()` (silence for what the host did not
+  have), as Linux's hrtimer does. A late tick moves three ticks' worth at
+  most (15 ms when ticks are shorter than 5 ms) and never a whole ring.
+  sound(4) keeps the ring full ahead of the pointer, with silence when a
+  program is late, so the host always gets the stream's real frames in
+  order. `chn_intr()` runs only when the pointer crosses a block: sound(4)
+  counts a wakeup with no block moved as a stall, and a drain gives up
+  after a few.
+- Unlike Linux's, the device attaches without host audio too and plays
+  into nowhere on the same clock (as snd_dummy(4) does), so `/dev/dsp`
+  is always there: SDL, OpenAL and the rest find a device on every boot
+  and the image names no audio driver for them.
+- The page always offers the sound card (no setting; unkernel's page has
+  it on by default), and its output starts at the first click or key
+  while the guest plays (the browser's autoplay rule, handled by
+  `js/web/audio.ts`), and closes with the kernel. A restore needs the
+  snapshot's devices, so the page gives it the sound card exactly when the
+  snapshot has one (`devices.sound`): a session saved before the sound
+  card resumes without one until a cold boot.
+
+Test: `scripts/test-kwsnd.sh` (`tests/kwsnd-host.ts`): `cat` to `/dev/dsp`
+reaches the host byte for byte at 48000 Hz S16_LE stereo with virtual
+channels off, and through them at 8000 Hz U8 mono (sound, then silence),
+at the guest's pace;
+without host audio `/dev/dsp` still drains on the clock.
+
 ## 4. Phases
 
 Each phase has an exit criterion that a test can check. Expect the same
@@ -2320,7 +2365,7 @@ unkernel's abitest/kwtest ideas covers them as a FreeBSD test binary, plus
 
 - A FreeBSD profile in `js/core/instance.ts` and the CLI, and the page
   booting FreeBSD.
-- A sound(4) channel on kwsnd.
+- A sound(4) channel on kwsnd (§3.16).
 - Graphics (§3.13), in its parts W0 to W3, each with its exit test:
   Wayland apps as windows of the page through wland, with no display or
   input driver. kwfb and kwinput are deferred there.

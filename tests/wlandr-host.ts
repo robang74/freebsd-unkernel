@@ -134,7 +134,7 @@ note("console relogin ok");
 let r = await sh('echo "$XDG_RUNTIME_DIR,$DISPLAY,$WAYLAND_DISPLAY"');
 if (r.stdout.trim() !== `/var/run/xdg/root,:0,${WL}`) fail(`kwtty's environment: ${show(r)}`);
 r = await sh('echo "$SDL_AUDIODRIVER,$SDL_AUDIO_DRIVER"');
-if (r.stdout.trim() !== "dummy,dummy") fail(`kwtty's SDL audio driver: ${show(r)}`);
+if (r.stdout.trim() !== ",") fail(`kwtty names an SDL audio driver: ${show(r)}`);
 r = await sh('echo "$XDG_RUNTIME_DIR,$WAYLAND_DISPLAY"', { user: "nobody" });
 if (r.stdout.trim() !== `/var/run/xdg/nobody,${WL}`) fail(`kwtty's environment for nobody: ${show(r)}`);
 note("kwtty env ok");

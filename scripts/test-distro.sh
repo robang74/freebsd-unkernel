@@ -14,7 +14,7 @@
 set -eu
 TOP=$(cd "$(dirname "$0")/.." && pwd)
 W=/Volumes/Optaine/fbsd-unkernel
-IMG=$W/distro/minimal.uzip
+IMG=${FBSD_ROOT:-$W/distro/minimal.uzip}
 LOG=$W/logs/test-distro-${KB_NAME:-main}.log
 mkdir -p "$W/logs"
 [ -f "$IMG" ] || { echo "no $IMG: run scripts/mkdistro.sh" >&2; exit 1; }
@@ -58,7 +58,7 @@ feed | KB_NET=1 timeout 1000 "$TOP/scripts/kboot.sh" --timeout 980 \
     >> "$LOG" 2>&1 || true
 
 fail=0
-for want in '^uname=FreeBSD 16' '/dev/kwblk0.uzip on / (ufs, local, read-only)' \
+for want in '^uname=FreeBSD 16' '^Welcome to FreeBSD unkernel' '/dev/kwblk0.uzip on / (ufs, local, read-only)' \
     'tmpfs on /data' '^boot-ok' '^bytes= *[1-9]' "^net-md5=$WANT" \
     'inet 10.0.2.15' 'All buffers synced' \
     'kernel exited: .*(code 0)'; do

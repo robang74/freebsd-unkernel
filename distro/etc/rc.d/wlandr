@@ -68,6 +68,14 @@ fi
 # console logout leaves it).
 wlandr_prestart()
 {
+	# A Vulkan client's swapchain image (the kw ICD's) is named by an id
+	# the page resolves on its Vulkan device, instead of read back into
+	# wl_shm, where the relay has external buffers (as unkernel's wland
+	# launcher asks). The page offers them only when it has the device.
+	if /usr/libexec/wlandr --version 2> /dev/null |
+	    grep -Eq '(^| )external-buffers( |$)'; then
+		command_args="${command_args} --external-buffers"
+	fi
 	install -d -o root -g video -m 0750 ${run} || return 1
 	install -d -o root -g wheel -m 0711 ${xdg} || return 1
 	install -d -o root -g wheel -m 0700 ${xdg}/root || return 1

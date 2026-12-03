@@ -15,6 +15,14 @@
 //   virtio-gpu resource, and the renderer blits the resource into an
 //   ImageBitmap for the window (vm.gl.gpu.image()): no pixel crosses the
 //   link. stats() counts those commits and the link's bytes.
+// - Vulkan apps (PLAN.md section 3.14): with the Vulkan device (vm.vk) the
+//   source also has unkernel's resolveExternal, so wland offers
+//   wland_external_buffer_manager_v1 where the relay has --external-buffers
+//   (rc.d/wlandr); the kw ICD names each swapchain image by an id (its
+//   connection's random token and the image's export id) and the window
+//   gets vm.vk.externalImage(), a copy on the Vulkan device: no pixel
+//   crosses the link. An id no live program made shows nothing new. Without
+//   the device the ICD reads frames back into wl_shm buffers.
 // - attachWayland() (main.ts, once the kernel runs) listens on the port.
 //   The first connection loads wland (a chunk of its own, with its wasm: a
 //   visit that opens no app fetches neither) and starts it on the Display
@@ -88,8 +96,10 @@ export interface Wayland {
 	/** Stop listening and dispose wland: its windows go. */
 	stop(): void;
 	/** The compositor's counts: GL commits by resource (gpuCommits,
-	 *  gpuImages), and the link's bytes and commits (null before wland). */
-	stats(): Stats & { link: { bytesIn: number; bytesOut: number; commits: number } | null };
+	 *  gpuImages), Vulkan commits by external buffer (extCommits,
+	 *  extImages), the link's bytes and commits (null before wland) and
+	 *  whether the link offers external buffers (null: no link settled). */
+	stats(): Stats & { link: { bytesIn: number; bytesOut: number; commits: number } | null; external: boolean | null };
 }
 
 /** Listen for the relay on `vm` and show its apps in `hooks.panel` (see the top). */
@@ -98,9 +108,7 @@ export function attachWayland(vm: KernelHandle, hooks: WaylandHooks): Wayland | 
 		return null;
 	const listener: VsockListener = vm.vsock.listen(WAYLAND_PORT);
 	const { panel, log } = hooks;
-	// GL buffers only: Vulkan's external buffers (vm.vk) are not offered
-	// (PLAN.md section 3.14).
-	const gpu = gpuSource(vm.gl?.gpu, undefined, log);
+	const gpu = gpuSource(vm.gl?.gpu, vm.vk, log);
 	let stopped = false;
 	let mine: Wland | null = null;
 	let dnd: DndBridge | null = null;
@@ -300,7 +308,8 @@ export function attachWayland(vm: KernelHandle, hooks: WaylandHooks): Wayland | 
 		},
 		stats() {
 			const e = mine?.engine.stats;
-			return { ...bufferStats, link: e ? { bytesIn: e.bytesIn, bytesOut: e.bytesOut, commits: e.commits } : null };
+			return { ...bufferStats, link: e ? { bytesIn: e.bytesIn, bytesOut: e.bytesOut, commits: e.commits } : null,
+			    external: mine?.engine.externalBuffers() ?? null };
 		},
 		stop() {
 			if (stopped)

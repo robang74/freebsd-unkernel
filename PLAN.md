@@ -2099,12 +2099,33 @@ it out through the network relay.
 vk-compute passes, a Pause during a Vulkan program; `VK=0`: no kwvk
 device).
 
-**Open:** presentation on the Display tab (the ICD's Wayland WSI through
-wlandr, by wl_shm or wland's external buffers), vkcube there, GTK4 on
-Vulkan, and the adapter probe. Until presentation is tested, a Wayland
-app that prefers Vulkan (GTK 4.16's renderer) may draw nothing where it
-would have fallen back without a device; `GSK_RENDERER=gl` or the
-setting off are the workarounds (TODO.md).
+**Windows, as unkernel's** (`unkernel/.agents/vk.md`, Presentation): the
+ICD's WSI is VK_KHR_wayland_surface, VK_KHR_xcb_surface and
+VK_KHR_xlib_surface, with libwayland-client, libxcb and libX11-xcb
+`dlopen`ed from the packages. On Wayland a swapchain image reaches the
+Display tab by external buffer: rc.d/wlandr starts the relay with
+`--external-buffers` where `wlandr --version` lists it, the page gives
+wland unkernel's `gpuSource()` with `vm.vk` (wayland.ts), so wland
+offers `wland_external_buffer_manager_v1`, the ICD names each image by
+(its connection's random token << 32) | export id, and the page resolves
+a commit with `vm.vk.externalImage()`, a GPU-to-GPU copy on the Vulkan
+device; no pixel crosses the link. Where any part is missing (the
+Vulkan setting off, the renderer's canvas probe failed, another
+compositor, `KWVK_EXTERNAL=0`) the ICD reads each frame back into a
+wl_shm buffer, copied over the link as any client's. X11 clients
+(through xwayland-satellite) always present by readback (XPutImage).
+
+**Test:** `scripts/test-vkcube.sh`: `vkcube --wsi wayland` on the Display
+tab by external buffers and with `KWVK_EXTERNAL=0` by readback, each a
+turning cube, frames per second logged; `vkcube --wsi xcb` runs its
+frames.
+
+**Open:** GTK4 on Vulkan (`GSK_RENDERER=vulkan gtk4-demo`; gtk4 is not
+in the package cache, so not yet run) and the adapter probe. Until GTK4
+is tested, an app on its Vulkan renderer (GTK 4.16's default) may draw
+nothing; `GSK_RENDERER=gl` or the setting off are the workarounds
+(TODO.md). The external ids' only secret is the connection's 32-bit
+token (TODO.md).
 
 ---
 

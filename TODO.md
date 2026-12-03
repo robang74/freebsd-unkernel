@@ -799,11 +799,24 @@
 - [Low] `sys/wasm/dev/kwvirtio` SMP (Phase 5): Linux's kwvirtio sends a
   notify made on another CPU through a pending bit and IRQ 10 on CPU 0;
   decide the same when per-CPU instances land.
-- [Medium] Vulkan (PLAN.md section 3.14) `web/src/main.ts`: on by
-  default as on unkernel.dev, but presentation through wlandr (the ICD's
-  Wayland WSI, wl_shm or external buffers) is untested: vkcube on the
-  Display tab and GTK4's Vulkan renderer need a test before the default
-  is trusted for Wayland apps that prefer Vulkan.
+- [Medium] Vulkan (PLAN.md section 3.14): GTK4's Vulkan renderer
+  (`GSK_RENDERER=vulkan gtk4-demo`, GTK 4.16's default) is not tested:
+  gtk4 is in neither scripts/mkpkgcache.sh's cache nor the desktop image.
+  Until it is, an app on it may draw nothing; `GSK_RENDERER=gl` or the
+  Vulkan setting off are the workarounds. Add gtk4 to the cache and a
+  gtk4-demo window to scripts/test-vkcube.sh.
+- [Medium] Vulkan external buffers `unkernel/js/core/vk-host.ts`
+  (`external()`, `exportImages`): an external id is (connection token <<
+  32) | export id, and export ids count from 1, so only the 32-bit random
+  token keeps one guest Wayland client (another user in group video) from
+  showing another's swapchain image in its own window by guessing (about
+  2^31 commits; the guest cannot read the page's pixels back, so spoofing,
+  not a leak). Fix in unkernel: random non-zero export ids per
+  connection, or pin a token to the first wland connection (`commit.conn`)
+  that resolves it.
+- [Low] Vulkan `web/src/wayland.ts`: no page switch to force readback
+  (unkernel's `?wlgpu=0`); only the guest's `KWVK_EXTERNAL=0` or the
+  Vulkan setting off.
 - [Low] Vulkan `web/src/main.ts`: no adapter probe at boot (unkernel's
   `vkAdapterBlocker()`): a browser with `navigator.gpu` and no adapter
   offers a device that fails at the first VkInstance.

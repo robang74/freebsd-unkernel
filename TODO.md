@@ -2,6 +2,25 @@
 
 ## Kernel memory
 
+- [Medium] `web/src/distro.ts` the Desktop image's blocks are not checked
+  against anything: a per-chunk SHA-256 list (about 100 KB for 780 MB in
+  256 KiB chunks, same-origin, named in build.json) checked by HttpBase as
+  chunks arrive would make integrity hold by construction; and
+  `imageUrl()` accepts any Vercel public store, not this deploy's (pin the
+  store id at build time).
+- [Medium] `web/src/main.ts` a session paused on `?distro=desktop` by a
+  user whose setting is Minimal is deleted by the next load without the
+  parameter (GPU instead follows the saved session when never set). Decide
+  whether the image should follow the saved session the same way.
+- [Medium] `unkernel/js/core/block.ts` HttpBase `size`: a caller's size at
+  or over the chunk size is not proved at open (only "at least a chunk");
+  a too-small size truncates the disk silently. A one-byte read of
+  `size-1..size` at open (1 byte back: right; 2: larger; 416: smaller)
+  would prove it without Content-Range. The page's sizes come from the
+  deploy's stat of the uploaded file.
+- [Low] `unkernel/test/block.test.ts` "read-ahead: chunks arrive streamed"
+  fails under the Mac's Node 26.13 with and without the `size` change;
+  passes in the unkernel-build container.
 - [Low] `sys/wasm/include/vmparam.h` the kernel map is 1 GiB (it must
   fit in the 4 GiB window above memory, for the 32-bit kernel), so
   `vm_ksubmap_init()` sizes the buffer cache as for at most 1 GiB of memory

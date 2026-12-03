@@ -2117,16 +2117,29 @@ instant boot. The model is unkernel's Linux page, which offers two images
 (Alpine, Debian) under one overlay root; the design deviates only where
 FreeBSD forces it.
 
-- **Choice on the page.** As unkernel: `?distro=minimal|desktop` and a
-  Distro pair of radios in Settings (`#opt-distro-<name>`), saved with the
-  other settings and applied at the next boot; an unknown name boots
-  `minimal` with a warning line. The note under the radio says the image
-  is fetched only as programs are used and its changes are kept apart
-  from Minimal's. A session's root URL is its identity
-  (`web/src/session.ts`), so a session saved on the other image is not
-  resumed. Instant boot stays minimal-only: it applies only to a data disk
-  that does not exist yet, and a visitor who picks Desktop nearly always
-  has one from the default boot.
+- **Choice on the page.** As unkernel: `?distro=minimal|desktop` for one
+  load and a Distro pair of radios in Settings (`#opt-distro-<name>`),
+  saved with the other settings and applied at the next boot; an unknown
+  name, or an image the site does not have, boots `minimal` with a warning
+  line. The images come from `build.json`'s `distros` (`web/src/distro.ts`):
+  a URL is accepted only as a file beside the page or an https file on
+  Vercel Blob (`*.public.blob.vercel-storage.com`; from a loopback page, a
+  loopback origin too, for `scripts/test-desktop-browser.sh`), and its
+  size goes to the disk (unkernel's `HttpBaseOptions.size`), since Blob
+  does not let the page read Content-Range. A site without the list offers
+  Minimal only. Trust: `build.json` is the site's own; the image is read
+  lazily and no block is checked against its SHA-256 (a per-chunk hash
+  list would do it, TODO.md); its content-hashed name, which the deploy
+  never overwrites or deletes, on Blob's TLS endpoint (and whoever holds
+  the store's token) is what holds it to the deploy's bytes, and the
+  image runs as root over the whole data disk. The note under each radio gives its size and says that
+  Desktop is fetched only as programs read it, boots cold and keeps its
+  changes apart (`/data/distros/desktop`) on the same data disk. A saved
+  session records its image (`web/src/session.ts`), so a session saved on
+  the other image is not resumed and the boot is cold, as for the memory,
+  network and GPU. Instant boot stays minimal-only (`instantFits()`): it
+  applies only to a data disk that does not exist yet, and a visitor who
+  picks Desktop nearly always has one from the default boot.
 - **Layout.** The writable layer of section 3.5: `/etc`, `/usr/local` and
   `/var` are unions over the image, so the packages baked into
   `/usr/local` and their database in `/var/db/pkg` show through, and the

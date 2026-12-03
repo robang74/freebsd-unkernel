@@ -13,7 +13,10 @@
 // With FBSD_INSTANT=DIR (scripts/mkinstant.ts's output), the dev server
 // also answers /build.json with the shipped snapshot's manifest
 // (DIR/instant.json) and the files it names, as a deploy does
-// (scripts/deploy-pages.sh), so the page can start from it.
+// (scripts/deploy-pages.sh), so the page can start from it. With
+// FBSD_DISTROS=FILE (a JSON list as deploy-pages.sh writes build.json's
+// `distros`), /build.json lists those images too
+// (scripts/test-desktop-browser.sh).
 // wland's client (src/wayland.ts, "wland/client" and "wland/wland.wasm")
 // is lib/ of the wland checkout (../wland) at the commit the image's relay
 // was built from, which mkdistro.sh records in distro/wlandr.rev: the page
@@ -37,6 +40,7 @@ const files: Record<string, string> = {
 	"/minimal.uzip": process.env.FBSD_ROOT ?? `${W}/distro/minimal.uzip`,
 };
 const INSTANT = process.env.FBSD_INSTANT;
+const DISTROS = process.env.FBSD_DISTROS;
 // unkernel's GL renderer (virglrenderer for WebGL2: virgl.mjs and
 // virgl.wasm), for GPU acceleration, and guest Vulkan's translator
 // (kwvk-naga.wasm), for Vulkan (main.ts), from scripts/mkvirgl.sh: served
@@ -115,12 +119,17 @@ function sha256(file: string): string {
 	hashes.set(file, [key, sum]);
 	return sum;
 }
-function buildJson(): string {
+function instantJson(): object {
+	if (!INSTANT)
+		return {};
 	const m = manifest();
 	if (m.kernel === sha256(files["/kernel.wasm"]) && m.root === sha256(files["/minimal.uzip"]))
-		return JSON.stringify({ instant: m });
+		return { instant: m };
 	console.warn(`${INSTANT}/instant.json was made from another kernel or root image: not offered`);
-	return "{}";
+	return {};
+}
+function buildJson(): string {
+	return JSON.stringify({ ...instantJson(), ...(DISTROS ? { distros: JSON.parse(readFileSync(DISTROS, "utf8")) } : {}) });
 }
 
 function images(): Plugin {
@@ -133,7 +142,7 @@ function images(): Plugin {
 		configureServer(server) {
 			server.middlewares.use((req, res, next) => {
 				const url = (req.url ?? "").split("?")[0];
-				if (INSTANT && url === "/build.json") {
+				if ((INSTANT || DISTROS) && url === "/build.json") {
 					res.setHeader("content-type", "application/json");
 					res.setHeader("cache-control", "no-cache");
 					res.end(buildJson());

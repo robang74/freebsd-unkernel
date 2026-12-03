@@ -116,6 +116,11 @@
 		<label class="row"><input type="checkbox" id="set-auto"> Suspend when the tab is hidden (<span id="set-auto-when">after 30&nbsp;s</span>; it goes on when shown)</label>
 		<label class="row"><input type="checkbox" id="set-askleave"> Ask before closing a running session</label>
 		<p class="hint">The theme, suspending and the question apply at once; the rest when the system boots again, which discards a suspended session.</p>
+		<fieldset id="opt-distro">
+			<legend>Distro</legend>
+			<label class="row"><input type="radio" name="distro" id="opt-distro-minimal" value="minimal"> Minimal: FreeBSD's base system (about 50&nbsp;MB); install programs with <code>pkg</code></label>
+			<label class="row" id="opt-distro-desktop-row"><input type="radio" name="distro" id="opt-distro-desktop" value="desktop"> Desktop: graphics programs preinstalled (foot, xeyes, Mesa, Vulkan); about 780&nbsp;MB on the server, of which only what programs read is downloaded. It boots cold (no instant start). Both keep the data disk: Desktop's changes are in <code>/data/distros/desktop</code>, Minimal's in <code>/data</code></label>
+		</fieldset>
 		<label class="row">Memory
 			<select id="set-mem">
 				<option value="512">512 MB</option>

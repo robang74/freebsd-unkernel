@@ -285,6 +285,9 @@ dialog .close { float: right; margin: -4px -8px 0 8px; }
 #klog-view { margin: 12px 0 0; height: min(70vh, 640px); overflow: auto; font: 12px/1.45 var(--mono); white-space: pre-wrap; word-break: break-all; color: var(--term-fg); background: var(--term-bg); color-scheme: dark; border: 1px solid var(--line); border-radius: 6px; padding: 10px; }
 #settings .hint { color: var(--muted); }
 #settings .row { display: flex; align-items: center; gap: 10px; margin: 12px 0; }
+#settings fieldset { border: 0; margin: 12px 0; padding: 0; }
+#settings legend { padding: 0; }
+#settings fieldset .row { margin: 6px 0; }
 #settings select { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; margin-left: auto; }
 #settings .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
 

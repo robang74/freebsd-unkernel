@@ -40,6 +40,8 @@ export interface BuildInfo {
 	/** The unkernel commit the renderer was built from (scripts/mkvirgl.sh). */
 	gl?: string;
 	instant?: InstantManifest;
+	/** The root images (distro.ts): { name, url, size, sha256, image }. */
+	distros?: unknown;
 }
 
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -68,11 +70,15 @@ export function instantManifest(b: BuildInfo | null): InstantManifest | null {
 }
 
 /** This load's machine, as the shipped snapshot must match it. */
-export interface InstantHere { memoryMiB: number; net: boolean; gpu: boolean; dataDiskSize: number }
+export interface InstantHere { distro: string; memoryMiB: number; net: boolean; gpu: boolean; dataDiskSize: number }
 
-/** The shipped snapshot restores onto this load's machine: the same memory, devices and data disk size. */
+/**
+ * The shipped snapshot restores onto this load's machine: the same memory,
+ * devices and data disk size, and the image it was made on, which is
+ * Minimal (the deploy makes it on the default machine). Desktop boots cold.
+ */
 export function instantFits(m: InstantManifest, here: InstantHere): boolean {
-	return m.memoryMiB === here.memoryMiB && m.net === here.net && m.gpu === here.gpu &&
+	return here.distro === "minimal" && m.memoryMiB === here.memoryMiB && m.net === here.net && m.gpu === here.gpu &&
 	    m.dataDiskSize === here.dataDiskSize;
 }
 

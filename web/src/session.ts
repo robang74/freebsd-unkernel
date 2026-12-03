@@ -15,7 +15,8 @@
 //   Web Lock saves, resumes or deletes it (resumePlan()). A tab without the
 //   lock boots without the disk and leaves the record alone, since it may
 //   be the session of the tab that has the disk, suspended in place.
-// - A resume must match the memory size, the network setting and GPU
+// - A resume must match the root image (Minimal or Desktop, distro.ts), the
+//   memory size, the network setting and GPU
 //   acceleration (sessionMismatch(); gpuOn()); the SDK refuses a snapshot of another kernel build,
 //   another root image (its URL, named by content hash, is its identity)
 //   and a data disk written since the save (createKernel({ restore })).
@@ -24,6 +25,7 @@
 //   the functions that store, so tests/session-logic.ts runs the decisions
 //   in Node.
 import { encodeSnapshot, decodeSnapshot, type KernelSnapshot } from "../../unkernel/js/core/snapshot.ts";
+import { distroLabel } from "./distro.ts";
 
 const DB = "fbsd-unkernel:session";
 /** The console's screen kept: its last characters, from a line start. */
@@ -44,6 +46,8 @@ export interface SessionMeta {
 	saved: number;
 	/** The kernel build that saved it (KernelSnapshot.fingerprint); the SDK refuses another. */
 	fingerprint: string;
+	/** The root image it ran on (distro.ts; a record without it is from a page that had Minimal only). */
+	distro: string;
 	memoryMiB: number;
 	/** The network was on (a restore needs the same devices). */
 	net: boolean;
@@ -63,6 +67,7 @@ export interface SessionMeta {
 export interface SessionHere {
 	/** This tab holds the data disk's lock and keeps changes (Settings). */
 	owned: boolean;
+	distro: string;
 	memoryMiB: number;
 	net: boolean;
 	gpu: boolean;
@@ -100,11 +105,12 @@ export function savedTerminals(open: readonly SavedTerminal[], ttys: readonly { 
 }
 
 /** Build the record for a snapshot (its encoded size is known once encoded). */
-export function sessionMeta(snap: KernelSnapshot, bytes: number, page: { net: boolean; gpu: boolean; screen: string; terminals: readonly SavedTerminal[]; shown: number }, now = Date.now()): SessionMeta {
+export function sessionMeta(snap: KernelSnapshot, bytes: number, page: { distro: string; net: boolean; gpu: boolean; screen: string; terminals: readonly SavedTerminal[]; shown: number }, now = Date.now()): SessionMeta {
 	const terminals = savedTerminals(page.terminals, snap.ttys);
 	return {
 		saved: now,
 		fingerprint: snap.fingerprint,
+		distro: page.distro,
 		memoryMiB: snap.memory.byteLength / 1048576,
 		net: page.net,
 		gpu: page.gpu,
@@ -136,13 +142,16 @@ export function checkMeta(m: unknown): SessionMeta | null {
 			return null;
 		terminals.push({ n: o.n as number, id: o.id });
 	}
-	if (r.gpu !== undefined && typeof r.gpu !== "boolean")
+	if ((r.gpu !== undefined && typeof r.gpu !== "boolean") ||
+	    (r.distro !== undefined && (typeof r.distro !== "string" || !/^[a-z0-9-]{1,32}$/.test(r.distro))))
 		return null;
-	return { ...(r as unknown as SessionMeta), gpu: r.gpu === true, terminals };
+	return { ...(r as unknown as SessionMeta), distro: (r.distro as string | undefined) ?? "minimal", gpu: r.gpu === true, terminals };
 }
 
 /** Why `m` cannot resume here (the record is then deleted), or null. */
 export function sessionMismatch(m: SessionMeta, here: SessionHere): string | null {
+	if (m.distro !== here.distro)
+		return `it was saved on the ${distroLabel(m.distro)} image, this load boots ${distroLabel(here.distro)}`;
 	if (m.memoryMiB !== here.memoryMiB)
 		return `it was saved with ${m.memoryMiB} MB of memory, Settings now say ${here.memoryMiB} MB`;
 	if (m.net !== here.net)

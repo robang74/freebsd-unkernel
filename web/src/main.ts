@@ -52,6 +52,7 @@ import { clearSession, GPU_DEFAULT, gpuBlocker, gpuOn, loadSession, resumePlan, 
 import { AutoSuspend, AUTO_SUSPEND_DELAY_S, AUTO_SUSPEND_HOLD_MS, autoSuspendChoice, autoSuspendDelay, isMobile, LEAVE_OFFER_MS,
     LEAVE_STAYED_MS, Pause, SuspendSaveError, wantLeavePrompt, type SuspendFacts } from "./autosuspend.ts";
 import { instantFits, instantManifest, plainName, loadInstant, type BuildInfo } from "./instant.ts";
+import { chooseDistro, distroImages, DISTRO_DEFAULT, isDistro, type DistroImage, type DistroName } from "./distro.ts";
 
 // A deployed site's build.json (scripts/deploy-pages.sh): its sources, the
 // kernel's and the root's file names (named by content hash), and the
@@ -63,33 +64,37 @@ const buildInfo: Promise<BuildInfo | null> = fetch(new URL("build.json", locatio
 // Relative to the page, so the site can live under a path (GitHub Pages).
 // The renderer is in a directory named by its content hash (virgl.mjs
 // loads virgl.wasm from beside itself).
-async function images(): Promise<{ kernel: URL; root: URL; renderer: URL; vkShader: URL }> {
-	const f = (await buildInfo)?.files;
+// The root images, Minimal and (on a deploy that has it) Desktop: distro.ts.
+async function images(): Promise<{ kernel: URL; distros: Map<DistroName, DistroImage>; renderer: URL; vkShader: URL }> {
+	const b = await buildInfo;
+	const f = b?.files;
 	const gl = plainName(f?.gl);
 	return {
 		kernel: new URL(plainName(f?.kernel) ?? "kernel.wasm", location.href),
-		root: new URL(plainName(f?.root) ?? "minimal.uzip", location.href),
+		distros: distroImages(b, new URL(location.href)),
 		renderer: new URL(gl ? `${gl}/virgl.mjs` : "virgl.mjs", location.href),
 		vkShader: new URL(gl ? `${gl}/kwvk-naga.wasm` : "kwvk-naga.wasm", location.href),
 	};
 }
 // The settings dialog's choices, kept in the browser and applied at the next
 // boot, but for the theme, suspending a hidden tab and the question on
-// closing, applied at once; ?net=0 turns the network off for one load,
+// closing, applied at once; ?distro=minimal or ?distro=desktop boots that
+// image for one load (distro.ts), ?net=0 turns the network off for one load,
 // ?gpu=0 or ?gpu=1 GPU acceleration off or on, ?vk=0 or ?vk=1 Vulkan off
 // or on.
 // index.html reads the theme before the page draws. autoSuspend is null
 // until the user sets the switch: the device's default (autosuspend.ts);
 // gpu too: the saved session's, else GPU_DEFAULT (session.ts gpuOn()).
-interface Settings { mem: number; net: boolean; gpu: boolean | null; vk: boolean; keep: boolean; theme: ThemeChoice; autoSuspend: boolean | null; askLeave: boolean }
+interface Settings { distro: DistroName; mem: number; net: boolean; gpu: boolean | null; vk: boolean; keep: boolean; theme: ThemeChoice; autoSuspend: boolean | null; askLeave: boolean }
 const SETTINGS_KEY = "fbsd-unkernel-settings";
 const MEMORY_CHOICES = [512, 1024, 2048, 3072];
 const MOBILE = isMobile();
 function loadSettings(): Settings {
-	const d: Settings = { mem: 1024, net: true, gpu: null, vk: true, keep: true, theme: "system", autoSuspend: null, askLeave: true };
+	const d: Settings = { distro: DISTRO_DEFAULT, mem: 1024, net: true, gpu: null, vk: true, keep: true, theme: "system", autoSuspend: null, askLeave: true };
 	try {
 		const s = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}") as Partial<Settings> & { auto?: unknown };
 		return {
+			distro: isDistro(s.distro) ? s.distro : d.distro,
 			mem: MEMORY_CHOICES.includes(s.mem as number) ? (s.mem as number) : d.mem,
 			net: typeof s.net === "boolean" ? s.net : d.net,
 			gpu: typeof s.gpu === "boolean" ? s.gpu : d.gpu,
@@ -122,6 +127,10 @@ const DATA_DISK_SIZE = 8 * 1024 * 1024 * 1024;
 const CONSOLE_READY = "(kwcons)";
 const WISP = "wss://wisp.deglitch.com/";
 const NET_OFF = new URLSearchParams(location.search).get("net") === "0";
+// Cleared when Settings choose the image (the URL's too).
+let DISTRO_PARAM = new URLSearchParams(location.search).get("distro");
+// The site's root images, once the first boot read build.json (Settings).
+let siteDistros: ReadonlyMap<DistroName, DistroImage> | null = null;
 const WAYLAND_OFF = new URLSearchParams(location.search).get("wayland") === "0";
 // Guest GL through kwgpu and unkernel's renderer (virgl.mjs and virgl.wasm,
 // on WebGL2), which nothing loads before the guest's first GL use. On by
@@ -176,6 +185,7 @@ let userSpace = deferred();
 let up = false;
 // The running kernel has the data disk, the network, and the GPU.
 let bootOwned = false;
+let bootDistro: DistroName = DISTRO_DEFAULT;
 let bootNet = false;
 let bootGpu = GPU_DEFAULT;
 // Worth keeping when the tab is hidden: typed into since it booted, or resumed.
@@ -346,7 +356,14 @@ async function boot(resume = false, note = "") {
 		pageNote(note);
 	setStatus("Downloading");
 	const t0 = performance.now();
-	const { kernel, root, renderer, vkShader } = await images();
+	const { kernel, distros, renderer, vkShader } = await images();
+	siteDistros = distros;
+	const pick = chooseDistro(DISTRO_PARAM, settings.distro, distros);
+	if (pick.warn)
+		pageNote(pick.warn);
+	const distro = pick.name;
+	const rootImage = distros.get(distro)!;
+	const root = rootImage.url;
 	const had = diskOwned;
 	const owned = settings.keep && await ownDataDisk();
 	const net = settings.net && !NET_OFF;
@@ -359,7 +376,7 @@ async function boot(resume = false, note = "") {
 	const saved = diskOwned && resume ? await sessionInfo().catch(() => null) : null;
 	const gpu = gpuOn(settings.gpu, GPU_PARAM, GPU_WHY, saved?.gpu);
 	if (diskOwned) {
-		const plan = resumePlan(saved, { owned, memoryMiB: settings.mem, net, gpu });
+		const plan = resumePlan(saved, { owned, distro, memoryMiB: settings.mem, net, gpu });
 		if (plan.resume) {
 			meta = saved;
 			snap = await loadSession().catch((e: unknown) => {
@@ -387,7 +404,7 @@ async function boot(resume = false, note = "") {
 	// browser gives none (WebGL off, a blocklisted GPU) a cold boot's
 	// device has no 3D side, so the snapshot's would not be that machine.
 	if (resume && !snap && owned && im &&
-	    instantFits(im, { memoryMiB: settings.mem, net, gpu: gpu && probeWebGl2() === "", dataDiskSize: DATA_DISK_SIZE }) &&
+	    instantFits(im, { distro, memoryMiB: settings.mem, net, gpu: gpu && probeWebGl2() === "", dataDiskSize: DATA_DISK_SIZE }) &&
 	    !(await dataDiskInfo({ name: DATA_DISK, backend: "opfs" }).catch(() => ({ exists: true }))).exists) {
 		setStatus("Downloading the snapshot");
 		instant = await loadInstant(im, location.href).catch((e: unknown) => {
@@ -453,7 +470,8 @@ async function boot(resume = false, note = "") {
 			...(gpu ? { gl: true, gpu: true } : {}),
 			...(vk ? { vk: true } : {}),
 			disks: [
-				{ kind: "http", url: root.href, readOnly: true },
+				// The size from build.json: Blob does not let the page read Content-Range.
+				{ kind: "http", url: root.href, readOnly: true, ...(rootImage.size ? { size: rootImage.size } : {}) },
 				...(owned ? [{
 					kind: "data" as const, name: DATA_DISK, size: DATA_DISK_SIZE,
 					template: instant?.template ?? kwsparseHeader(DATA_DISK_SIZE, 4096, []),
@@ -512,6 +530,7 @@ async function boot(resume = false, note = "") {
 		return;
 	}
 	bootOwned = owned;
+	bootDistro = distro;
 	bootNet = net;
 	bootGpu = gpu;
 	// A resize while the kernel downloaded and started is not lost.
@@ -619,7 +638,7 @@ function suspend(): Promise<"held" | "stopped"> {
 	const heldP = new Promise<"held">((r) => { held = () => r("held"); });
 	const p = k.snapshot({
 		commit: async (snap, signal) => {
-			meta = await saveSession(snap, { net: bootNet, gpu: bootGpu, screen: screen.text(), terminals: terminals.saved(), shown: terminals.currentTerminal() }, signal);
+			meta = await saveSession(snap, { distro: bootDistro, net: bootNet, gpu: bootGpu, screen: screen.text(), terminals: terminals.saved(), shown: terminals.currentTerminal() }, signal);
 			// Given up after it was stored (the commit's timeout): the
 			// machine runs on past it, so it must not resume.
 			if (signal.aborted)
@@ -1052,6 +1071,9 @@ if (VK_WHY) {
 	setVk.parentElement!.title = VK_WHY;
 }
 const setKeep = $("set-keep") as HTMLInputElement;
+const optDistro = (n: DistroName) => $(`opt-distro-${n}`) as HTMLInputElement;
+const distroSetting = (): DistroName => optDistro("desktop").disabled ? settings.distro :
+    optDistro("desktop").checked ? "desktop" : "minimal";
 const setThemeSel = $("set-theme") as HTMLSelectElement;
 const setAuto = $("set-auto") as HTMLInputElement;
 const setAskLeave = $("set-askleave") as HTMLInputElement;
@@ -1081,6 +1103,10 @@ const gpuSetting = () => GPU_WHY ? settings.gpu :
     settings.gpu === null && setGpu.checked === gpuShown && setGpu.checked === GPU_DEFAULT ? null : setGpu.checked;
 $("settings-open").addEventListener("click", () => {
 	setThemeSel.value = settings.theme;
+	// A site without the Desktop image offers Minimal only.
+	optDistro("desktop").disabled = !siteDistros?.has("desktop");
+	$("opt-distro-desktop-row").hidden = optDistro("desktop").disabled;
+	optDistro(bootDistro).checked = true;
 	setMem.value = String(settings.mem);
 	setNet.checked = settings.net;
 	setGpu.checked = (settings.gpu ?? bootGpu) && !GPU_WHY;
@@ -1100,11 +1126,17 @@ settingsDialog.addEventListener("close", async () => {
 		return;
 	if (saving) {
 		// Kept for the next boot; a session being saved now will not match.
-		saveSettings({ ...settings, mem: Number(setMem.value), net: setNet.checked, gpu: gpuSetting(), vk: VK_WHY ? settings.vk : setVk.checked, keep: setKeep.checked });
+		saveSettings({ ...settings, distro: distroSetting(), mem: Number(setMem.value), net: setNet.checked, gpu: gpuSetting(), vk: VK_WHY ? settings.vk : setVk.checked, keep: setKeep.checked });
 		return;
 	}
 	// The boot deletes a saved session (a suspended one too).
-	settings = { ...settings, mem: Number(setMem.value), net: setNet.checked, gpu: gpuSetting(), vk: VK_WHY ? settings.vk : setVk.checked, keep: setKeep.checked };
+	if (DISTRO_PARAM !== null && distroSetting() !== bootDistro) {
+		DISTRO_PARAM = null;
+		const u = new URL(location.href);
+		u.searchParams.delete("distro");
+		history.replaceState(history.state, "", u);
+	}
+	settings = { ...settings, distro: distroSetting(), mem: Number(setMem.value), net: setNet.checked, gpu: gpuSetting(), vk: VK_WHY ? settings.vk : setVk.checked, keep: setKeep.checked };
 	saveSettings(settings);
 	setBusy(true);
 	await stopKernel("settings changed");

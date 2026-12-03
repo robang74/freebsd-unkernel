@@ -11,6 +11,7 @@
 import assert from "node:assert/strict";
 import { checkMeta, GPU_DEFAULT, gpuBlocker, gpuOn, resumePlan, savedTerminals, ScreenTail, sessionMeta } from "../web/src/session.ts";
 import { instantFits, instantManifest, type InstantManifest } from "../web/src/instant.ts";
+import { chooseDistro, distroImages, imageUrl } from "../web/src/distro.ts";
 import { AutoSuspend, AUTO_SUSPEND_DELAY_S, AUTO_SUSPEND_HOLD_MS, AUTO_SUSPEND_SAVE_FAILURES, AUTO_SUSPEND_TRIES, autoSuspendBlocker, autoSuspendChoice,
     autoSuspendDelay, LEAVE_OFFER_MS, LEAVE_STAYED_MS, Pause, SuspendSaveError, wantLeavePrompt, type SuspendFacts } from "../web/src/autosuspend.ts";
 import type { KernelSnapshot } from "../unkernel/js/core/snapshot.ts";
@@ -29,10 +30,10 @@ async function check(name: string, fn: () => void | Promise<void>) {
 const snap = { fingerprint: "abc123", memory: new Uint8Array(1024 * 1048576), ttys: [{ id: "s1" }, { id: "s3" }] } as unknown as KernelSnapshot;
 
 await check("record", () => {
-	const m = sessionMeta(snap, 42, { net: true, gpu: true, screen: "x", terminals: [{ n: 3, id: "s3" }, { n: 1, id: "s1" }, { n: 2, id: "gone" }], shown: 2 }, 7);
-	assert.deepEqual(m, { saved: 7, fingerprint: "abc123", memoryMiB: 1024, net: true, gpu: true, bytes: 42, screen: "x",
+	const m = sessionMeta(snap, 42, { distro: "minimal", net: true, gpu: true, screen: "x", terminals: [{ n: 3, id: "s3" }, { n: 1, id: "s1" }, { n: 2, id: "gone" }], shown: 2 }, 7);
+	assert.deepEqual(m, { saved: 7, fingerprint: "abc123", distro: "minimal", memoryMiB: 1024, net: true, gpu: true, bytes: 42, screen: "x",
 	    terminals: [{ n: 1, id: "s1" }, { n: 3, id: "s3" }], shown: 0 });
-	assert.equal(sessionMeta(snap, 1, { net: false, gpu: false, screen: "", terminals: [{ n: 3, id: "s3" }], shown: 3 }).shown, 3);
+	assert.equal(sessionMeta(snap, 1, { distro: "minimal", net: false, gpu: false, screen: "", terminals: [{ n: 3, id: "s3" }], shown: 3 }).shown, 3);
 	assert.deepEqual(savedTerminals([{ n: 1, id: "s1" }], undefined), []);
 	assert.deepEqual(checkMeta(JSON.parse(JSON.stringify(m))), m);
 	// A record from a page without the GPU setting had no GPU.
@@ -40,7 +41,7 @@ await check("record", () => {
 });
 
 await check("record shape", () => {
-	const m = sessionMeta(snap, 42, { net: true, gpu: false, screen: "", terminals: [{ n: 1, id: "s1" }], shown: 1 });
+	const m = sessionMeta(snap, 42, { distro: "minimal", net: true, gpu: false, screen: "", terminals: [{ n: 1, id: "s1" }], shown: 1 });
 	for (const bad of [null, 3, "x", { ...m, saved: "1" }, { ...m, terminals: "t" }, { ...m, terminals: [{ n: 0, id: "a" }] },
 	    { ...m, terminals: [{ n: 10, id: "a" }] }, { ...m, terminals: [{ n: 1, id: "" }] }, { ...m, terminals: [{ n: 1, id: "a" }, { n: 1, id: "b" }] },
 	    { ...m, net: undefined }, { ...m, gpu: "yes" }, { ...m, shown: 10 }, { ...m, shown: 1.5 }, { ...m, bytes: Infinity },
@@ -66,8 +67,8 @@ await check("GPU acceleration default", () => {
 	assert.equal(gpuOn(true, "1", "no WebGL2"), false);
 	// A switch the user never set (null) follows the saved session, so a
 	// record saved under another default still resumes; else the default.
-	const old = sessionMeta(snap, 1, { net: true, gpu: false, screen: "", terminals: [], shown: 0 });
-	const here = (gpu: boolean) => ({ owned: true, memoryMiB: 1024, net: true, gpu });
+	const old = sessionMeta(snap, 1, { distro: "minimal", net: true, gpu: false, screen: "", terminals: [], shown: 0 });
+	const here = (gpu: boolean) => ({ owned: true, distro: "minimal", memoryMiB: 1024, net: true, gpu });
 	assert.equal(gpuOn(null, null, null), GPU_DEFAULT);
 	assert.equal(gpuOn(null, null, null, old.gpu), false);
 	assert.equal(resumePlan(old, here(gpuOn(null, null, null, old.gpu))).resume, true);
@@ -87,7 +88,7 @@ await check("instant snapshot fits", () => {
 	assert.equal(instantManifest({ instant: { ...m, gpu: undefined } as unknown as InstantManifest })?.gpu, false);
 	assert.equal(instantManifest({ instant: { ...m, gpu: "yes" } as unknown as InstantManifest }), null);
 	// The default machine (GPU on) starts from the default snapshot.
-	const here = { memoryMiB: 1024, net: true, gpu: gpuOn(GPU_DEFAULT, null, null), dataDiskSize: 8 * 2 ** 30 };
+	const here = { distro: "minimal", memoryMiB: 1024, net: true, gpu: gpuOn(GPU_DEFAULT, null, null), dataDiskSize: 8 * 2 ** 30 };
 	assert.equal(instantFits(instantManifest({ instant: m })!, here), true);
 	// Any other machine boots cold: a snapshot restores only onto its own devices.
 	assert.equal(instantFits(m, { ...here, gpu: false }), false);
@@ -95,11 +96,13 @@ await check("instant snapshot fits", () => {
 	assert.equal(instantFits(m, { ...here, net: false }), false);
 	assert.equal(instantFits(m, { ...here, memoryMiB: 2048 }), false);
 	assert.equal(instantFits(m, { ...here, dataDiskSize: 4 * 2 ** 30 }), false);
+	// Desktop boots cold: the snapshot was made on Minimal.
+	assert.equal(instantFits(m, { ...here, distro: "desktop" }), false);
 });
 
 await check("resume plan", () => {
-	const m = sessionMeta(snap, 1, { net: true, gpu: false, screen: "", terminals: [], shown: 0 });
-	const here = { owned: true, memoryMiB: 1024, net: true, gpu: false };
+	const m = sessionMeta(snap, 1, { distro: "minimal", net: true, gpu: false, screen: "", terminals: [], shown: 0 });
+	const here = { owned: true, distro: "minimal", memoryMiB: 1024, net: true, gpu: false };
 	assert.deepEqual(resumePlan(m, here), { resume: true, discard: null });
 	assert.deepEqual(resumePlan(null, here), { resume: false, discard: null });
 	// Another tab has the data disk: the record is that tab's.
@@ -107,9 +110,51 @@ await check("resume plan", () => {
 	assert.match(resumePlan(m, { ...here, memoryMiB: 2048 }).discard ?? "", /1024 MB of memory/);
 	assert.match(resumePlan(m, { ...here, net: false }).discard ?? "", /network on/);
 	assert.equal(resumePlan(m, { ...here, net: false }).resume, false);
+	// A session on the other image boots cold; a record from before the
+	// choice ran on Minimal.
+	assert.match(resumePlan(m, { ...here, distro: "desktop" }).discard ?? "", /saved on the Minimal image/);
+	assert.equal(checkMeta({ ...JSON.parse(JSON.stringify(m)), distro: undefined })?.distro, "minimal");
+	assert.equal(checkMeta({ ...JSON.parse(JSON.stringify(m)), distro: "../x" }), null);
 	// A snapshot restores onto the machine it was taken on: GPU or none.
 	assert.match(resumePlan(m, { ...here, gpu: true }).discard ?? "", /GPU acceleration off/);
 	assert.equal(resumePlan({ ...m, gpu: true }, here).resume, false);
+});
+
+await check("distros", () => {
+	const site = new URL("https://freebsd.example.org/x/index.html");
+	const blob = "https://abc123.public.blob.vercel-storage.com/desktop-0123456789abcdef.uzip";
+	assert.equal(imageUrl("minimal-0123.uzip", site)?.href, "https://freebsd.example.org/x/minimal-0123.uzip");
+	assert.equal(imageUrl(blob, site)?.href, blob);
+	for (const bad of ["http://abc123.public.blob.vercel-storage.com/d.uzip", "https://evil.example/d.uzip",
+	    "https://abc.public.blob.vercel-storage.com.evil.example/d.uzip", `${blob}?x=1`, "https://u@abc.public.blob.vercel-storage.com/d.uzip",
+	    "https://abc.public.blob.vercel-storage.com:444/d.uzip", "https://abc.public.blob.vercel-storage.com/a/d.uzip",
+	    "../minimal.uzip", "javascript:alert(1)", "http://127.0.0.1:5298/d.uzip", 42])
+		assert.equal(imageUrl(bad, site), null, String(bad));
+	// A development server's test serves the image from another loopback origin.
+	assert.equal(imageUrl("http://127.0.0.1:5298/d.uzip", new URL("http://localhost:5297/"))?.port, "5298");
+	const b = { files: { kernel: "k.wasm", root: "minimal-old.uzip" }, distros: [
+		{ name: "minimal", url: "minimal-new.uzip", size: 5, sha256: "a".repeat(64), image: "minimal-1" },
+		{ name: "desktop", url: blob, size: 7, sha256: "b".repeat(64), image: "desktop-1" },
+		{ name: "other", url: "o.uzip", size: 1 }] };
+	const have = distroImages(b, site);
+	assert.deepEqual([...have.keys()], ["minimal", "desktop"]);
+	assert.equal(have.get("desktop")?.size, 7);
+	// An older deploy: Minimal only, under files.root, its size not known.
+	const old = distroImages({ files: b.files }, site);
+	assert.deepEqual([...old.keys()], ["minimal"]);
+	assert.equal(old.get("minimal")?.url.pathname, "/x/minimal-old.uzip");
+	assert.equal(old.get("minimal")?.size, undefined);
+	assert.deepEqual(distroImages({ ...b, distros: [{ ...b.distros[1], url: "https://evil.example/d.uzip" }] }, site).has("desktop"), false);
+	assert.deepEqual(chooseDistro(null, "minimal", have), { name: "minimal", warn: null });
+	assert.deepEqual(chooseDistro(null, "desktop", have), { name: "desktop", warn: null });
+	assert.deepEqual(chooseDistro("desktop", "minimal", have), { name: "desktop", warn: null });
+	assert.match(chooseDistro("nosuch", "desktop", have).warn ?? "", /unknown distro "nosuch"/);
+	assert.equal(chooseDistro("nosuch", "desktop", have).name, "minimal");
+	// Not echoed unless plain (the note goes to the console).
+	assert.equal(chooseDistro("\x1b[2J", "minimal", have).warn, "unknown distro: booting Minimal");
+	assert.equal(imageUrl(`${blob}?`, site), null);
+	assert.deepEqual(chooseDistro(null, "desktop", old).name, "minimal");
+	assert.match(chooseDistro("desktop", "minimal", old).warn ?? "", /not on this site/);
 });
 
 await check("screen tail", () => {

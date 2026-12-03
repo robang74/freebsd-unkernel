@@ -203,6 +203,12 @@
 
 ## Blob store (`deploy/blob`)
 
+- [Low] `deploy/blob`, `scripts/deploy-pages.sh`: deploys never delete
+  desktop images, so each desktop rebuild leaves another ~742 MiB in the
+  store. A cleanup step (deploy/blob/prune.ts) should delete
+  `desktop-*.uzip` objects named by neither the current nor the previous
+  deploy's build.json (the one pages-carry keeps), run after a successful
+  publish, never in a dry run, and list what it deletes.
 - [Low] `deploy/blob/publish.ts` a rerun seconds after an upload whose
   check failed can see the new object's transient 404, upload again and
   fail on "already exists"; a later rerun finds it. Retry the probe's 404

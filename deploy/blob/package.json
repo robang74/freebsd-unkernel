@@ -1,0 +1,13 @@
+{
+  "name": "fbsd-unkernel-blob",
+  "private": true,
+  "description": "Deploy tooling: publishes the desktop image to Vercel Blob (scripts/deploy-pages.sh)",
+  "license": "BSD-2-Clause",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "dependencies": {
+    "@vercel/blob": "2.9.0"
+  }
+}

@@ -2194,7 +2194,26 @@ FreeBSD forces it.
   gets a `distros` list (`{ name, url, size, sha256, image }`; minimal's
   entry is the Pages file). The store is Vercel Blob (public store
   `freebsd-unkernel`; its base URL and the upload token are in the
-  git-ignored `scripts/local.env`). Blob answers `Range: bytes=N-M` and
+  git-ignored `scripts/local.env`, which `deploy/blob/publish.ts` reads
+  itself, so the token is in no argument list, environment, log or
+  page). `deploy-pages.sh` publishes the image with it: present when a
+  one-byte Range read through the public URL gives the image's size
+  (Blob's HEAD carries no Content-Length) and then checked with Range
+  reads of a few slices and of the end (`bytes=N-`) against the local
+  file, else uploaded in parts and read back whole, its SHA-256 compared.
+  The deploy refuses a desktop image
+  built on another minimal image than the one it publishes:
+  `mkdistro.sh` writes `minimal.id` (the image id and the uzip's SHA-256)
+  and `mkdesktop.sh` `desktop.id` (the same and its base, the minimal
+  image's id), and the deploy compares the base with the minimal image's
+  id (its `kw-image`, a hash of the tree, so a rebuild of the same tree
+  keeps it). `DESKTOP=0` deploys without the desktop image, for speed;
+  `scripts/test-blob.sh` runs the upload path against the store with a
+  small object under `test/`. The image carries FreeBSD's official
+  packages, GPL ones among them, whose corresponding source is the public
+  ports tree and its distfiles, and our libdrm, whose source is the
+  port's distfile with `distro/patches/libdrm` (`scripts/mklibdrm.sh`).
+  Blob answers `Range: bytes=N-M` and
   `bytes=N-` with 206 and the right bytes, cross-origin and without a
   preflight (Range is CORS-safelisted; its OPTIONS answers 405, so the
   page sends no other header), with `Access-Control-Allow-Origin: *` and

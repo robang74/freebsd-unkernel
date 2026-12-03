@@ -23,6 +23,7 @@
 # with the Vulkan headers unkernel pins (unkernel/vk/pins.sh); its
 # manifest is distro/usr/share/vulkan/icd.d/kw_icd.json.
 #   scripts/mkdistro.sh   -> /Volumes/Optaine/fbsd-unkernel/distro/minimal.uzip
+#                            and minimal.id (the image id, the uzip's SHA-256)
 #   scripts/mkdistro.sh desktop
 #                         -> minimal.uzip, then desktop.uzip from it
 #                            (scripts/mkdesktop.sh)
@@ -105,7 +106,7 @@ R=$B/distro-root
 P=$B/distro-pkg
 # pkgbase installs some files immutable (schg).
 [ -d "$R" ] && sudo chflags -R noschg "$R"
-sudo rm -rf "$R" "$P" "$B/minimal.ufs" "$B/minimal.uzip"
+sudo rm -rf "$R" "$P" "$B/minimal.ufs" "$B/minimal.uzip" "$B/minimal.id"
 sudo mkdir -p "$R" "$P/repos" "$P/db" "$P/cache"
 # Our own packages, from a local directory: nothing to verify against.
 sudo sh -c "cat > $P/repos/local.conf" <<EOR
@@ -202,6 +203,7 @@ sudo chmod 444 "$R/usr/lib/kw-distro" "$R/usr/lib/kw-image"
 echo "image id: $ID"
 
 cd "$B"
+echo "$ID" > minimal.id
 sudo makefs -t ffs -B little -Z -o version=2,bsize=4096,fsize=4096 \
     -o label=kwroot,minfree=0 -b 10% minimal.ufs "$R"
 sudo mkuzip -A zstd -C 9 -s 65536 -o minimal.uzip minimal.ufs
@@ -214,6 +216,14 @@ then
 	exit 1
 fi
 rsync -a -e "$SSH" "$HOST:fbsd-unkernel/world/minimal.uzip" "$OUT/"
+# minimal.id: the image's id and the uzip's SHA-256, for mkdesktop.sh (the
+# desktop image's base) and deploy-pages.sh (build.json).
+ID=$($SSH "$HOST" cat fbsd-unkernel/world/minimal.id)
+case ${ID#minimal-} in
+"$ID"|*[!0-9a-f]*) ID= ;;
+esac
+[ ${#ID} -eq 24 ] || { echo "mkdistro: bad image id from the build host" >&2; exit 1; }
+echo "$ID $(shasum -a 256 "$OUT/minimal.uzip" | cut -d' ' -f1)" > "$OUT/minimal.id"
 echo "$rev" > "$OUT/wlandr.rev"
 tail -3 "$LOG"
 [ "${1:-minimal}" = minimal ] || exec "$TOP/scripts/mkdesktop.sh"

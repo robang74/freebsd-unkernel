@@ -33,6 +33,23 @@
 # reload). The site is then two deploys' files, about 135 MB (each file
 # well under GitHub's 100 MiB limit; Pages allows 1 GB). Two deploys
 # within the CDN's ten minutes can still strand a load of the first.
+# The desktop image (PLAN.md section 3.15; scripts/mkdesktop.sh) is over
+# GitHub's file limit, so it is published to the Vercel Blob store as
+# desktop-<sha16>.uzip by deploy/blob/publish.ts: uploaded only when that
+# object is not in the store yet and then read back whole (its SHA-256
+# compared), a present one checked with Range reads against the local
+# file, and never deleted (a running tab keeps its image). The
+# deploy refuses a desktop image built on another minimal image than the
+# one it publishes (distro/desktop.id records the base, minimal.id the
+# minimal image's id). build.json lists both images in `distros` (name,
+# url, size, sha256, image id); the page cannot read the size from Blob's
+# responses. The token stays in scripts/local.env: publish.ts reads it
+# from there. The desktop image's packages (GPL ones among them) are
+# FreeBSD's official packages, whose source is the public ports tree and
+# its distfiles; our libdrm's is distro/patches/libdrm and
+# scripts/mklibdrm.sh over the port's distfile.
+#   DESKTOP=0 scripts/deploy-pages.sh
+# deploys without the desktop image (no `desktop` in distros).
 #   DEPLOY_DRY_RUN=1 scripts/deploy-pages.sh
 # builds web/dist as a deploy would, without the source checks and without
 # publishing it; DEPLOY_PREVIOUS=DIR takes the previous deploy's tree from
@@ -60,10 +77,23 @@ SRC=$TOP/freebsd-src
 W=/Volumes/Optaine/fbsd-unkernel
 
 DRY=${DEPLOY_DRY_RUN:-}
+DESKTOP=${DESKTOP:-1}
 prev=${DEPLOY_PREVIOUS:-}
 [ -z "$prev" ] || prev=$(cd "$prev" && pwd) || exit 1
 
 die() { echo "deploy-pages: $*" >&2; exit 1; }
+case $DESKTOP in
+0|1) ;;
+*) die "DESKTOP is 0 or 1" ;;
+esac
+sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
+# isid NAME ID: is ID an image id of NAME (NAME-, 16 hex digits)?
+isid() {
+	case ${2#"$1"-} in
+	"$2"|*[!0-9a-f]*) return 1 ;;
+	esac
+	[ ${#2} -eq $((${#1} + 17)) ]
+}
 
 # public REPO SHA: can anyone see commit SHA in the GitHub repository REPO?
 # Asked without credentials, so a private repository fails.
@@ -88,6 +118,20 @@ unkernel_repo=https://github.com/$UNKERNEL_REPO
 "$TOP/scripts/kbuild.sh" kernel.full
 KB_FETCH_ONLY=1 "$TOP/scripts/kboot.sh"
 DISTRO_OUT= "$TOP/scripts/mkdistro.sh"
+read -r mid msum < "$W/distro/minimal.id" ||
+    die "no $W/distro/minimal.id: run scripts/mkdistro.sh"
+isid minimal "$mid" || die "bad image id in $W/distro/minimal.id"
+DIMG=$W/distro/desktop.uzip
+if [ "$DESKTOP" = 1 ]; then
+	read -r did dsum dbase < "$W/distro/desktop.id" ||
+	    die "no desktop image: run scripts/mkdesktop.sh, or deploy with DESKTOP=0"
+	isid desktop "$did" && isid minimal "$dbase" ||
+	    die "bad image ids in $W/distro/desktop.id"
+	[ "$dbase" = "$mid" ] ||
+	    die "the desktop image is built on $dbase, not on this deploy's $mid: run scripts/mkdesktop.sh"
+	[ "$(sha "$DIMG")" = "$dsum" ] ||
+	    die "$DIMG is not the image desktop.id describes: run scripts/mkdesktop.sh"
+fi
 # The page's wland is the relay's commit: vite builds the one checked here
 # (FBSD_WLAND_REV, web/vite.config.ts).
 wland=$(cat "$W/distro/wlandr.rev")
@@ -131,11 +175,13 @@ inst=$tmp/instant
 mkdir "$inst"
 node "$TOP/scripts/mkinstant.ts" dist/kernel.wasm dist/minimal.uzip "$inst" ||
     die "scripts/mkinstant.ts failed: no instant boot artifact"
-sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
 ksum=$(sha dist/kernel.wasm)
 rsum=$(sha dist/minimal.uzip)
 kname=kernel-$(echo "$ksum" | cut -c1-16).wasm
 rname=minimal-$(echo "$rsum" | cut -c1-16).uzip
+[ "$rsum" = "$msum" ] ||
+    die "the page's minimal.uzip is not $W/distro/minimal.id's image"
+rsize=$(stat -f %z dist/minimal.uzip)
 mv dist/kernel.wasm "dist/$kname"
 mv dist/minimal.uzip "dist/$rname"
 gname=gl-$(cat dist/virgl.mjs dist/virgl.wasm dist/kwvk-naga.wasm | shasum -a 256 | cut -c1-16)
@@ -147,7 +193,29 @@ cp -R "$W/pkgrepo/pkg/$PKGABI" dist/pkg/ ||
 node "$TOP/scripts/pkgrepo-verify.ts" "dist/pkg/$PKGABI" "$PKGPUB" ||
     die "our package repository does not verify: run scripts/mkpkgrepo.sh"
 cp "$inst"/instant-*.gz dist/
+# The desktop image, in the Blob store before build.json names it (a dry
+# run says what it would upload).
+durl= dsize=
+if [ "$DESKTOP" = 1 ]; then
+	dsize=$(stat -f %z "$DIMG")
+	dname=desktop-$(echo "$dsum" | cut -c1-16).uzip
+	[ "$TOP/deploy/blob/node_modules/.package-lock.json" -nt "$TOP/deploy/blob/package-lock.json" ] ||
+	    (cd "$TOP/deploy/blob" && npm ci --ignore-scripts --no-audit --no-fund)
+	out=$(node "$TOP/deploy/blob/publish.ts" ${DRY:+--dry-run} "$DIMG" "$dname") ||
+	    die "the desktop image is not in the Blob store"
+	# What publish.ts hashed and uploaded is the image desktop.id names.
+	read -r durl usize usum <<EOF
+$out
+EOF
+	case $durl in
+	https://*.public.blob.vercel-storage.com/"$dname") ;;
+	*) die "deploy/blob/publish.ts printed a bad URL" ;;
+	esac
+	[ "$usize" = "$dsize" ] && [ "$usum" = "$dsum" ] ||
+	    die "$DIMG changed during the deploy"
+fi
 INST=$inst KSUM=$ksum RSUM=$rsum KNAME=$kname RNAME=$rname GNAME=$gname GL=$glrev \
+MID=$mid RSIZE=$rsize DURL=$durl DSIZE=$dsize DSUM=${dsum:-} DID=${did:-} \
 KERNEL=$kernel KERNEL_REPO=https://github.com/$KERNEL_REPO \
 UNKERNEL=$unkernel UNKERNEL_REPO=$unkernel_repo \
 WLAND=$wland WLAND_REPO=https://github.com/$WLAND_REPO \
@@ -168,7 +236,10 @@ const b = {
 	gl: e.GL,
 	files: { kernel: e.KNAME, root: e.RNAME, gl: e.GNAME },
 	instant: m,
+	distros: [{ name: "minimal", url: e.RNAME, size: Number(e.RSIZE), sha256: e.RSUM, image: e.MID }],
 };
+if (e.DURL)
+	b.distros.push({ name: "desktop", url: e.DURL, size: Number(e.DSIZE), sha256: e.DSUM, image: e.DID });
 fs.writeFileSync("dist/build.json", JSON.stringify(b, null, 1) + "\n");
 ' || exit 1
 touch dist/.nojekyll

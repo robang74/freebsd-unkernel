@@ -172,6 +172,26 @@
   narrows that, but a crafted first name can still match a filter's
   magic (p620's libarchive runs the external lz4 for one).
 
+## Blob store (`deploy/blob`)
+
+- [Low] `scripts/local.env` holds `BLOB_READ_WRITE_TOKEN`, and about ten
+  scripts source it (kbuild.sh, mkdistro.sh, ...): `sh -x` of any of them
+  prints the token, and a token already exported in the environment would
+  reach their children. Move the `BLOB_*` lines to a file only
+  `deploy/blob/env.ts` reads.
+- [Low] `deploy/blob/publish.ts` a rerun seconds after an upload whose
+  check failed can see the new object's transient 404, upload again and
+  fail on "already exists"; a later rerun finds it. Retry the probe's 404
+  briefly, or treat that error as present and check.
+- [Low] `scripts/mkdistro.sh`, `mkdesktop.sh` take the image id with a
+  second ssh after the rsync of the uzip; a concurrent build on the host
+  could pair one build's id with another's uzip. Have the host write the
+  id with the uzip's SHA-256 and compare it with the local hash.
+- [Low] `npm audit` flags cross-spawn 7.0.6 and zod 4.1.11 under
+  `@vercel/oidc`: reached only when no token is given (the OIDC path),
+  which deploy/blob never takes. Move when fixed versions are two weeks
+  old.
+
 ## Page (`web/`, `scripts/deploy-pages.sh`)
 
 - [Low] `web/src/main.ts` a session paused before a deploy that changed

@@ -33,7 +33,9 @@
 # tree), and makes UFS and the uzip with mkdistro.sh's flags.
 #   scripts/mkdistro.sh desktop  (builds minimal, then runs this)
 #   scripts/mkdesktop.sh         -> .../distro/desktop.uzip, from the
-#                                   minimal image mkdistro.sh last built
+#                                   minimal image mkdistro.sh last built,
+#                                   and desktop.id (the image id, the uzip's
+#                                   SHA-256, the minimal image's id)
 # Environment: KB_HOST, KB_SSH_KEY as for kbuild.sh (scripts/local.env),
 # DISTRO_OUT as for mkdistro.sh. Logs: .../logs/mkdesktop{,-guest}.log.
 # scripts/test-desktop-unpack.sh tests the host's extraction.
@@ -51,13 +53,18 @@ WORK=$W/desktop-build
 LOG=$W/logs/mkdesktop.log
 GLOG=$W/logs/mkdesktop-guest.log
 mkdir -p "$W/logs"
-for f in "$MIN" "$PORTS" "$OURS/meta.conf"; do
+for f in "$MIN" "$OUT/minimal.id" "$PORTS" "$OURS/meta.conf"; do
 	[ -e "$f" ] || { echo "mkdesktop: no $f (mkdistro.sh, mkpkgcache.sh, mkpkgrepo.sh)" >&2; exit 1; }
 done
 MINSUM=$(shasum -a 256 "$MIN" | cut -d' ' -f1)
 case $MINSUM in
 *[!0-9a-f]*|'') echo "mkdesktop: no hash of $MIN" >&2; exit 1;;
 esac
+# The minimal image's id is the desktop image's base, which deploy-pages.sh
+# checks against the minimal image it publishes.
+read -r MINID MINIDSUM < "$OUT/minimal.id"
+[ "$MINIDSUM" = "$MINSUM" ] ||
+    { echo "mkdesktop: $OUT/minimal.id is not $MIN's: run scripts/mkdistro.sh" >&2; exit 1; }
 T0=$(date +%s)
 rm -rf "$WORK"
 mkdir -p "$WORK/disk"
@@ -218,7 +225,7 @@ trap 'rm -f "$B/desktop-stream.img"' EXIT
 [ "$(sha256 -q minimal.uzip)" = "$1" ] ||
     { echo "world/minimal.uzip is not the image the guest ran"; exit 1; }
 [ ! -d "$P" ] || sudo chflags -R noschg "$P"
-sudo rm -rf "$P" desktop.ufs desktop.uzip
+sudo rm -rf "$P" desktop.ufs desktop.uzip desktop.id
 sudo mkdir -m 700 "$P" "$S"
 desktop_unpack desktop-stream.img "$S"
 echo "packages: $(sudo cat "$S/usr/lib/kw-packages" | wc -l | tr -d ' ')"
@@ -237,6 +244,7 @@ ID=desktop-$(echo "$T" | grep -v '^#' | sha256 -q | cut -c 1-16)
 sudo sh -c "echo $ID > '$D/usr/lib/kw-image'"
 sudo chmod 444 "$D/usr/lib/kw-distro" "$D/usr/lib/kw-image"
 echo "image id: $ID"
+echo "$ID" > desktop.id
 sudo makefs -t ffs -B little -Z -o version=2,bsize=4096,fsize=4096 \
     -o label=kwroot,minfree=0 -b 10% desktop.ufs "$D"
 sudo mkuzip -A zstd -C 9 -s 65536 -o desktop.uzip desktop.ufs
@@ -251,6 +259,14 @@ then
 	exit 1
 fi
 rsync -a -e "$SSH" "$HOST:fbsd-unkernel/world/desktop.uzip" "$OUT/"
+# desktop.id: the image's id, the uzip's SHA-256 and the minimal image's
+# id it was built from, for deploy-pages.sh.
+ID=$($SSH "$HOST" cat fbsd-unkernel/world/desktop.id)
+case ${ID#desktop-} in
+"$ID"|*[!0-9a-f]*) ID= ;;
+esac
+[ ${#ID} -eq 24 ] || { echo "mkdesktop: bad image id from the build host" >&2; exit 1; }
+echo "$ID $(shasum -a 256 "$OUT/desktop.uzip" | cut -d' ' -f1) $MINID" > "$OUT/desktop.id"
 T2=$(date +%s)
 echo "time: guest $((T1 - T0)) s, build host $((T2 - T1)) s, all $((T2 - T0)) s" |
     tee -a "$LOG"

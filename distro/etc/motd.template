@@ -17,9 +17,9 @@ Graphical programs (Wayland) open in the page's Display tab:
     pkg install dejavu foot          a font first, then the program
     foot &                           Ctrl-A w (Cmd-J w on a Mac) shows it
 X11 programs also need:  pkg install xwayland-satellite      (then xeyes &)
-OpenGL programs also need the drivers:  pkg install mesa-dri libglvnd
-  (they use your GPU when GPU acceleration is on in the page's settings)
-Vulkan programs also need the loader:   pkg install vulkan-loader
+OpenGL and Vulkan programs (once, about 5 minutes):
+    pkg install mesa-dri libglvnd vulkan-loader
+They use your GPU when GPU acceleration is on in the page's settings.
 
 Terminals: Ctrl-A c opens one, Ctrl-A 1-9 switches, Ctrl-A x closes.
 

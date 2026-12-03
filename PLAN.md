@@ -1385,7 +1385,11 @@ its parent exits and lives on without it, seen by `EVFILT_PROC` and
   app's copy is written to the page's clipboard only while the display
   has the page's focus, within 5 s of a key or click there (else at the
   next one); a copy made while a terminal tab is shown leaves the page's
-  clipboard alone. Drags from the host stay off (`dnd: false`).
+  clipboard alone.
+- **Drags from the host.** wland's drag and drop bridge, over an app's
+  surface only: the app sees a Wayland drag, and dropped files as
+  `text/uri-list` once they are in the guest's `~/Downloads` (section
+  3.17); dragged text, HTML or a link as it is.
 - **HiDPI.** The output's scale follows `devicePixelRatio`; X windows are
   shown at scale 1 and upscaled (`--lodpi`). *Provisional (W3):* at scale
   2 a copy-mode frame has four times the pixels; if `foot` is sluggish
@@ -2295,6 +2299,45 @@ reaches the host byte for byte at 48000 Hz S16_LE stereo with virtual
 channels off, and through them at 8000 Hz U8 mono (sound, then silence),
 at the guest's pace;
 without host audio `/dev/dsp` still drains on the clock.
+
+### 3.17 Files from the host: Transfers
+
+The page puts host files into the guest as unkernel's page does
+(`web/src/drop.ts`, `upload.ts`, `transfers.ts` there): files dropped
+anywhere on the page, pasted, or picked with Send files... in the
+Transfers panel land in `~/Downloads` of kwtty's default user (root on
+FreeBSD, the user the terminals run as: `/root/Downloads`, on the data
+disk). `web/src/upload.ts` is unkernel's `upload.ts` with FreeBSD's
+`stat(1)` and `link(1)`: each file is streamed to `/bin/sh` on kwtty's
+pipes (never whole in page memory), written to a hidden temporary file,
+checked for its size, and hard-linked to its name, or "name (2).ext" up to
+999 where that is taken, so nothing is replaced and a reader never sees a
+partial file. `link(1)` is `link(2)`: a name the guest took with a symbolic
+link or a directory is neither followed nor entered. Names lose `/` and
+control characters ("../../etc/passwd" becomes ".._.._etc_passwd") and are
+cut to 200 bytes. A file larger than the free space is refused before its
+bytes are sent; a failed or cancelled upload removes its temporary file
+(on SIGHUP, which Cancel sends), and the files of uploads cut short by the
+machine stopping are removed before a kernel's first upload (no upload
+outlives its kernel: pipe sessions are not detachable). A file system
+without hard links fails the upload. Folders are not copied. A paste is
+files only when its text is just their names (macOS adds them); text that
+comes with a picture of itself (a spreadsheet's copy) stays text.
+
+`web/src/transfers.ts` keeps the record (in memory, the last 20 finished)
+and shows it in the Transfers panel (top bar; Now with a bar, the rate and
+Cancel, Recent with where each went and errors in red, Clear, Send
+files...); its button shows the share done while one runs, then a tick or
+`!` until the panel is opened, and a notice says where files went. A drop
+on a Wayland app's surface is wland's (section 3.13: the page makes the
+bridge with `createDndBridge()`, its container answering for the apps'
+surfaces only, the same test `transfers.ts` makes). Every other drop is
+cancelled, so the browser never opens a dropped file over the running
+machine. What the guest prints (the path, an error) is shown as text only.
+Unlike unkernel's page, a drop on a terminal does not go to its shell's
+directory (that needs the shell's cwd, which unkernel reads from `/proc`),
+and the panel has no saves to the host or clipboard section (TODO.md).
+The test is `scripts/test-transfers.sh`.
 
 ## 4. Phases
 

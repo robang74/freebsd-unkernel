@@ -42,15 +42,20 @@
 //   app's copy is written to the page's clipboard when the display has the
 //   page's focus and a key or press there is under 5 s old, else at the
 //   next key or press there (a copy made while away lands then); a paste
-//   chord there hands the page's clipboard to the focused app. Drags from
-//   the host stay off (dnd: false).
+//   chord there hands the page's clipboard to the focused app.
+// - Drags from the host: wland's drag and drop bridge (createDndBridge(),
+//   not createWland's, which would claim the whole panel), over an app's
+//   surface only (transfers.ts takes the rest of the page): the app sees a
+//   Wayland drag, and dropped files as text/uri-list once `hooks.files`
+//   put them in the guest's ~/Downloads (dragged text, HTML or a link as it
+//   is).
 // - Phone width (NARROW): a new window is maximized to the panel.
 // - wland's callbacks run inside its event dispatch, where a call into its
 //   engine is not safe: maximizing and passing the keyboard on run after
 //   it (a microtask).
 import type { KernelHandle } from "../../unkernel/js/core/instance.ts";
 import type { VsockConnection, VsockListener } from "../../unkernel/js/core/vsock.ts";
-import type { Wland, WindowEntry } from "wland/client";
+import type { DndBridge, Wland, WindowEntry } from "wland/client";
 import { gpuSource, stats as bufferStats, type Stats } from "../../unkernel/web/src/wayland/buffers.ts";
 
 /** The host port wland's relay dials (wlandr --link vsock:2:1023). */
@@ -68,6 +73,8 @@ export interface WaylandHooks {
 	 *  title of the focused one (else the last focused, else the topmost),
 	 *  and whether a window is new since the last call. */
 	windows(count: number, title: string, added: boolean): void;
+	/** Files dropped on an app: put them in the guest, resolve their absolute paths. */
+	files(files: File[]): Promise<string[]>;
 	log(line: string): void;
 }
 
@@ -76,6 +83,8 @@ export interface Wayland {
 	windows(): WindowEntry[];
 	/** Give the keyboard to the display (its tab was shown). */
 	focus(): void;
+	/** An app's surface is at `el` (a drop there is the app's). */
+	appAt(el: Element): boolean;
 	/** Stop listening and dispose wland: its windows go. */
 	stop(): void;
 	/** The compositor's counts: GL commits by resource (gpuCommits,
@@ -94,6 +103,7 @@ export function attachWayland(vm: KernelHandle, hooks: WaylandHooks): Wayland | 
 	const gpu = gpuSource(vm.gl?.gpu, undefined, log);
 	let stopped = false;
 	let mine: Wland | null = null;
+	let dnd: DndBridge | null = null;
 	// The window that last had the keyboard (its key), for focus(); whether
 	// it still has it; the windows seen (keys), to tell a new one; the new
 	// ones not yet maximized (NARROW).
@@ -200,12 +210,14 @@ export function attachWayland(vm: KernelHandle, hooks: WaylandHooks): Wayland | 
 			link: W.createStreamLink(link),
 			...(gpu ? { gpu } : {}),
 			autoFocus: false,
+			// Its own bridge would claim drags over the whole panel: see `dnd` below.
 			dnd: false,
 			onWindowsChange: changed,
 			onFocusChange: changed,
 			onEvent(ev) {
 				if (stopped)
 					return;
+				dnd?.handle(ev);
 				if (ev.type === "open") {
 					log("[page] wayland: compositor started");
 					hooks.link(true);
@@ -225,10 +237,19 @@ export function attachWayland(vm: KernelHandle, hooks: WaylandHooks): Wayland | 
 				w.raise();
 		}, { capture: true, signal: ac.signal });
 		// Stopped while wland started: this kernel is gone.
-		if (stopped)
+		if (stopped) {
 			wl.dispose();
-		else
-			mine = wl;
+			return;
+		}
+		mine = wl;
+		// Drags over an app's surface only (as unkernel's waylandDnd()): the
+		// bridge asks its container only whether an element is in it, and
+		// transfers.ts asks appAt() the same. An app reads dropped files
+		// once they are in the guest: large ones take a while.
+		const region = document.createElement("div");
+		region.contains = (n) => !!n && !!wl.view.surfaceOf(n);
+		dnd = W.createDndBridge({ engine: wl.engine, view: wl.view, input: wl.input, container: region,
+		    files: hooks.files, filesTimeout: 10 * 60_000, log: (l) => log(`[page] wayland: ${l}`) });
 	};
 	void (async () => {
 		for (;;) {
@@ -268,6 +289,7 @@ export function attachWayland(vm: KernelHandle, hooks: WaylandHooks): Wayland | 
 
 	return {
 		windows: () => mine?.windows() ?? [],
+		appAt: (el) => !!mine?.view.surfaceOf(el),
 		focus() {
 			const list = mine?.windows().filter((w) => !w.minimized) ?? [];
 			const w = list.find((x) => x.focused) ?? list.find((x) => x.key === lastFocused) ?? topmost(list);
@@ -290,6 +312,8 @@ export function attachWayland(vm: KernelHandle, hooks: WaylandHooks): Wayland | 
 			idle = null;
 			r?.(null);
 			pending = null;
+			dnd?.dispose();
+			dnd = null;
 			mine?.dispose();
 			mine = null;
 		},

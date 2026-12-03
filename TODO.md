@@ -218,6 +218,23 @@
 
 ## Page (`web/`, `scripts/deploy-pages.sh`)
 
+- [Low] `web/src/transfers.ts` a drop on a terminal goes to
+  `~/Downloads`; unkernel's page puts it in the shell's directory when the
+  shell is at its prompt and pastes the quoted paths when a program runs
+  (`unkernel/web/src/upload.ts` `promptDir()`, from `/proc`). FreeBSD
+  would need the terminal's foreground process and cwd from
+  `kern.proc` (procstat). Dragged text or links on a terminal are not
+  pasted either.
+- [Low] `web/src/transfers.ts` the Transfers panel has no saves to the
+  host (unkernel's `wayland/copyout.ts`, `readPaths()`) and no Clipboard
+  section.
+- [Low] `tests/transfers-browser.mjs` drops on a Wayland app's surface
+  (wland's bridge, `web/src/wayland.ts`) and on the Display tab around
+  the apps are not tested; a drop on foot in `tests/wlapps-browser.mjs`
+  would cover both.
+- [Low] `web/src/upload.ts` the free-space check uses df's Avail, which
+  leaves out UFS's reserve that root may use: near a full disk it refuses
+  a file that would fit.
 - [Low] `web/src/main.ts` a session paused before a deploy that changed
   the kernel or the root image boots cold after it (the next load boots
   the new deploy's files, and the SDK refuses the snapshot), though

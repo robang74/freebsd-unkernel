@@ -45,6 +45,7 @@ import { dataDiskInfo, resetDataDisk } from "../../unkernel/js/web/disk.ts";
 import { ConsoleRouter } from "../../unkernel/js/core/console.ts";
 import { probeWebGl2 } from "../../unkernel/js/core/gl.ts";
 import { setupSystemPanel } from "./system-panel.ts";
+import { setupTransfers, uploadFiles } from "./transfers.ts";
 import { createTerminals, DISPLAY } from "./terminals.ts";
 import { APPLE, installShortcuts, PREFIX } from "./keys.ts";
 import { attachWayland, type Wayland } from "./wayland.ts";
@@ -260,6 +261,7 @@ function startDisplay(k: KernelHandle): Wayland | null {
 				terminals.markDisplay();
 			windowCount = count;
 		},
+		files: uploadFiles,
 		log: klogAdd,
 	});
 }
@@ -771,11 +773,12 @@ $("resume").addEventListener("click", () => {
 
 // The notice over the terminals: Paused (with Continue), the offer of
 // Pause after the user stayed on the page, why something was not saved, or
-// that the site was updated (with Reload; it stays). One at a time; `ms`
+// that the site was updated (with Reload; it stays), or that files were
+// copied in (transfers.ts). One at a time; `ms`
 // hides it after that long.
 let noticeRun: (() => void) | null = null;
 let noticeTimer: ReturnType<typeof setTimeout> | undefined;
-type NoticeKind = "paused" | "offer" | "failed" | "gone" | "";
+type NoticeKind = "paused" | "offer" | "failed" | "gone" | "transfer" | "";
 let noticeKind: NoticeKind = "";
 function showNotice(kind: NoticeKind, text: string, action?: { label: string; run: () => void }, ms?: number) {
 	// Nothing replaces the offer to reload a site that was updated.
@@ -1081,6 +1084,17 @@ $("klog-open").addEventListener("click", () => {
 });
 klogDialog.addEventListener("close", () => terminals.focus());
 setupSystemPanel(() => vm, () => terminals.focus());
+setupTransfers({
+	// Not while paused or saving: the machine runs nothing then.
+	vm: () => (vm !== null && up && !busy && !saving && release === null ? vm : null),
+	appAt: (el) => !!wayland && el.closest("#display") !== null && wayland.appAt(el),
+	// Over no other notice.
+	notify: (text) => {
+		if (noticeKind === "" || noticeKind === "transfer")
+			showNotice("transfer", text, undefined, 6000);
+	},
+	log: klogAdd,
+});
 
 // Settings: shown with the current choices; "Save and reboot" keeps them
 // and boots again with them (stopping the kernel, as a reset does).

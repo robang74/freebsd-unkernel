@@ -2107,7 +2107,8 @@ Display tab by external buffer: rc.d/wlandr starts the relay with
 `--external-buffers` where `wlandr --version` lists it, the page gives
 wland unkernel's `gpuSource()` with `vm.vk` (wayland.ts), so wland
 offers `wland_external_buffer_manager_v1`, the ICD names each image by
-(its connection's random token << 32) | export id, and the page resolves
+(its connection's random token << 32) | its random export id (another
+client has to guess all 64 bits to show it), and the page resolves
 a commit with `vm.vk.externalImage()`, a GPU-to-GPU copy on the Vulkan
 device; no pixel crosses the link. Where any part is missing (the
 Vulkan setting off, the renderer's canvas probe failed, another

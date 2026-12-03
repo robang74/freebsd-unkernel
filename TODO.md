@@ -805,15 +805,6 @@
   Until it is, an app on it may draw nothing; `GSK_RENDERER=gl` or the
   Vulkan setting off are the workarounds. Add gtk4 to the cache and a
   gtk4-demo window to scripts/test-vkcube.sh.
-- [Medium] Vulkan external buffers `unkernel/js/core/vk-host.ts`
-  (`external()`, `exportImages`): an external id is (connection token <<
-  32) | export id, and export ids count from 1, so only the 32-bit random
-  token keeps one guest Wayland client (another user in group video) from
-  showing another's swapchain image in its own window by guessing (about
-  2^31 commits; the guest cannot read the page's pixels back, so spoofing,
-  not a leak). Fix in unkernel: random non-zero export ids per
-  connection, or pin a token to the first wland connection (`commit.conn`)
-  that resolves it.
 - [Low] Vulkan `web/src/wayland.ts`: no page switch to force readback
   (unkernel's `?wlgpu=0`); only the guest's `KWVK_EXTERNAL=0` or the
   Vulkan setting off.

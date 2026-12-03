@@ -596,12 +596,14 @@
   `distro/usr/share/vulkan/icd.d/kw_icd.json` copy unkernel's
   `vk/icd/build.sh`; a FreeBSD mode there (compiler and sysroot from the
   caller) would keep them in one place.
-- [High] Vulkan `scripts/test-kwvk.sh`: the Pause step is unverified.
-  Its first run found unkernel's host refusing `vkCmdFillBuffer` with
-  `VK_WHOLE_SIZE` ("upload buffer overflow", `unkernel/js/core/vk-exec.ts`
-  line 30), which lost the device, and the program then hung instead of
-  getting an error from its fence wait; tests/vk/vkhold.c now fills an
-  explicit size. Run the test again and fix or report both upstream.
+- [Medium] `unkernel/js/core/vk-host.ts` (texture view swizzles, the
+  `texture-component-swizzle` feature gate): on Playwright's
+  headless shell build 1194 (this Mac's), a sampled depth texture loses
+  the device: `createView` rejects the `swizzle` member ("not of type
+  GPUTextureComponentSwizzle"), and unkernel's `test/vk/host/check.mjs`
+  stops there. Browsers of that generation may hit it on the page; check
+  which Chrome versions expose the feature with the older shape and gate
+  the swizzle on it.
 - [Low] unkernel `js/core/instance.ts` documents the `vk` option's vsock
   port as 1021; `VK_PORT` and the ICD use 1018.
 - [Low] `rc.d/wlandr` one relay, root's. A desktop user other than root

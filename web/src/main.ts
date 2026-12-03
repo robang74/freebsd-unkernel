@@ -501,6 +501,9 @@ async function boot(resume = false, note = "") {
 				{
 					kind: "http", url: root.href, readOnly: true, ...(rootImage.size ? { size: rootImage.size } : {}),
 					...(rootImage.parts ? { parts: rootImage.parts.map((p) => ({ url: p.url.href, size: p.size })) } : {}),
+					// The warm set: fetched up front, in a few large requests,
+					// on a cold boot only (a restore has its caches back).
+					...(rootImage.prefetch && !from ? { prefetch: rootImage.prefetch } : {}),
 				},
 				...(owned ? [{
 					kind: "data" as const, name: DATA_DISK, size: DATA_DISK_SIZE,

@@ -223,19 +223,14 @@
 
 ## Page (`web/`, `scripts/deploy-pages.sh`)
 
-- [Medium] `web/src/main.ts`, `scripts/mkdesktop.sh`: a cold Desktop
-  boot to a foot window makes about 141 requests (61 MB), nearly all one
-  after another (at most 2 in flight) and 110 of them single 256 KiB
-  chunks the guest reads at random, so each costs Blob's time to first
-  byte: 26.5 s at 100 ms per request against a local server (the cached
-  parts), 46.8 s at 250 ms (2026-12-03, scripts/test-desktop-browser.sh
-  FOOT_ONLY=1). Larger chunks trade requests for bytes (512 KiB: 109
-  requests, 88 MB, 27.8 s at 150 ms; 1 MiB: 88, 127 MB, 24.8 s; 256 KiB:
-  141, 61 MB, 31.3 s), a loss on a slow link, and read-ahead does not
-  help random reads. The lever is a warm set: record the chunks a boot and
-  foot read and fetch them up front in a few large requests (a list in
-  build.json, or a layout that puts them first, as unkernel's Debian
-  image does, HttpBaseOptions.background).
+- [Low] `scripts/mkwarm.sh`: the desktop warm set is recorded under
+  Node, without a display or GPU, so foot is stood in for by `foot
+  --version`, `fc-match` plus a read of its font, and `xkbcli
+  compile-keymap`; the set also holds those stand-ins' own binaries and
+  the whole font file, and misses whatever the page's boot reads that
+  this does not (one chunk in the browser test). Recording in the
+  browser test itself (its served ranges, `RANGES_OUT`, without
+  read-ahead) would match the page exactly.
 
 - [Low] `web/src/transfers.ts` a drop on a terminal goes to
   `~/Downloads`; unkernel's page puts it in the shell's directory when the

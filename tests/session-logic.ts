@@ -166,6 +166,29 @@ await check("distros", () => {
 	assert.equal(parted([part(0, K + 3)])?.parts?.length, 1);
 	assert.equal(parted(Array.from({ length: 257 }, (_, i) => part(i, K)), 257 * K), undefined);
 	assert.equal(parted(Array.from({ length: 256 }, (_, i) => part(i, K)), 256 * K)?.parts?.length, 256);
+	// A warm set: [offset, length] ranges inside the image, bounded in count
+	// and in bytes counted in whole chunks; a bad one is dropped, the image kept.
+	const M = 1024 * K, warm = (prefetch: unknown, size = M + K, one = false) => distroImages({ ...b, distros: [
+		one ? { ...b.distros[1], size, prefetch } : { name: "desktop", parts: [part(0, M), part(1, size - M)], size, sha256: "b".repeat(64), image: "desktop-1", prefetch }] },
+		site, store).get("desktop");
+	assert.deepEqual(warm([[M, 5], [0, 2 * K], [3, 4]])?.prefetch, [[M, 5], [0, 2 * K], [3, 4]]);
+	assert.deepEqual(warm([[0, 7]], 7, true)?.prefetch, [[0, 7]]);
+	assert.deepEqual(warm([[M - 1, K + 1]])?.prefetch, [[M - 1, K + 1]]);
+	for (const bad of [[], "x", [[0]], [[0, 1, 2]], [[M + K, 1]], [[M, K + 1]], [[-1, 2]], [[0, 0]], [[0.5, 1]], [["0", 1]],
+	    [null], [[0, 1], [Number.MAX_SAFE_INTEGER, 1]], [[1, Number.MAX_SAFE_INTEGER]]]) {
+		const d = warm(bad);
+		assert.ok(d && d.prefetch === undefined && d.parts?.length === 2, JSON.stringify(bad));
+	}
+	// 64 MiB in whole chunks: 256 one-byte ranges in 256 chunks are, one more is not.
+	const big = 300 * K, ones = (n: number) => Array.from({ length: n }, (_, i) => [i * K + 1, 1]);
+	assert.equal(warm(ones(256), big, true)?.prefetch?.length, 256);
+	assert.equal(warm(ones(257), big, true)?.prefetch, undefined);
+	// A range over a chunk boundary counts both chunks.
+	assert.equal(warm([...ones(254), [255 * K - 1, 2]], big, true)?.prefetch?.length, 255);
+	assert.equal(warm([...ones(255), [256 * K - 1, 2]], big, true)?.prefetch, undefined);
+	// Each range counts its chunks, overlapping or not: at most 256 ranges.
+	assert.equal(warm(Array.from({ length: 256 }, () => [0, 1]), big, true)?.prefetch?.length, 256);
+	assert.equal(warm(Array.from({ length: 257 }, () => [0, 1]), big, true)?.prefetch, undefined);
 	assert.deepEqual(chooseDistro(null, "minimal", have), { name: "minimal", warn: null });
 	assert.deepEqual(chooseDistro(null, "desktop", have), { name: "desktop", warn: null });
 	assert.deepEqual(chooseDistro("desktop", "minimal", have), { name: "desktop", warn: null });

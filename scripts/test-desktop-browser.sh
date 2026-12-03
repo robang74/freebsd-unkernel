@@ -11,7 +11,10 @@
 # PART_SIZE bytes (default 64 MiB; 0: one object), each request DELAY_MS
 # later (default 150: between Blob's time to first byte from its CDN cache,
 # about 100, and without it, 200-300).
-# FOOT_ONLY=1 stops after the foot window (timing runs).
+# The desktop entry has the image's warm set (distro/desktop.warm,
+# scripts/mkwarm.sh) unless WARM=0.
+# FOOT_ONLY=1 stops after the foot window (timing runs); RANGES_OUT=FILE
+# writes the image ranges served until then (tests/desktop-browser.mjs).
 # Needs the kernel (scripts/kboot.sh), distro/minimal.uzip and
 # distro/desktop.uzip with their .id files (scripts/mkdistro.sh desktop),
 # and playwright-core in $W/pw.
@@ -51,10 +54,18 @@ if [ "$PART_SIZE" -gt 0 ]; then
 else
 	DLOC='"url":"http://127.0.0.1:'$BLOB_PORT/$DNAME'"'
 fi
+# The warm set (scripts/mkwarm.sh), as deploy-pages.sh lists it, unless
+# WARM=0 (the image read lazily only).
+DWARM=
+if [ "${WARM:-1}" != 0 ]; then
+	[ "$(head -1 "$D/desktop.warm" 2>/dev/null)" = "$DSUM" ] ||
+	    { echo "no warm set of desktop.uzip: run scripts/mkwarm.sh (or WARM=0)" >&2; exit 1; }
+	DWARM=',"prefetch":['$(tail -n +2 "$D/desktop.warm" | awk '{ printf "%s[%d,%d]", (NR > 1 ? "," : ""), $1, $2 }')']'
+fi
 DISTROS=$W/test-desktop/distros.json
 cat > "$DISTROS" <<JSON
 [{"name":"minimal","url":"minimal.uzip","size":$(stat -f %z "$D/minimal.uzip"),"sha256":"$MSUM","image":"$MID"},
- {"name":"desktop",$DLOC,"size":$DSIZE,"sha256":"$DSUM","image":"$DID"}]
+ {"name":"desktop",$DLOC,"size":$DSIZE,"sha256":"$DSUM","image":"$DID"$DWARM}]
 JSON
 
 # The page takes an off-site image from FBSD_IMAGE_STORE only: here the
@@ -70,7 +81,7 @@ until curl -sf "http://localhost:$PORT/" > /dev/null; do
 	[ $i -lt 60 ] || { echo "FAIL: the page server did not start" >&2; exit 1; }
 	sleep 1
 done
-PW=$PW PART_SIZE=$PART_SIZE DELAY_MS=$DELAY_MS FOOT_ONLY=${FOOT_ONLY:-} timeout 3600 node "$TOP/tests/desktop-browser.mjs" \
+PW=$PW PART_SIZE=$PART_SIZE DELAY_MS=$DELAY_MS FOOT_ONLY=${FOOT_ONLY:-} RANGES_OUT=${RANGES_OUT:-} timeout 3600 node "$TOP/tests/desktop-browser.mjs" \
     "http://localhost:$PORT/?net=0" "$SHOTS" "$D/desktop.uzip" "$BLOB_PORT" "$DNAME" >> "$LOG" 2>&1 || true
 
 fail=0

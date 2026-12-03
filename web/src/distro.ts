@@ -13,6 +13,15 @@
 // (PLAN.md 3.15). The disk reads the parts as one image
 // (HttpBaseOptions.parts): their sizes must sum to the image's, and each
 // but the last be a multiple of the disk's chunk (PART_ALIGN).
+// Desktop's entry may have `prefetch`, its warm set (scripts/mkwarm.sh):
+// the [offset, length] byte ranges a boot to foot reads, in the order it
+// first reads them, which the disk fetches up front in a few large
+// requests (HttpBaseOptions.prefetch) instead of one round trip per chunk
+// the guest asks for (PLAN.md 3.15). The page holds the list to the image
+// (each range inside it) and to MAX_PREFETCH_BYTES counted in whole chunks,
+// range by range (so to 256 ranges), so a list cannot make the page fetch
+// more than that; a list that fails is dropped, and the image is read
+// lazily.
 // A site without the list (an older deploy, a development server) has
 // Minimal only, under build.json's `files.root` or minimal.uzip.
 //
@@ -39,13 +48,16 @@ export const DISTROS = ["minimal", "desktop"] as const;
 export type DistroName = (typeof DISTROS)[number];
 export const DISTRO_DEFAULT: DistroName = "minimal";
 
-/** A root image this site has: its URL (its first part's) and, from build.json, its size and parts. */
-export interface DistroImage { url: URL; size?: number; parts?: Array<{ url: URL; size: number }> }
+/** A root image this site has: its URL (its first part's) and, from build.json, its size, parts and warm set. */
+export interface DistroImage { url: URL; size?: number; parts?: Array<{ url: URL; size: number }>; prefetch?: Array<[number, number]> }
 
 /** At most this many parts: 64 MiB parts of a 16 GiB image. */
 const MAX_PARTS = 256;
 /** HttpBase's default chunk, which every part but the last must be a multiple of. */
 const PART_ALIGN = 256 * 1024;
+
+/** A warm set's bound: bytes in whole chunks (the disk fetches whole chunks), range by range. */
+export const MAX_PREFETCH_BYTES = 64 * 1024 * 1024;
 
 const FILE_PATH = /^\/[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
@@ -86,16 +98,46 @@ export function distroImages(b: BuildInfo | null, page: URL, store: string): Map
 		if (o.parts === undefined) {
 			const url = imageUrl(o.url, page, store);
 			if (url)
-				out.set(o.name, { url, size: o.size as number });
+				out.set(o.name, { url, size: o.size as number, ...warm(o.prefetch, o.size as number) });
 			continue;
 		}
 		const parts = imageParts(o.parts, o.size as number, page, store);
 		if (parts)
-			out.set(o.name, { url: parts[0].url, size: o.size as number, parts });
+			out.set(o.name, { url: parts[0].url, size: o.size as number, parts, ...warm(o.prefetch, o.size as number) });
 	}
 	if (!out.has("minimal"))
 		out.set("minimal", { url: new URL(plainName(b?.files?.root) ?? "minimal.uzip", page) });
 	return out;
+}
+
+/**
+ * An entry's `prefetch` as { prefetch } if it is a warm set of an image of
+ * `size`: a list of [offset, length] ranges, each inside the image,
+ * together no more than MAX_PREFETCH_BYTES in whole chunks (PART_ALIGN,
+ * the disk's), each range's counted (so at most 256 ranges). Else (none,
+ * or a bad one) {}. The disk's open() refuses a list it would not take
+ * (unkernel's checkPrefetch(), a failed boot): this must refuse at least
+ * that.
+ */
+function warm(list: unknown, size: number): { prefetch?: Array<[number, number]> } {
+	if (!Array.isArray(list) || list.length === 0)
+		return {};
+	const out: Array<[number, number]> = [];
+	let bytes = 0;
+	for (const r of list as unknown[]) {
+		if (!Array.isArray(r) || r.length !== 2)
+			return {};
+		const [off, len] = r as unknown[];
+		if (!Number.isSafeInteger(off) || !Number.isSafeInteger(len) || (off as number) < 0 || (len as number) <= 0 ||
+		    (len as number) > size - (off as number))
+			return {};
+		const o = off as number, l = len as number;
+		bytes += (Math.ceil((o + l) / PART_ALIGN) - Math.floor(o / PART_ALIGN)) * PART_ALIGN;
+		if (bytes > MAX_PREFETCH_BYTES)
+			return {};
+		out.push([o, l]);
+	}
+	return { prefetch: out };
 }
 
 /** An entry's `parts` (see imageUrl() for each URL), if they describe an image of `size`; else null. */

@@ -137,6 +137,11 @@ if [ "$DESKTOP" = 1 ]; then
 	    die "the desktop image is built on $dbase, not on this deploy's $mid: run scripts/mkdesktop.sh"
 	[ "$(sha "$DIMG")" = "$dsum" ] ||
 	    die "$DIMG is not the image desktop.id describes: run scripts/mkdesktop.sh"
+	# The warm set (scripts/mkwarm.sh): the image's hash, then its ranges.
+	dwarm=$(cat "$W/distro/desktop.warm" 2>/dev/null) || dwarm=
+	[ "$(printf '%s\n' "$dwarm" | head -1)" = "$dsum" ] ||
+	    die "no warm set of $DIMG in $W/distro/desktop.warm: run scripts/mkwarm.sh"
+	dwarm=$(printf '%s\n' "$dwarm" | tail -n +2)
 fi
 # The page's wland is the relay's commit: vite builds the one checked here
 # (FBSD_WLAND_REV, web/vite.config.ts).
@@ -241,7 +246,7 @@ EOF
 	    die "deploy/blob/publish.ts printed parts outside $store, or not this image's"
 fi
 INST=$inst KSUM=$ksum RSUM=$rsum KNAME=$kname RNAME=$rname GNAME=$gname GL=$glrev \
-MID=$mid RSIZE=$rsize DPARTS=$dparts DSIZE=$dsize DSUM=${dsum:-} DID=${did:-} \
+MID=$mid RSIZE=$rsize DPARTS=$dparts DSIZE=$dsize DSUM=${dsum:-} DID=${did:-} DWARM=${dwarm:-} \
 KERNEL=$kernel KERNEL_REPO=https://github.com/$KERNEL_REPO \
 UNKERNEL=$unkernel UNKERNEL_REPO=$unkernel_repo \
 WLAND=$wland WLAND_REPO=https://github.com/$WLAND_REPO \
@@ -266,7 +271,22 @@ const b = {
 };
 if (e.DPARTS) {
 	const parts = e.DPARTS.split("\n").map((l) => ({ url: l.split(" ")[0], size: Number(l.split(" ")[1]) }));
-	b.distros.push({ name: "desktop", parts, size: Number(e.DSIZE), sha256: e.DSUM, image: e.DID });
+	// The warm set, held to what the page takes (web/src/distro.ts warm()):
+	// ranges inside the image, at most 64 MiB in whole 256 KiB chunks.
+	const K = 262144, size = Number(e.DSIZE);
+	let bytes = 0;
+	const prefetch = e.DWARM.split("\n").map((l) => {
+		const m = /^([0-9]+) ([0-9]+)$/.exec(l);
+		const r = m ? [Number(m[1]), Number(m[2])] : [-1, 0];
+		bytes += (Math.ceil((r[0] + r[1]) / K) - Math.floor(r[0] / K)) * K;
+		return r;
+	});
+	if (prefetch.some(([o, n]) => !Number.isSafeInteger(o) || !Number.isSafeInteger(n) || o < 0 || n <= 0 || n > size - o) ||
+	    bytes > 64 * 1024 * 1024) {
+		console.error("deploy-pages: bad warm set in distro/desktop.warm: run scripts/mkwarm.sh");
+		process.exit(1);
+	}
+	b.distros.push({ name: "desktop", parts, size, sha256: e.DSUM, image: e.DID, prefetch });
 }
 fs.writeFileSync("dist/build.json", JSON.stringify(b, null, 1) + "\n");
 ' || exit 1

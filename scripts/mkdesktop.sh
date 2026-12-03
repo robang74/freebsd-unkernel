@@ -35,7 +35,8 @@
 #   scripts/mkdesktop.sh         -> .../distro/desktop.uzip, from the
 #                                   minimal image mkdistro.sh last built,
 #                                   and desktop.id (the image id, the uzip's
-#                                   SHA-256, the minimal image's id)
+#                                   SHA-256, the minimal image's id), then
+#                                   desktop.warm (scripts/mkwarm.sh)
 # Environment: KB_HOST, KB_SSH_KEY as for kbuild.sh (scripts/local.env),
 # DISTRO_OUT as for mkdistro.sh. Logs: .../logs/mkdesktop{,-guest}.log.
 # scripts/test-desktop-unpack.sh tests the host's extraction.
@@ -271,3 +272,5 @@ T2=$(date +%s)
 echo "time: guest $((T1 - T0)) s, build host $((T2 - T1)) s, all $((T2 - T0)) s" |
     tee -a "$LOG"
 grep -e '^packages:' -e '^image id' -e '^tree:' -e '^ufs:' -e '^uzip:' "$LOG"
+# The warm set the page fetches up front (deploy-pages.sh needs it).
+DISTRO_OUT=$OUT "$TOP/scripts/mkwarm.sh"

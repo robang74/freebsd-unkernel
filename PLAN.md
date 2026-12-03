@@ -2249,7 +2249,29 @@ FreeBSD forces it.
   every read, about 100 ms. A cold Desktop boot to a foot window makes
   about 141 requests, one after another, so against a local server that
   adds 250 ms per request (one object) it took 46.8 s, and 26.5 s at
-  100 ms (the parts); TODO.md has the lever for the rest, a warm set.
+  100 ms (the parts). The rest is the warm set: `scripts/mkwarm.sh` (run
+  by `mkdesktop.sh`) boots the image under Node on a blank data disk,
+  runs the browser test's first visit (`pkg info foot`, then what foot
+  reads with a display: `foot --version` for its binary and libraries,
+  its font through fontconfig, the keymap through `xkbcli
+  compile-keymap`; there is no display or GPU under Node), and records
+  the 256 KiB chunks read until then, as `[offset, length]` ranges in
+  the order first read, at most 64 MiB (`distro/desktop.warm`, bound to
+  the image by its SHA-256);
+  `deploy-pages.sh` puts them in desktop's entry as `prefetch`, and the
+  page passes them to the disk on a cold boot (a restore has its caches
+  back; unkernel's list `HttpBaseOptions.prefetch`:
+  every chunk claimed at once, fetched in pieces of up to 4 MiB, 4 in
+  flight, a piece a read waits for moved first). The page drops a list
+  with a range outside the image or over 64 MiB counted in whole chunks
+  (`web/src/distro.ts` `warm()`), so build.json cannot make it fetch more.
+  Measured 2026-12-03 (local server, `test-desktop-browser.sh
+  FOOT_ONLY=1`): the warm set is 50 ranges, 49.8 MiB; boot to a foot
+  window went from 26.0 s, 141 requests, 61.0 MB at 100 ms per request
+  and 31.3 s, 141, 61.0 MB at 150 ms to 17.3 s, 56 requests, 50.0 MB at
+  either, with one lazy chunk outside the set: what is left is the
+  boot's own time. Minimal needs none: its instant boot restores a
+  snapshot.
   64 MiB is under the 100 MB measured to cache and a multiple of the
   disk's 256 KiB chunk. A page that knows no `parts` finds no `url` in
   desktop's entry and offers Minimal only, and a session paused on the

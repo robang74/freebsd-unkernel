@@ -26,8 +26,9 @@
 //   that many bytes, desktop-<sha16>-<PART_SIZE>-<i>.part, as
 //   deploy-pages.sh does; DELAY_MS: the second origin answers each request
 //   that much later, as Blob's edge does; FOOT_ONLY=1: stop after the foot
-//   window, for timing runs)
-import { createReadStream, statSync } from "node:fs";
+//   window, for timing runs; RANGES_OUT=FILE: write the image ranges served
+//   until then, "OFFSET LENGTH" per request in the order asked, to FILE)
+import { createReadStream, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 
@@ -51,7 +52,7 @@ const object = (path) => {
 	const at = m && m[1] === stem ? Number(m[2]) * PART : size;
 	return at < size ? [at, Math.min(size, at + PART)] : null;
 };
-const served = { gets: 0, bytes: 0, preflights: 0, other: 0, inflight: 0, maxInflight: 0, sizes: new Map() };
+const served = { gets: 0, bytes: 0, preflights: 0, other: 0, inflight: 0, maxInflight: 0, sizes: new Map(), ranges: [] };
 const blob = createServer(async (req, res) => {
 	res.setHeader("access-control-allow-origin", "*");
 	if (req.method === "OPTIONS") {
@@ -90,6 +91,7 @@ const blob = createServer(async (req, res) => {
 	}
 	res.setHeader("content-length", end - start + 1);
 	served.bytes += end - start + 1;
+	served.ranges.push(`${base + start} ${end - start + 1}`);
 	const kib = Math.ceil((end - start + 1) / 1024);
 	served.sizes.set(kib, (served.sizes.get(kib) ?? 0) + 1);
 	createReadStream(image, { start: base + start, end: base + end }).pipe(res);
@@ -167,6 +169,8 @@ try {
 
 	console.log(`served ${served.gets} GETs, ${(served.bytes / 1048576).toFixed(1)} MB of ${(size / 1048576).toFixed(0)} MB, ` +
 	    `${served.preflights} preflights, ${served.other} other, at most ${served.maxInflight} at once`);
+	if (process.env.RANGES_OUT)
+		writeFileSync(process.env.RANGES_OUT, served.ranges.join("\n") + "\n");
 	console.log(`request sizes (KiB x count): ${[...served.sizes].sort((a, b) => a[0] - b[0]).map(([k, n]) => `${k}x${n}`).join(" ")}`);
 	if (served.preflights || served.other)
 		throw new Error("the page sent a request Blob would refuse");

@@ -82,6 +82,25 @@
 
 ## Tests
 
+- [Medium] `scripts/kbuild.sh` two runs for one `KB_NAME` at once (two
+  tests that build first, started side by side: test-display,
+  test-kwgpu-mesa, test-kwgpu, test-instant, test-kwvirtio, test-restore,
+  test-roundtrip) rsync, `config` and `make` in the same build-host tree,
+  so one can fail or fetch a torn `kernel.full`. Hold a lock (lockf(1)
+  on the build host around the rsyncs and the build) for the run.
+- [Low] `scripts/` test-kwvk, test-kwtty, test-session, test-vsock,
+  test-terminals, test-wlandr, test-wlapps, test-sysinfo, test-wlprereq,
+  test-site-update, test-klog, test-memory, test-winsize and the
+  test-park* scripts test the last kernel the build host built (kboot.sh
+  fetches it) without building the tree first, and the page tests among
+  them (test-session, test-wlapps, test-site-update) serve
+  `kernel-main.wasm` whatever `KB_NAME` is. A stale kernel fails them in
+  ways that look like regressions. Build first (KB_NOBUILD=1 to skip) and
+  pass `FBSD_KERNEL`, as test-display does.
+- [Low] `scripts/kbuild.sh` truncates its log only after the ssh and rsync
+  steps, so a failure there leaves the previous build's log, which a
+  test's "FAIL: build (log in ...)" then points at; the tests also name
+  `$W/logs` where kbuild.sh honours `LOGDIR`.
 - [Medium] run the applicable kyua tests from FreeBSD's `tests.txz` (the
   Phase 2 exit's second half); needs the full base root on kwblk.
 
@@ -556,15 +575,6 @@
 - [Low] `freebsd-src/usr.sbin/pkg` the pkg(7) bootstrap tries the
   repositories in directory order, not by priority: a guest bootstrapping
   pkg may ask our site for `Latest/pkg.pkg` (404) before FreeBSD's.
-- [High] `scripts/test-display.sh` the GL case fails on HEAD 9fb213d as
-  well (three runs, logs `test-display-baseline.log` and
-  `test-display-gpudefault-run{1,2}.log` under the scratch logs
-  directory): glmark2-es2-wayland on virgl prints its build scene's
-  header and never finishes (still running after 600 s), the page counts
-  0 commits while the link carried about 37 MB in, and the relay-copy
-  step that follows gets no answer. The G3 gate passed at 17:04 the
-  same day; the distro image was rebuilt after it (18:01), so look there
-  (wlandr, Mesa from the package cache) first.
 - [Medium] `web/` a profile that stored its settings while GPU
   acceleration was off by default (any Settings apply, theme, auto-suspend
   or leave-question change wrote the whole object) has `gpu: false`

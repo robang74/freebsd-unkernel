@@ -19,7 +19,9 @@
 # $FBSD_GL (default .../gl-wasm).
 #   scripts/test-kwgpu-mesa.sh   -> PASS or FAIL; log in .../logs/test-kwgpu-mesa-*.log
 # NOREPO=1 turns our repository off in the guest (Mesa gets FreeBSD's
-# libdrm): the must-fail run, in which the virgl checks fail.
+# libdrm): the must-fail run, in which the virgl checks fail. The kernel
+# is built from the tree first (kbuild.sh, which rebuilds only what changed);
+# KB_NOBUILD=1 tests kernel-$KB_NAME.wasm as it is, FBSD_KERNEL another one.
 # Environment: KB_NAME, KB_HOST, KB_SSH_KEY as for kbuild.sh; PW names
 # playwright-core's directory.
 set -eu
@@ -42,7 +44,13 @@ PKGFILES=$(cd "$OURS" && find . -type f | sed 's|^\./||' | tr '\n' ' ')
 [ ! -f "$TOP/scripts/local.env" ] || . "$TOP/scripts/local.env"
 : "${KB_HOST:?set KB_HOST (scripts/local.env)}"
 SSH="ssh -o BatchMode=yes${KB_SSH_KEY:+ -i $KB_SSH_KEY -o IdentitiesOnly=yes}"
-KB_FETCH_ONLY=1 "$TOP/scripts/kboot.sh"
+if [ -z "${KB_NOBUILD:-}" ]; then
+	"$TOP/scripts/kbuild.sh" kernel.full ||
+	    { echo "FAIL: build (log in $W/logs/kbuild-$NAME.log)"; exit 1; }
+	KB_FETCH_ONLY=1 "$TOP/scripts/kboot.sh"
+fi
+K=${FBSD_KERNEL:-$W/kernel-$NAME.wasm}
+[ -f "$K" ] || { echo "no $K: build it (unset KB_NOBUILD)" >&2; exit 1; }
 : > "$LOG"
 
 # glread, dynamically linked for the image (aarch64, our world's libc,
@@ -68,7 +76,7 @@ then
 fi
 rsync -a -e "$SSH" "$KB_HOST:fbsd-unkernel/glread/glread" "$D/glread"
 
-"$TOP/scripts/web.sh" --port "$PORT" --strictPort > "$W/logs/test-kwgpu-mesa-web.log" 2>&1 &
+FBSD_KERNEL=$K "$TOP/scripts/web.sh" --port "$PORT" --strictPort > "$W/logs/test-kwgpu-mesa-web.log" 2>&1 &
 WEB=$!
 stop() { kill $WEB 2>/dev/null || true; pkill -P $WEB 2>/dev/null || true; }
 trap stop EXIT

@@ -46,6 +46,13 @@ const browser = await chromium.launch({ args: ["--enable-features=WebAssemblyJSP
     "--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
 const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
 page.on("pageerror", (e) => console.log("pageerror", e.message));
+// The page's console errors, the first 20 (a stalled page may log one a
+// frame); the log line does not match test-display.sh's FAIL summary.
+let consoleErrors = 0;
+page.on("console", (m) => {
+	if (m.type() === "error" && ++consoleErrors <= 20)
+		console.log(`console error: ${m.text().slice(0, 300)}`);
+});
 page.on("dialog", (d) => d.accept().catch(() => {}));
 const tarServer = createServer((req, res) => {
 	res.writeHead(200, { "content-type": "application/x-tar", "content-length": statSync(repoTar).size,
@@ -134,8 +141,24 @@ async function glmark(name) {
 	console.log(`fps ${name}: ${fps} (${renderer}), status ${status ?? "none: still running after 600 s"}`);
 	console.log(`link ${name}: ${commits} commits, ${gpu} by resource, ${bytes} bytes in, ${per} per commit`);
 	console.log(`picture ${name}: ${JSON.stringify(pic)}`);
-	if (fps === "none" || status !== "0")
+	if (fps === "none" || status !== "0") {
 		console.log(`glmark2 ${name}: ${out.trim().split("\n").slice(-8).join(" | ")}`);
+		// The compositor's full counts (stats() above keeps four of them)
+		// and where glmark2 and the relay are: "R" spinning, a wchan sleeping.
+		const all = await page.evaluate(() => globalThis.fbsd.display()?.stats());
+		console.log(`stats ${name}: ${JSON.stringify(all)}`);
+		const ps = await guest("ps -axww -o pid,stat,wchan,time,args | grep -E '[g]lmark2|[w]landr'");
+		console.log(`processes ${name}: ${ps.slice(2).trim().split("\n").join(" | ")}`);
+	}
+	// A glmark2 still running would take the next command typed.
+	if (status === null) {
+		await guest("pkill -9 glmark2");
+		const end = Date.now() + 10_000;
+		while (Date.now() < end && !new RegExp(`${name}-\\d+`).test(await rows()))
+			await sleep(500);
+		if (!new RegExp(`${name}-\\d+`).test(await rows()))
+			console.log(`glmark2 ${name} did not exit after SIGKILL`);
+	}
 	check(status === "0" && fps !== "none", `glmark2 ${name} ran to its score`, `status ${status}, fps ${fps}`);
 	return { fps, renderer, commits, gpu, per, pic };
 }

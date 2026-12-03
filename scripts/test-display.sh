@@ -18,8 +18,11 @@
 # shows in a window by GPU resource, no pixel over the link, and with the
 # relay restarted without --dmabuf its frames' bytes cross the link. Its
 # frames per second are printed. NOGL=1 skips it.
-# Serves the page with scripts/web.sh on a port of its own; the page takes
-# wland's client from the commit of the image's relay (web/vite.config.ts).
+# The kernel is built from the tree first (kbuild.sh, which rebuilds only
+# what changed) and served as kernel-$KB_NAME.wasm; KB_NOBUILD=1 tests that
+# file as it is, FBSD_KERNEL another one. Serves the page with
+# scripts/web.sh on a port of its own; the page takes wland's client from
+# the commit of the image's relay (web/vite.config.ts).
 #   scripts/test-display.sh   -> PASS or FAIL; log in .../logs/test-display-*.log
 # PW names playwright-core's directory (with its cached Chromium);
 # screenshots go to .../shots/display-*.png (scale 2; -phone-* at 390 px).
@@ -43,12 +46,18 @@ if [ -z "${NOGL:-}" ]; then
 	[ -f "$OURS/meta.conf" ] || { echo "no $OURS: run scripts/mkpkgrepo.sh" >&2; exit 1; }
 	[ -f "$FBSD_GL/virgl.wasm" ] || { echo "no $FBSD_GL/virgl.wasm: run scripts/mkvirgl.sh" >&2; exit 1; }
 fi
-KB_FETCH_ONLY=1 "$TOP/scripts/kboot.sh"
+if [ -z "${KB_NOBUILD:-}" ]; then
+	"$TOP/scripts/kbuild.sh" kernel.full ||
+	    { echo "FAIL: build (log in $W/logs/kbuild-$NAME.log)"; exit 1; }
+	KB_FETCH_ONLY=1 "$TOP/scripts/kboot.sh"
+fi
+K=${FBSD_KERNEL:-$W/kernel-$NAME.wasm}
+[ -f "$K" ] || { echo "no $K: build it (unset KB_NOBUILD)" >&2; exit 1; }
 "$TOP/scripts/mktests.sh" > /dev/null
 "$STRIP" -o "$FIX" "$W/tests/wlfixture"
 : > "$LOG"
 
-"$TOP/scripts/web.sh" --port "$PORT" --strictPort > "$W/logs/test-display-web.log" 2>&1 &
+FBSD_KERNEL=$K "$TOP/scripts/web.sh" --port "$PORT" --strictPort > "$W/logs/test-display-web.log" 2>&1 &
 WEB=$!
 stop() { kill $WEB 2>/dev/null || true; pkill -P $WEB 2>/dev/null || true; }
 trap stop EXIT

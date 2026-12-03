@@ -29,7 +29,8 @@
  * distro images), else root (the base shell). A session or the console
  * runs as its user with that user's supplementary groups (/etc/group),
  * HOME, USER, LOGNAME, SHELL, a login shell's PATH, XDG_RUNTIME_DIR,
- * DISPLAY and SDL's audio driver (account_env()), in its home.
+ * WAYLAND_DISPLAY, DISPLAY and SDL's audio driver (account_env()), in its
+ * home.
  *
  * Each connection is one session: its own pty with its own size, and a
  * user's login shell on it, or the program OPEN names (no authentication:
@@ -594,15 +595,16 @@ static int become(const struct account *a)
 
 /*
  * The environment for the account: HOME, USER, LOGNAME, SHELL, PATH, and
- * for graphical apps XDG_RUNTIME_DIR (pam_xdg(8)'s name, where
- * rc.d/wlandr puts root's Wayland socket) and DISPLAY (:0, X through
+ * for graphical apps XDG_RUNTIME_DIR (pam_xdg(8)'s name, the user's own),
+ * WAYLAND_DISPLAY (the path of rc.d/wlandr's socket, one for every user,
+ * which root and group video may connect to), DISPLAY (:0, X through
  * xwayland-satellite where it is installed), and SDL's audio driver,
  * dummy (SDL 2's name and SDL 3's): the guest has no sound device, and an
  * SDL program that needs audio with its video exits without one. The
  * console's login gets all but the first five from login.conf's setenv
  * (scripts/mkdistro.sh).
  */
-#define ACCOUNT_ENV	9
+#define ACCOUNT_ENV	10
 static int account_env(const struct account *a, char *d[ACCOUNT_ENV])
 {
 	if (asprintf(&d[0], "HOME=%s", a->home) < 0 ||
@@ -611,9 +613,11 @@ static int account_env(const struct account *a, char *d[ACCOUNT_ENV])
 	    asprintf(&d[3], "SHELL=%s", a->shell) < 0 ||
 	    asprintf(&d[4], PATH_FMT, strcmp(a->home, "/") ? a->home : "") < 0 ||
 	    asprintf(&d[5], "XDG_RUNTIME_DIR=/var/run/xdg/%s", a->name) < 0 ||
-	    (d[6] = strdup("DISPLAY=:0")) == NULL ||
-	    (d[7] = strdup("SDL_AUDIODRIVER=dummy")) == NULL ||
-	    (d[8] = strdup("SDL_AUDIO_DRIVER=dummy")) == NULL)
+	    (d[6] = strdup("WAYLAND_DISPLAY=/var/run/wayland/wayland-0")) ==
+	    NULL ||
+	    (d[7] = strdup("DISPLAY=:0")) == NULL ||
+	    (d[8] = strdup("SDL_AUDIODRIVER=dummy")) == NULL ||
+	    (d[9] = strdup("SDL_AUDIO_DRIVER=dummy")) == NULL)
 		return -1;
 	return 0;
 }

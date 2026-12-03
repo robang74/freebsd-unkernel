@@ -1187,13 +1187,14 @@ Our machine is one user of it.
   build runs in the guest under kwemu: `scripts/test-wlandr.sh` boots
   the image, whose `rc.d/wlandr` starts the relay (350 kB, the image
   161 KiB larger compressed), and finds `wlandr --version` answering,
-  XDG_RUNTIME_DIR and DISPLAY in the console's and kwtty's sessions, the
-  socket in root's 0700 directory refusing `nobody` (`EACCES`), an app
+  XDG_RUNTIME_DIR, WAYLAND_DISPLAY and DISPLAY in the console's and
+  kwtty's sessions, the socket open to group video alone, refusing
+  `nobody` (`EACCES`), a user made with adduser(8) in video, an app
   turned away with `no engine on link vsock:2:1023 (ConnectionRefused)`
   in the log while nothing listens, and, with wland's headless engine
-  listening on 1023, the window of `tests/wlfixture.c` (a client that
-  speaks the wire protocol itself: the image has no libwayland) arriving
-  with its pixels and closing from the engine's side. The relay's
+  listening on 1023, that user's window of `tests/wlfixture.c` (a client
+  that speaks the wire protocol itself: the image has no libwayland)
+  arriving with its pixels and closing from the engine's side. The relay's
   `dial()` clears `O_NONBLOCK` after its connect, not `SOCK_NONBLOCK`
   (the same value on Linux only); otherwise the link stays non-blocking
   on FreeBSD and its first read fails with `EAGAIN`.
@@ -1214,47 +1215,72 @@ Our machine is one user of it.
 
 #### In the guest
 
-- **Who runs what.** One relay per machine, for the user the page's
-  terminals log in as, which is root (§3.10). `rc.d/wlandr`
+- **Who runs what.** One relay per machine (the page takes one link), run
+  by root for root and the members of group video. `rc.d/wlandr`
   (`wlandr_enable`, after kwtty and cleartmp, before LOGIN) creates
-  `/var/run/xdg` (0711) and `/var/run/xdg/root` (0700), pam_xdg(8)'s
-  names, and runs `wlandr --link vsock:2:1023 --link-on-demand --buffers
-  copy` under `daemon -r` with `XDG_RUNTIME_DIR` set to it and umask 077.
-  The image's `pam.d/system` gives pam_xdg `linger`, so the console's
-  logout, its last session, leaves the directory while root has
-  processes (the relay always) instead of removing the socket. The socket is
-  `/var/run/xdg/root/wayland-0`. With `--link-on-demand` the relay dials
-  the page only when an app connects, so it starts at boot before any page
-  listens. The script always adds `--xwayland /usr/libexec/wlandr-x11`,
-  `--lodpi` and `--xwayland-display 0` (cleartmp makes `/tmp/.X11-unix`):
-  the relay claims `:0` at start and runs `wlandr-x11` with the first X
-  client, which execs `/usr/local/bin/xwayland-satellite` with
-  `/usr/local/bin` on PATH (where satellite looks for Xwayland; rc(8)'s
-  PATH lacks it). Before `pkg install xwayland-satellite` it exits 127 and
+  `/var/run/wayland` (root:video 0750) and runs `wlandr --link
+  vsock:2:1023 --link-on-demand --buffers copy --display wayland-0
+  --lodpi` under `daemon -r` with `XDG_RUNTIME_DIR` set to it and umask
+  007. The socket, `/var/run/wayland/wayland-0`, is root:video 0770 (a
+  new file takes its directory's group), and the directory is not
+  group-writable, so a member can connect but not replace it. Its name
+  is fixed (`--display`), since every session's `WAYLAND_DISPLAY` names
+  it: a relay that cannot claim it exits rather than serve another. The script also creates
+  pam_xdg(8)'s `/var/run/xdg` (0711) and `/var/run/xdg/root` (0700) for
+  root's sessions from kwtty, which has no PAM; the image's
+  `pam.d/system` gives pam_xdg `linger`, so the console's logout, its
+  last session, leaves root's directory while root has processes (the
+  relay always). With `--link-on-demand` the relay dials the page only
+  when an app connects, so it starts at boot before any page listens.
+  The script adds `--xwayland /usr/libexec/wlandr-x11` and
+  `--xwayland-display 0` when `/tmp/.X11-unix` (cleartmp makes it, 1777)
+  is root's own directory, which it gives to group video; the relay
+  claims `:0` at start, so `X0` is root:video 0770 too and stays the
+  relay's across xwayland-satellite's restarts (satellite serves the
+  relay's listening sockets). Otherwise the relay runs without X. The
+  relay runs `wlandr-x11` with the first X client, which execs
+  `/usr/local/bin/xwayland-satellite` with `/usr/local/bin` on PATH
+  (where satellite looks for Xwayland; rc(8)'s PATH lacks it). Before `pkg install xwayland-satellite` it exits 127 and
   the relay refuses the waiting clients, so installing it needs no relay
   restart and closes no app.
 - **Environment.** kwtty adds `XDG_RUNTIME_DIR=/var/run/xdg/<user>` to the
   environment it builds for every session and `vm.exec` (`account_env()`),
-  and `DISPLAY=:0`; the console's login gets the same from `login.conf`'s
-  `setenv` (`$` is the user's name). `WAYLAND_DISPLAY` is left unset:
-  `wayland-0` is libwayland's default. Both also set SDL's audio driver
-  to `dummy` (`SDL_AUDIODRIVER`, SDL 2's name, and `SDL_AUDIO_DRIVER`,
-  SDL 3's): the guest has no sound device, and an SDL program that opens
-  audio with its video exits without one; with it the program runs
-  silent.
-- **Who can reach the page.** Apps reach the relay only through a socket
-  in a 0700 directory, so they are the desktop user's. X's socket,
-  `/tmp/.X11-unix/X0`, is in a shared directory and is root's by the
-  relay's umask; while the relay is down a user can claim display `:0`
-  (its lock and socket) and serve root's X clients (`TODO.md`). The relay reaches
-  the page by `connect(2)` to host port 1023, which any guest user can do
-  today (`kwvsock_connect()` checks nothing; `TODO.md`, vsock).
-  *Owner decision:* left open for now. The image's only user is root,
-  and the guest's other users are its own daemons; another user that
-  takes the link while it is down gets root's windows and what the
-  visitor types into them. The fix, when the guest gets real users, is
-  that `connect(2)` to a host port below 1024 needs
-  `PRIV_NETINET_RESERVEDPORT`, as `bind(2)` to one does (`TODO.md`).
+  `WAYLAND_DISPLAY=/var/run/wayland/wayland-0` and `DISPLAY=:0`; the
+  console's login and `su -l` get the same from `login.conf`'s `setenv`
+  (`$` is the user's name). `WAYLAND_DISPLAY` is the socket's path
+  (libwayland takes one that starts with `/`), so every user names the
+  one relay while `XDG_RUNTIME_DIR` stays the user's own, as unkernel's
+  Linux guest gives root the user's relay by path. Both also set SDL's
+  audio driver to `dummy` (`SDL_AUDIODRIVER`, SDL 2's name, and
+  `SDL_AUDIO_DRIVER`, SDL 3's): the guest has no sound device, and an SDL
+  program that opens audio with its video exits without one; with it the
+  program runs silent.
+- **Who can reach the page.** Root and the members of group video: the
+  relay's socket and X's are root:video 0770, and the image's
+  `/etc/adduser.conf` (`defaultgroups=video`) puts each user made with
+  adduser(8) in video, which also opens `/dev/dri/renderD128` (root:video
+  0660). Other users (`nobody`, the guest's daemons) are refused at
+  `connect(2)`. The members share the one display: the page shows all
+  their windows, and the selection passes between their apps. X keeps
+  no client from another: the X clients of root and of every member
+  share one X server (Xwayland under the relay), so a member's X client
+  can read the others' X windows and input and, with XTEST, type into
+  them, root's X terminal among them. Wayland clients are kept apart
+  (the page gives input to the focused window). X's socket is in the
+  shared `/tmp`; while the relay is down a user can
+  claim display `:0` (its lock and socket) and serve the members' X
+  clients (`TODO.md`). The relay reaches the page by `connect(2)` to
+  host port 1023, which any guest user can do today
+  (`kwvsock_connect()` checks nothing; `TODO.md`, vsock).
+  *Owner decision:* members of video reach the relay, a root process, so
+  a member's messages meet a protocol parser running as root, and share
+  root's X server; accepted for now (root's X apps are as open to a
+  member as on one X display of a multi-user machine; `TODO.md`). Running the relay as a user of its own (`daemon -u`) removes
+  that, if vsock and xwayland-satellite allow (`TODO.md`). Another user
+  that takes the link while the relay is down gets the members' windows
+  and what the visitor types into them; the fix is that `connect(2)` to
+  a host port below 1024 needs `PRIV_NETINET_RESERVEDPORT`, as `bind(2)`
+  to one does (`TODO.md`).
 - **Packages.** The image carries only the relay (about 300 kB); apps
   come from `pkg install`, onto the data disk. Checked in the
   FreeBSD:16:aarch64 catalog: foot 1.28, gtk3 3.24 (with `gtk3-demo`),

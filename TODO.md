@@ -445,24 +445,37 @@
 
 ## Graphics (PLAN.md section 3.13)
 
-- [High] `distro/etc/rc.d/wlandr`, `scripts/mkdistro.sh`, `guest/kwtty`
-  a user made with adduser gets no Wayland or GPU: the relay's socket is
-  /var/run/xdg/root/wayland-0 (0700 directory) and /dev/dri/renderD128
-  is root:video 0660; SDL says "wayland not available", and programs
-  that refuse root (yquake2) cannot run. Proposed (owner decision, as it
-  changes PLAN.md's "Who can reach the page"): the relay's socket in
-  /var/run/wayland (root:video 0750, relay umask 007, so the socket is
-  root:video 0770 and the directory not group-writable),
-  /tmp/.X11-unix chgrp video for X0, WAYLAND_DISPLAY set to the
-  socket's path for everyone in login.conf and account_env() (as
-  unkernel's Linux guest gives root the user's relay by path; one relay,
-  since the page takes one link), XDG_RUNTIME_DIR per user as now, and
-  /etc/adduser.conf `defaultgroups=video`. Members of video then reach a
-  root process's protocol parser; running the relay as a user of its own
-  (daemon -u) would remove that, if vsock and xwayland-satellite allow.
-  Tests: wlandr-host.ts (socket path, nobody refused, a video member
-  served), display-gl-browser.mjs (relay restart path), and a foot
-  window from `su -l` of a test user in wlapps-browser.mjs.
+- [Medium] `distro/etc/rc.d/wlandr` the relay runs as root, and the
+  members of group video reach it (PLAN.md section 3.13, "Who can reach
+  the page"), so a member's Wayland or X messages meet a protocol parser
+  running as root. Run it as a user of its own (`daemon -u`, a `wlandr`
+  user in video owning `/var/run/wayland`) once checked that it needs no
+  root: AF_VSOCK's `connect(2)` to the host, `/dev/dri/renderD128`
+  (video), the X lock and socket in `/tmp`, and xwayland-satellite as
+  its child.
+- [Medium] `distro/etc/rc.d/wlandr` X's `:0` is one X server
+  (xwayland-satellite's Xwayland, as root) for root and every member of
+  video, and X keeps no client from another: a member's X client can
+  read root's X windows and keystrokes and, with XTEST, type into root's
+  X terminal. Accepted with the video-group design (PLAN.md section
+  3.13, "Who can reach the page"); remove by giving each user an X
+  server of its own, or by keeping root's X clients off `:0`, or check
+  whether satellite can start Xwayland without XTEST.
+- [Medium] `wland/server/src/socket.zig` the relay's lock files
+  (`/var/run/wayland/wayland-0.lock`, `-lodpi.lock`) are created 0660,
+  root:video under the relay's umask 007: a member can open one and
+  wait in `flock(2)`, and if the relay dies without its cleanup (a
+  crash, SIGKILL) take the lock before `daemon -r` restarts it; the
+  relay then cannot claim `wayland-0` (rc.d/wlandr fixes the name) and
+  the display stays down until root removes the lock. Create the lock
+  files 0600 (flock needs only a read descriptor, so 0640 is not
+  enough).
+- [Low] `guest/kwtty/kwtty.c` a session of a user other than root gets
+  `XDG_RUNTIME_DIR=/var/run/xdg/<user>`, which nothing creates (kwtty
+  has no PAM; rc.d/wlandr makes root's alone): Wayland apps reach the
+  relay by `WAYLAND_DISPLAY`'s path, but GTK, dconf and apps that keep
+  sockets there warn or fail. Create it in become() as pam_xdg would
+  (0700, the user's), or document that such sessions lack it.
 - [Medium] GTK4 on virgl: gtk4-demo's Shadertoy says "unable to create
   GL context". virgl over WebGL2 likely offers desktop GL below GTK4's
   3.2 core minimum; untried: `GDK_GL_API=gles` (GTK 4.14+) or
@@ -543,8 +556,9 @@
 - [Medium] `distro/etc/rc.d/wlandr` X display `:0` (claimed by the relay
   at every start) lives in the shared `/tmp`: while the relay is down (a
   `service wlandr restart`, daemon's restart delay) a user can take
-  `/tmp/.X0-lock` and `X0`, the relay then starts without X, and root's
-  X clients (`DISPLAY=:0`) connect to that user's server. Move the
+  `/tmp/.X0-lock` and `X0`, the relay then starts without X, and the
+  X clients of root and video (`DISPLAY=:0`) connect to that user's
+  server. Move the
   display into root's runtime directory, or have the relay refuse to run
   X on a lock it does not own.
 - [Low] `distro/etc/rc.d/wlandr` the relay logs through `daemon -S`,

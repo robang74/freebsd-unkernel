@@ -10,6 +10,8 @@
 // repository):
 //   * pkg install foot dejavu; foot maps a window, and a command typed
 //     into it runs (its file appears) and changes the window's pixels;
+//   * a user made with adduser(8) is in video (/etc/adduser.conf), and
+//     foot started as that user through `su -l` maps a window;
 //   * pkg install gtk3; gtk3-demo maps a window;
 //   * pkg install xeyes: with no xwayland-satellite the relay refuses it
 //     (it fails, not hangs), and with DISPLAY unset it fails; then pkg
@@ -30,6 +32,8 @@ const WINDOW_MS = 10 * 60_000;
 const DPR = 2;
 // Where the guest keeps the repository, and pkg's configuration for it.
 const REPO = "/var/cache/wlapps";
+// The guest user the test makes with adduser(8).
+const USER = "wlapps";
 const PKG = `pkg -o REPOS_DIR=${REPO}.conf -o ASSUME_ALWAYS_YES=yes`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let failed = 0;
@@ -181,6 +185,21 @@ try {
 			throw new Error("the window's pixels did not change with the typed text");
 		await page.screenshot({ path: `${shots}-foot.png` });
 		ok("foot typing");
+	});
+
+	// A user of the guest's own: adduser's defaultgroups puts it in video,
+	// which reaches the relay by login.conf's WAYLAND_DISPLAY.
+	await part("foot-user", async () => {
+		const id = await guest(`printf '${USER}::::::wlapps test:::\\n' > /tmp/users && ` +
+		    `adduser -q -f /tmp/users -w no && id -Gn ${USER}`);
+		if (!/^0 [\s\S]*\bvideo\b/.test(id))
+			throw new Error(`adduser's user is not in video: ${id}`);
+		const w = await launch("foot-user", `su -l ${USER} -c foot`, /foot/, windows);
+		windows.push(w.key);
+		const ps = await guest(`pgrep -U ${USER} -x foot`);
+		if (!/^0 \d+/.test(ps))
+			throw new Error(`no foot of ${USER}'s: ${ps}`);
+		ok(`foot window of a video member ("${w.title}")`);
 	});
 
 	await part("gtk3", async () => {

@@ -8,12 +8,13 @@
 # tests/wlandr-host.ts, which runs wland's headless engine on vsock port
 # 1023 as the page does. The engine is wland's lib/ at the commit the
 # image's relay was built from (distro/wlandr.rev, written by mkdistro.sh),
-# taken from the wland checkout. Checks: XDG_RUNTIME_DIR and DISPLAY in
-# the console's and kwtty's environments, the socket kept across a console
-# logout (pam_xdg), `wlandr --version` in the guest,
-# the socket's 0700 directory that `nobody` cannot pass, an app refused
-# with no listener (`no engine on link vsock:2:1023 (ConnectionRefused)`),
-# and the fixture's window arriving at the engine with its pixels.
+# taken from the wland checkout. Checks: XDG_RUNTIME_DIR, DISPLAY and
+# WAYLAND_DISPLAY in the console's and kwtty's environments, root's runtime
+# directory kept across a console logout (pam_xdg), `wlandr --version` in
+# the guest, the relay's and X's sockets open to group video alone (`nobody`
+# is refused), adduser(8) putting a new user in video, an app refused with
+# no listener (`no engine on link vsock:2:1023 (ConnectionRefused)`), and
+# that user's fixture window arriving at the engine with its pixels.
 #   scripts/test-wlandr.sh  -> PASS or FAIL; log in .../logs/test-wlandr-*.log
 set -eu
 TOP=$(cd "$(dirname "$0")/.." && pwd)
@@ -41,7 +42,7 @@ timeout 900 node "$TOP/tests/wlandr-host.ts" "$W/kernel-$NAME.wasm" \
 
 fail=0
 for want in 'console env ok' 'console relogin ok' 'kwtty env ok' 'version ok' \
-    'nobody refused ok' 'no listener ok' 'window ok' 'close ok' \
+    'nobody refused ok' 'adduser video ok' 'no listener ok' 'window ok' 'close ok' \
     'PASS'; do
 	if ! grep -aq -- "wlandr-test: $want" "$LOG"; then
 		echo "FAIL: missing: $want"

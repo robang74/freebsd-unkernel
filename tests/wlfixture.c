@@ -5,10 +5,11 @@
  *
  * A Wayland client for scripts/test-wlandr.sh and scripts/test-display.sh
  * that speaks the wire protocol by hand (no libwayland on the image): it
- * connects to $XDG_RUNTIME_DIR/wayland-0, binds wl_compositor, wl_shm and
- * xdg_wm_base, maps a toplevel titled "wlfixture" and draws four quadrants
- * of known XRGB8888 colours into a memfd pool passed by SCM_RIGHTS: 64x48,
- * or the size a configure asks for, at wl_output's scale (a buffer that
+ * connects to $WAYLAND_DISPLAY (wayland-0 when unset; a name without a
+ * leading slash is in $XDG_RUNTIME_DIR, as libwayland has it), binds
+ * wl_compositor, wl_shm and xdg_wm_base, maps a toplevel titled
+ * "wlfixture" and draws four quadrants of known XRGB8888 colours into a
+ * memfd pool passed by SCM_RIGHTS: 64x48, or the size a configure asks for, at wl_output's scale (a buffer that
  * many times larger, wl_surface.set_buffer_scale). It prints
  * "wlfixture: shown WxH scale S" once the compositor has a frame and exits
  * 0 on xdg_toplevel.close; it answers pings meanwhile.
@@ -319,6 +320,7 @@ main(int argc, char **argv)
 	char cbuf[CMSG_SPACE(sizeof(fds))];
 	uint32_t buf[1024];
 	const char *dir = getenv("XDG_RUNTIME_DIR");
+	const char *name = getenv("WAYLAND_DISPLAY");
 	struct pollfd pf;
 	size_t have = 0;
 	ssize_t n;
@@ -330,11 +332,15 @@ main(int argc, char **argv)
 	/* A reader of our selection that hangs up early. */
 	signal(SIGPIPE, SIG_IGN);
 	alarm(argc > 1 ? atoi(argv[1]) : 300);
-	if (!dir)
+	if (name == NULL || *name == '\0')
+		name = "wayland-0";
+	if (*name != '/' && dir == NULL)
 		die(2, "no XDG_RUNTIME_DIR");
-	if ((size_t)snprintf(sun.sun_path, sizeof(sun.sun_path), "%s/wayland-0",
-	    dir) >= sizeof(sun.sun_path))
-		die(2, "XDG_RUNTIME_DIR too long");
+	if ((size_t)(*name == '/' ?
+	    snprintf(sun.sun_path, sizeof(sun.sun_path), "%s", name) :
+	    snprintf(sun.sun_path, sizeof(sun.sun_path), "%s/%s", dir, name)) >=
+	    sizeof(sun.sun_path))
+		die(2, "the socket's path is too long");
 	sock = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
 	if (sock < 0 || connect(sock, (struct sockaddr *)&sun, sizeof(sun))) {
 		printf("wlfixture: connect %s: %s\n", sun.sun_path,

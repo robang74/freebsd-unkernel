@@ -6,15 +6,19 @@
 // the Wayland relay the image starts (rc.d/wlandr) against wland's
 // headless engine on vsock port 1023, as the page runs it:
 //   - the console's login shell and kwtty's sessions have
-//     XDG_RUNTIME_DIR=/var/run/xdg/root and DISPLAY=:0, and logging out
-//     of the console leaves the relay's socket in place;
+//     XDG_RUNTIME_DIR=/var/run/xdg/root, DISPLAY=:0 and
+//     WAYLAND_DISPLAY=/var/run/wayland/wayland-0, and logging out of the
+//     console leaves root's runtime directory in place; another user's
+//     sessions have their own XDG_RUNTIME_DIR and the same WAYLAND_DISPLAY;
 //   - `wlandr --version` runs in the guest;
-//   - the socket is in a 0700 directory of root's, and `nobody` cannot
-//     connect to it;
+//   - the socket is root:video 0770 in a root:video 0750 directory, X's
+//     socket root:video 0770 in a 1777 /tmp/.X11-unix of group video, and
+//     `nobody` cannot connect to the relay;
+//   - a user made with adduser(8) is in video (/etc/adduser.conf);
 //   - with no listener on 1023 the app is refused and the relay logs
 //     `no engine on link vsock:2:1023 (ConnectionRefused)`;
-//   - with the engine listening, the fixture's window arrives with its
-//     pixels, and closing it there ends the fixture.
+//   - with the engine listening, that user's fixture window arrives with
+//     its pixels, and closing it there ends the fixture.
 // The console goes to stdout; results are "wlandr-test: ..." lines,
 // ending with PASS or FAIL.
 //   node tests/wlandr-host.ts KERNEL.wasm DISTRO.uzip WLFIXTURE.tar WLAND_DIR
@@ -34,6 +38,9 @@ const { createHeadless } = await import(pathToFileURL(`${wland}/lib/headless.ts`
 const SIZE = [64, 48];
 const QUAD = [0xff2040, 0x20ff40, 0x4020ff, 0xc0c0c0];
 const REFUSED = "no engine on link vsock:2:1023 (ConnectionRefused)";
+const WL = "/var/run/wayland/wayland-0";
+// The video member the test makes with adduser(8).
+const MEMBER = "wltest";
 
 const decoder = new TextDecoder();
 let out = "";
@@ -110,12 +117,13 @@ const sh = (cmd: string, opts = {}) => within(vm.exec("sh", ["-c", cmd], opts), 
 // The console's login shell (getty, login(1), login.conf's setenv).
 await line("root@", 300);
 let mark = out.length;
-type('echo "env=$XDG_RUNTIME_DIR,$DISPLAY"\n');
+type('echo "env=$XDG_RUNTIME_DIR,$DISPLAY,$WAYLAND_DISPLAY"\n');
 await line("env=", 30, mark);
-if (out.indexOf("\nenv=/var/run/xdg/root,:0", mark) < 0) fail("the console's environment lacks XDG_RUNTIME_DIR or DISPLAY");
+if (out.indexOf(`\nenv=/var/run/xdg/root,:0,${WL}\r`, mark) < 0)
+	fail("the console's environment lacks XDG_RUNTIME_DIR, DISPLAY or WAYLAND_DISPLAY");
 note("console env ok");
 // The console's logout closes its PAM session (pam_xdg), which must leave
-// root's runtime directory and the relay's socket in it; getty logs root
+// root's runtime directory (kwtty's sessions use it too); getty logs root
 // in again.
 mark = out.length;
 type("exit\n");
@@ -123,26 +131,36 @@ await line("root@", 120, mark);
 note("console relogin ok");
 
 // kwtty's sessions (account_env()).
-let r = await sh('echo "$XDG_RUNTIME_DIR,$DISPLAY"');
-if (r.stdout.trim() !== "/var/run/xdg/root,:0") fail(`kwtty's environment: ${show(r)}`);
+let r = await sh('echo "$XDG_RUNTIME_DIR,$DISPLAY,$WAYLAND_DISPLAY"');
+if (r.stdout.trim() !== `/var/run/xdg/root,:0,${WL}`) fail(`kwtty's environment: ${show(r)}`);
 r = await sh('echo "$SDL_AUDIODRIVER,$SDL_AUDIO_DRIVER"');
 if (r.stdout.trim() !== "dummy,dummy") fail(`kwtty's SDL audio driver: ${show(r)}`);
-r = await sh('echo "$XDG_RUNTIME_DIR"', { user: "nobody" });
-if (r.stdout.trim() !== "/var/run/xdg/nobody") fail(`kwtty's environment for nobody: ${show(r)}`);
+r = await sh('echo "$XDG_RUNTIME_DIR,$WAYLAND_DISPLAY"', { user: "nobody" });
+if (r.stdout.trim() !== `/var/run/xdg/nobody,${WL}`) fail(`kwtty's environment for nobody: ${show(r)}`);
 note("kwtty env ok");
 
 r = await sh("/usr/libexec/wlandr --version");
 if (r.exitCode !== 0 || !/wlandr/.test(r.stdout + r.stderr)) fail(`wlandr --version: ${show(r)}`);
 note(`version ok: ${(r.stdout + r.stderr).trim().split("\n")[0]}`);
 
-// The socket: root's, in a 0700 directory; nobody is kept out.
-r = await sh("stat -f '%Lp %Su' /var/run/xdg /var/run/xdg/root; test -S /var/run/xdg/root/wayland-0 && echo socket");
-if (r.stdout !== "711 root\n700 root\nsocket\n") fail(`the socket directory: ${show(r)}`);
+// The sockets: the relay's and X's are root:video 0770, the relay's in a
+// directory video can search but not write; nobody is kept out.
+r = await sh(`stat -f '%Mp%Lp %Su:%Sg %HT' /var/run/wayland ${WL} /tmp/.X11-unix /tmp/.X11-unix/X0`);
+const MODES = "0750 root:video Directory\n0770 root:video Socket\n1777 root:video Directory\n0770 root:video Socket\n";
+if (r.stdout !== MODES) fail(`the sockets' modes: ${show(r)}`);
 r = await sh("tar xf /dev/kwblk1 -C /tmp && echo untar-ok");
 if (r.stdout.trim() !== "untar-ok") fail(`untar: ${show(r)}`);
-r = await sh("XDG_RUNTIME_DIR=/var/run/xdg/root /tmp/wlfixture 30", { user: "nobody" });
+r = await sh("/tmp/wlfixture 30", { user: "nobody" });
 if (r.exitCode !== 2 || !/Permission denied/.test(r.stdout)) fail(`nobody reached the relay: ${show(r)}`);
 note("nobody refused ok");
+
+// adduser(8) puts a new user in video (/etc/adduser.conf), which also
+// opens the render node to it where there is one.
+r = await sh(`printf '${MEMBER}::::::wlandr test:::\\n' > /tmp/users && adduser -q -f /tmp/users -w no && id -Gn ${MEMBER}`);
+if (r.exitCode !== 0 || !/\bvideo\b/.test(r.stdout)) fail(`adduser's user is not in video: ${show(r)}`);
+r = await sh("[ ! -c /dev/dri/renderD128 ] || [ -r /dev/dri/renderD128 -a -w /dev/dri/renderD128 ]", { user: MEMBER });
+if (r.exitCode !== 0) fail(`${MEMBER} cannot open the render node: ${show(r)}`);
+note("adduser video ok");
 
 // No listener on 1023: the relay dials on the app's connect, is refused,
 // and turns the app away.
@@ -156,9 +174,10 @@ for (let i = 0; ; i++) {
 }
 note("no listener ok");
 
-// The engine on 1023: the window arrives with the fixture's pixels.
+// The engine on 1023: the video member's window arrives with the
+// fixture's pixels.
 const hl = await createHeadless({ link: vsock.listen(1023), width: 800, height: 600 });
-const app = vm.exec("/tmp/wlfixture", ["120"]);
+const app = vm.exec("/tmp/wlfixture", ["120"], { user: MEMBER });
 let got = "";
 const deadline = Date.now() + 60000;
 for (;;) {

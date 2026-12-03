@@ -6,11 +6,12 @@
 # Display tab, in headless Chromium at device scale 2
 # (tests/wlapps-browser.mjs). Packages come from the local repository of
 # scripts/mkpkgcache.sh (made once; the test uses no network): foot with
-# dejavu takes typed text, gtk3-demo maps a window, and xeyes through
-# xwayland-satellite, installed after boot with no relay restart, maps a
-# window that follows the pointer; before satellite is installed the
-# relay refuses X clients (they fail, not hang), and xeyes with DISPLAY
-# unset fails.
+# dejavu takes typed text, and maps a window for a user made with
+# adduser(8) (group video) through `su -l`; gtk3-demo maps a window; and
+# xeyes through xwayland-satellite, installed after boot with no relay
+# restart, maps a window that follows the pointer; before satellite is
+# installed the relay refuses X clients (they fail, not hang), and xeyes
+# with DISPLAY unset fails.
 # Each install and first window is timed ("time" lines in the log).
 # Serves the page with scripts/web.sh on a port of its own.
 #   scripts/test-wlapps.sh   -> PASS or FAIL; log in .../logs/test-wlapps-*.log
@@ -47,6 +48,7 @@ PW=$PW timeout 18000 node "$TOP/tests/wlapps-browser.mjs" \
 
 fail=0
 for want in 'boot ok' 'repository copied' 'pkg bootstrapped' 'foot window (' 'foot typing ok' \
+    'foot window of a video member (' \
     'gtk3-demo window (' 'X refused before satellite ok' \
     'no DISPLAY fails ok' 'xeyes window (' \
     'xeyes follows the pointer ok' 'wlapps-browser: PASS'; do

@@ -223,8 +223,9 @@ try {
 	check(g.per >= 0 && g.per < GPU_MAX, "link bytes per frame are the messages'", `${g.per} bytes per commit`);
 
 	// Must-fail: the relay without --dmabuf (wland offers no linux-dmabuf).
-	st = await shell("service wlandr stop > /dev/null && env XDG_RUNTIME_DIR=/var/run/xdg/root daemon -f " +
-	    "/usr/libexec/wlandr --link vsock:2:1023 --link-on-demand --buffers copy", "relay-copy", 30_000);
+	// Its socket where rc.d/wlandr puts it (every session's WAYLAND_DISPLAY).
+	st = await shell("service wlandr stop > /dev/null && (umask 007 && env XDG_RUNTIME_DIR=/var/run/wayland daemon -f " +
+	    "/usr/libexec/wlandr --link vsock:2:1023 --link-on-demand --buffers copy)", "relay-copy", 30_000);
 	check(st === 0, "relay restarted without --dmabuf", `status ${st}`);
 	const s = await glmark("shm");
 	check(/^llvmpipe/.test(s.renderer), "glmark2 renders on llvmpipe without --dmabuf", s.renderer);

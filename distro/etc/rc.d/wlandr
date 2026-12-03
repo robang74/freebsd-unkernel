@@ -9,13 +9,17 @@
 # BEFORE: LOGIN
 # KEYWORD: nojail
 #
-# wlandr, wland's Wayland relay (PLAN.md section 3.13): root's apps
-# connect to /var/run/xdg/root/wayland-0, and the relay carries their
-# windows to the page's compositor over AF_VSOCK, host port 1023. With
-# --link-on-demand it dials the page only when an app connects, so it
-# starts before any page listens; an app that finds no page is turned
-# away. The socket's directory is root's, 0700, so only root's apps reach
-# it. X clients are served on :0 too: the relay starts
+# wlandr, wland's Wayland relay (PLAN.md section 3.13): apps connect to
+# /var/run/wayland/wayland-0 (every session's WAYLAND_DISPLAY), and the
+# relay carries their windows to the page's compositor over AF_VSOCK, host
+# port 1023. With --link-on-demand it dials the page only when an app
+# connects, so it starts before any page listens; an app that finds no
+# page is turned away. Root and the members of group video reach it: the
+# directory is root:video 0750, and the relay's umask 007 makes its
+# sockets 0770, of the directory's group. X clients are served on :0
+# too, in /tmp/.X11-unix, which this script gives to group video, so X0
+# is root:video 0770 as well (without that directory the relay runs with
+# no X): the relay starts
 # /usr/libexec/wlandr-x11 with the first one, which runs
 # xwayland-satellite once it is installed (no restart needed); before
 # that it fails and the relay refuses the waiting clients. daemon(8)
@@ -34,14 +38,19 @@ load_rc_config $name
 
 : ${wlandr_enable:="NO"}
 
+run=/var/run/wayland
 xdg=/var/run/xdg
-wlandr_env="XDG_RUNTIME_DIR=${xdg}/root"
-# Its sockets are root's alone, also X's in /tmp/.X11-unix (rc.d/cleartmp
-# makes that directory), whose mode the relay leaves to the umask.
-wlandr_umask="077"
+x11=/tmp/.X11-unix
+# The relay puts its sockets in XDG_RUNTIME_DIR and leaves their modes to
+# the umask; a new file takes its directory's group. The socket's name is
+# fixed, since every session's WAYLAND_DISPLAY names it: a relay that
+# cannot claim it exits, rather than serve wayland-1 to no one.
+wlandr_env="XDG_RUNTIME_DIR=${run}"
+wlandr_umask="007"
 command_args="-r -S -T ${name} -P ${pidfile} /usr/libexec/wlandr \
     --link vsock:2:1023 --link-on-demand --buffers copy \
-    --xwayland /usr/libexec/wlandr-x11 --lodpi --xwayland-display 0"
+    --display wayland-0 --lodpi"
+x11_args="--xwayland /usr/libexec/wlandr-x11 --xwayland-display 0"
 # With kwgpu's render node a GL client's buffer is named by its resource,
 # which the page's renderer shows, instead of copied. The host runs a
 # client's commands before the commit naming its buffer: no fence wait.
@@ -50,12 +59,26 @@ if [ -c ${dri} ]; then
 	command_args="${command_args} --dmabuf virtgpu:${dri} --no-fence-wait"
 fi
 
-# pam_xdg(8)'s directories: /var/run/xdg searchable, root's own private
-# (the image's pam_xdg lingers, so a console logout leaves it).
+# The relay's directory, and X's given to video. rc.d/cleartmp makes X's
+# (1777) before any user runs; in the shared /tmp this script takes it
+# only while it is root's own directory, not a user's or a link to one,
+# and otherwise starts the relay without X. pam_xdg(8)'s directories too,
+# for root's sessions from kwtty, which has no PAM: /var/run/xdg
+# searchable, root's own private (the image's pam_xdg lingers, so a
+# console logout leaves it).
 wlandr_prestart()
 {
+	install -d -o root -g video -m 0750 ${run} || return 1
 	install -d -o root -g wheel -m 0711 ${xdg} || return 1
 	install -d -o root -g wheel -m 0700 ${xdg}/root || return 1
+	mkdir -m 1777 ${x11} 2> /dev/null
+	if [ -L ${x11} ] || [ ! -d ${x11} ] ||
+	    [ "$(stat -f %u ${x11})" != 0 ] ||
+	    ! chgrp video ${x11} || ! chmod 1777 ${x11}; then
+		warn "${x11} is not root's directory: no X clients"
+		return 0
+	fi
+	command_args="${command_args} ${x11_args}"
 }
 
 run_rc_command "$1"

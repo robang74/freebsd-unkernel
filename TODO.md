@@ -443,6 +443,18 @@
   Needed: a p9fs transport over a vsock socket (mounted by a `kw9p`-like
   tool), or a virtio-9p device model in unkernel's host on `kwvirtio`.
 
+## File systems
+
+- [Low] `sys/kern` getdirentries / `sys/ufs` the guest does not list UFS
+  whiteouts: after a unionfs delete, `ls -aFW` on the upper directory
+  (the plain UFS mount under `/data`) shows no `name%` entries, while the
+  same disk read on stock FreeBSD/amd64 shows them (`icons%`,
+  `gnome.subr%`; spike S1, `desktop-image-design.md` "S1 results").
+  unionfs still honours the whiteouts (deletes stay deleted over
+  reboots), so only listing and tools that copy whiteouts (`tar`, `dump`)
+  are affected. Find where `DT_WHT` entries are dropped (the kernel's
+  `ufs_readdir` path or kwemu's `getdirentries`).
+
 ## Graphics (PLAN.md section 3.13)
 
 - [Medium] `distro/etc/rc.d/wlandr` the relay runs as root, and the

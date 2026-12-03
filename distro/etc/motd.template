@@ -21,6 +21,9 @@ OpenGL and Vulkan programs (once, about 5 minutes):
     pkg install mesa-dri libglvnd vulkan-loader
 They use your GPU when GPU acceleration is on in the page's settings.
 
+Sound plays in the page (/dev/dsp). Files dropped on the page, pasted, or
+sent from its Transfers button land in ~/Downloads.
+
 Terminals: Ctrl-A c opens one, Ctrl-A 1-9 switches, Ctrl-A x closes.
 
 Source: https://github.com/stass/freebsd-unkernel

@@ -42,6 +42,13 @@ wlandr_umask="077"
 command_args="-r -S -T ${name} -P ${pidfile} /usr/libexec/wlandr \
     --link vsock:2:1023 --link-on-demand --buffers copy \
     --xwayland /usr/libexec/wlandr-x11 --lodpi --xwayland-display 0"
+# With kwgpu's render node a GL client's buffer is named by its resource,
+# which the page's renderer shows, instead of copied. The host runs a
+# client's commands before the commit naming its buffer: no fence wait.
+dri=/dev/dri/renderD128
+if [ -c ${dri} ]; then
+	command_args="${command_args} --dmabuf virtgpu:${dri} --no-fence-wait"
+fi
 
 # pam_xdg(8)'s directories: /var/run/xdg searchable, root's own private
 # (the image's pam_xdg lingers, so a console logout leaves it).

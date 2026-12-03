@@ -12,6 +12,12 @@
 # display; closing the windows from the page ends the clients; at 390 px
 # a new window fills the panel. With the listener off (?wayland=0) there
 # is no tab and the client is refused.
+# The GL case (part G3, tests/display-gl-browser.mjs, ?gpu=1): Mesa and
+# glmark2 from scripts/mkpkgcache.sh's repository and libdrm from ours
+# (scripts/mkpkgrepo.sh) as in test-kwgpu-mesa.sh; glmark2-es2-wayland
+# shows in a window by GPU resource, no pixel over the link, and with the
+# relay restarted without --dmabuf its frames' bytes cross the link. Its
+# frames per second are printed. NOGL=1 skips it.
 # Serves the page with scripts/web.sh on a port of its own; the page takes
 # wland's client from the commit of the image's relay (web/vite.config.ts).
 #   scripts/test-display.sh   -> PASS or FAIL; log in .../logs/test-display-*.log
@@ -26,9 +32,17 @@ PORT=${PORT:-5293}
 LOG=$W/logs/test-display-$NAME.log
 SHOTS=$W/shots/display
 FIX=$W/display/wlfixture
+REPO=$W/pkgcache/repo.tar
+OURS=$W/pkgrepo/pkg/FreeBSD:16:aarch64
+export FBSD_GL=${FBSD_GL:-$W/gl-wasm}
 STRIP=${LLVM_STRIP:-/usr/local/opt/llvm/bin/llvm-strip}
 mkdir -p "$W/logs" "$W/shots" "$W/display"
 [ -d "$PW" ] || { echo "no $PW: install playwright-core there" >&2; exit 1; }
+if [ -z "${NOGL:-}" ]; then
+	[ -f "$REPO" ] || { echo "no $REPO: run scripts/mkpkgcache.sh" >&2; exit 1; }
+	[ -f "$OURS/meta.conf" ] || { echo "no $OURS: run scripts/mkpkgrepo.sh" >&2; exit 1; }
+	[ -f "$FBSD_GL/virgl.wasm" ] || { echo "no $FBSD_GL/virgl.wasm: run scripts/mkvirgl.sh" >&2; exit 1; }
+fi
 KB_FETCH_ONLY=1 "$TOP/scripts/kboot.sh"
 "$TOP/scripts/mktests.sh" > /dev/null
 "$STRIP" -o "$FIX" "$W/tests/wlfixture"
@@ -47,6 +61,14 @@ until curl -sf "http://localhost:$PORT/" > /dev/null; do
 done
 PW=$PW timeout 1200 node "$TOP/tests/display-browser.mjs" \
     "http://localhost:$PORT/?net=0" "$SHOTS" "$FIX" >> "$LOG" 2>&1 || true
+gl=
+if [ -z "${NOGL:-}" ]; then
+	PW=$PW timeout 7200 node "$TOP/tests/display-gl-browser.mjs" \
+	    "http://localhost:$PORT/?net=0&gpu=1" "$SHOTS-gl" "$REPO" \
+	    "$(cd "$OURS" && find . -type f | sed 's|^\./||' | tr '\n' ' ')" \
+	    >> "$LOG" 2>&1 || true
+	gl="relay with --dmabuf ok|mesa and glmark2 installed ok|glmark2 renders on virgl ok|the window shows glmark2's picture ok|every commit names a resource ok|link bytes per frame are the messages' ok|without --dmabuf each frame's bytes cross the link ok|display-gl-browser: PASS"
+fi
 
 fail=0
 for want in 'boot ok' 'fixture copied ok' 'display tab ok' \
@@ -60,6 +82,15 @@ for want in 'boot ok' 'fixture copied ok' 'display tab ok' \
 		fail=1
 	fi
 done
+IFS='|'
+for want in $gl; do
+	if ! grep -aqF -- "$want" "$LOG"; then
+		echo "FAIL: missing: $want"
+		fail=1
+	fi
+done
+unset IFS
+grep -a '^fps\|^link \|^picture \|^time install' "$LOG" | cut -c1-300 || true
 if [ $fail -ne 0 ]; then
 	grep -a 'FAIL\|Error' "$LOG" | head -8
 	echo "FAIL ($LOG)"

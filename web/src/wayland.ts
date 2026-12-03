@@ -9,6 +9,12 @@
 // wland's relay (rc.d/wlandr): apps speak Wayland to its unix socket, and
 // it dials vsock port WAYLAND_PORT when the first app connects; the apps'
 // pixels come in the stream (copy mode: no `buffers`).
+// - GL apps (part G3): with the GPU on (vm.gl.gpu) wland gets unkernel's
+//   gpuSource() as its `gpu` source, so it offers linux-dmabuf, the relay
+//   (--dmabuf virtgpu where the render node is) names each GL buffer by its
+//   virtio-gpu resource, and the renderer blits the resource into an
+//   ImageBitmap for the window (vm.gl.gpu.image()): no pixel crosses the
+//   link. stats() counts those commits and the link's bytes.
 // - attachWayland() (main.ts, once the kernel runs) listens on the port.
 //   The first connection loads wland (a chunk of its own, with its wasm: a
 //   visit that opens no app fetches neither) and starts it on the Display
@@ -45,6 +51,7 @@
 import type { KernelHandle } from "../../unkernel/js/core/instance.ts";
 import type { VsockConnection, VsockListener } from "../../unkernel/js/core/vsock.ts";
 import type { Wland, WindowEntry } from "wland/client";
+import { gpuSource, stats as bufferStats, type Stats } from "../../unkernel/web/src/wayland/buffers.ts";
 
 /** The host port wland's relay dials (wlandr --link vsock:2:1023). */
 export const WAYLAND_PORT = 1023;
@@ -71,6 +78,9 @@ export interface Wayland {
 	focus(): void;
 	/** Stop listening and dispose wland: its windows go. */
 	stop(): void;
+	/** The compositor's counts: GL commits by resource (gpuCommits,
+	 *  gpuImages), and the link's bytes and commits (null before wland). */
+	stats(): Stats & { link: { bytesIn: number; bytesOut: number; commits: number } | null };
 }
 
 /** Listen for the relay on `vm` and show its apps in `hooks.panel` (see the top). */
@@ -79,6 +89,9 @@ export function attachWayland(vm: KernelHandle, hooks: WaylandHooks): Wayland | 
 		return null;
 	const listener: VsockListener = vm.vsock.listen(WAYLAND_PORT);
 	const { panel, log } = hooks;
+	// GL buffers only: Vulkan's external buffers (vm.vk) are not offered
+	// (PLAN.md section 3.14).
+	const gpu = gpuSource(vm.gl?.gpu, undefined, log);
 	let stopped = false;
 	let mine: Wland | null = null;
 	// The window that last had the keyboard (its key), for focus(); whether
@@ -185,6 +198,7 @@ export function attachWayland(vm: KernelHandle, hooks: WaylandHooks): Wayland | 
 			container: panel,
 			wasm,
 			link: W.createStreamLink(link),
+			...(gpu ? { gpu } : {}),
 			autoFocus: false,
 			dnd: false,
 			onWindowsChange: changed,
@@ -261,6 +275,10 @@ export function attachWayland(vm: KernelHandle, hooks: WaylandHooks): Wayland | 
 				w.raise();
 			else
 				panel.focus({ preventScroll: true });
+		},
+		stats() {
+			const e = mine?.engine.stats;
+			return { ...bufferStats, link: e ? { bytesIn: e.bytesIn, bytesOut: e.bytesOut, commits: e.commits } : null };
 		},
 		stop() {
 			if (stopped)

@@ -1505,10 +1505,26 @@ virtgpu` needs three of these (below).
     with every buffer the file created attached to it. Closing the file
     drops its handles and its context.
   - **A dmabuf** is a file of its own type (its own `fileops`, as eventfd
-    has) holding one buffer reference. `PRIME_HANDLE_TO_FD` makes one;
-    `PRIME_FD_TO_HANDLE` accepts only that type and returns the file's
-    existing handle for a buffer it already has, as DRM does. It answers
-    `fstat` and `lseek` with the size and `poll` with the buffer's fence.
+    and ntsync's objects have; `DTYPE_DEV`, so no MI change) holding one
+    buffer reference and nothing more. FreeBSD has no dma-buf core outside
+    LinuxKPI, and Mesa and the relay ask three things of a dmabuf: it
+    passes over unix sockets (Mesa's Wayland EGL sends it in
+    `zwp_linux_buffer_params.add`); `fstat` gives its buffer's identity
+    (`st_dev` the node's, `st_ino` the resource id, unique among live
+    buffers, `st_size` the size), what a dedupe by file identity compares;
+    and it imports back. `PRIME_HANDLE_TO_FD` makes one (flags
+    `DRM_CLOEXEC` and `DRM_RDWR`, others `EINVAL`). `PRIME_FD_TO_HANDLE`
+    accepts only this type (a memfd, the node or any other file is
+    `EINVAL`) and returns the file's existing handle for a buffer it
+    already has, as DRM does, else a new handle attached to the file's
+    context, which the import creates if the file has none, as Linux's
+    driver does at a GEM open (`virtio_gpu_gem_object_open`). Read, write,
+    `lseek` and `mmap` fail: Mesa's virgl maps through the node, and the
+    relay names buffers instead of reading them (so `--dmabuf readback`
+    does not work here). `poll` is always ready rather than the buffer's
+    fence: the host runs a submitted command before anything the guest
+    sends after it, so a commit naming a buffer reaches the page after the
+    frame's commands (why unkernel runs the relay with `--no-fence-wait`).
     There is no import from another device, since there is none.
   - **Fences** are one 64-bit sequence for the device. Each `EXECBUFFER`
     and transfer is sent fenced with the next number and stamps the
@@ -1769,18 +1785,31 @@ virtgpu:/dev/dri/renderD128` beside `--buffers copy`: `wl_shm` clients
 are copied as before, and a GL client's `wl_buffer` is a dmabuf that the
 relay names instead of reading. Per buffer it calls `PRIME_FD_TO_HANDLE`,
 `VIRTGPU_RESOURCE_INFO` for the resource id it sends in the commit, and
-`GEM_CLOSE` when nothing names the handle; before each commit it polls
-the dmabuf (up to 100 ms) for the client's rendering to finish. It opens
-the node at the first import and closes it with the last handle. On
-FreeBSD the two DRM files that W1b compiles out are turned on, their
+`GEM_CLOSE` when nothing names the handle; with `--no-fence-wait`, as
+unkernel's guest starts it, it does not poll the dmabuf before a commit.
+It opens the node at the first import and closes it with the last handle.
+On FreeBSD the two DRM files that W1b compiled out are turned on, their
 numbers built by the OS layer's encoder: the two `_IOWR` ioctls are the
 same numbers as on Linux, `GEM_CLOSE` is `_IOW` and is 0x80086409 where
-Linux has 0x40086409, and the relay's check of `VERSION`'s driver name
-holds as it is. *Provisional (G3):* an import alone creates no host
-context here (Linux's driver creates one, and the relay closes the node
-to be rid of it); if the page's lookup turns out to need the resource
-attached, import attaches as Linux does, and such a context never submits,
-which the host lets through a snapshot.
+Linux has 0x40086409, the relay's check of `VERSION`'s driver name holds
+as it is, and the device number it gives clients is FreeBSD's `makedev()`
+of the node's `st_rdev`. As on Linux an import creates the relay's file's
+host context, which never submits; the relay closes the node with its
+last handle, ending the context, so a snapshot is refused only while a GL
+window's buffer is held, as unkernel's rule for any context has it.
+
+*Settled (G3):* the GL case of `scripts/test-display.sh`
+(`tests/display-gl-browser.mjs`) passes: `glmark2-es2-wayland -s
+320x240 -b build:duration=10` (glmark2 2023.01, Mesa 26.2.2 on
+SwiftShader's WebGL2) shows in a wland window with its picture, all 2836
+of its commits name a resource and the link carries 182 bytes per
+commit; it scores **284 fps on virgl**. With the relay restarted without
+`--dmabuf` the same run falls back to llvmpipe in `wl_shm` buffers:
+**6 fps**, no commit names a resource, and each commit carries about
+19 KiB (the copy backend's changed rows of a 300 KiB frame, LZ4
+compressed). virpipe was not measured. glmark2 dlopens `libEGL.so.1`,
+and neither its package nor mesa-libs depends on libglvnd, which has
+it: the test and the motd name libglvnd beside mesa-dri.
 
 **The page.** `createKernelOn(platform, { gpu: true, gl: true })`: `gpu`
 offers the device, `gl` gives it the renderer and also serves the vtest

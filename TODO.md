@@ -419,6 +419,23 @@
 
 ## Graphics (PLAN.md section 3.13)
 
+- [Medium] `sys/wasm/dev/kwgpu/kwgpu.c` (`kwgpu_gem_close`,
+  `kwgpu_prime_import`): GEM_CLOSE holds the file's `ctx_sx` across its
+  DETACH so a concurrent import of the same buffer attaches after it; no
+  test runs the two concurrently. `tests/kwgpu-host.ts` could count
+  attach and detach per context and resource and fail on an inversion,
+  with a two-thread GEM_CLOSE / FD_TO_HANDLE loop in `kwgputest`.
+- [Low] `sys/wasm/dev/kwgpu/kwgpu.c` (`kwgpu_dmabuf_close`): a client can
+  hand the root relay a buffer's last reference, so the relay's GEM_CLOSE
+  or close runs `kwgpu_bo_free`, which waits for the buffer's fence (up to
+  30 s, no signal) while the relay's importer lock is held. Free the last
+  reference on a taskqueue if the host's fences turn out slow.
+- [Low] `sys/wasm/dev/kwgpu/kwgpu.c` (`kwgpu_prime_import`): the search for
+  a file's existing handle walks its handle table under `sc->mtx`; a
+  file with very many handles slows every other caller. A per-file index
+  by buffer would make it O(log n). Handle numbers are never reused
+  (`next_handle`), so a file that imports fresh buffers for days runs
+  out (ENOMEM). A dmabuf's kqueue filter is EINVAL while poll is ready.
 - [Medium] `sys/wasm/dev/kwvirtio/kwvirtio.c` a device the host stopped
   (`#broken` in unkernel's `js/core/virtio.ts`, a malformed chain) drops
   its queues without telling the guest: a later command times out, its
@@ -452,10 +469,6 @@
   the fd's close). An `lseek` ESPIPE test before the fstat would keep
   vnodes out; the layers should state `isPipe`'s contract as "write and
   close never wait on a filesystem" (Linux accepts FIFOs, rightly).
-- [Low] `wland/server/src/main.zig` FreeBSD `wlandr --version` still lists
-  `no-fence-wait` and the parser takes the flag, which needs `--dmabuf`;
-  gate both on `os.has_dmabuf`. A golden copy of the Linux usage text
-  would keep it byte for byte by test, not by care.
 - [Medium] `wland/server/src/os/freebsd.zig` `writeNoWait` (POLLOUT, then
   at most PIPE_BUF) can still sleep when the receiver keeps a blocking dup
   of the write end and fills the pipe between the poll and the write; the
@@ -580,10 +593,6 @@
 - [Low] `sys/wasm/dev/kwvirtio` SMP (Phase 5): Linux's kwvirtio sends a
   notify made on another CPU through a pending bit and IRQ 10 on CPU 0;
   decide the same when per-CPU instances land.
-- [Low] `wland/server/src/virtgpu.zig` (part G3) upstream's file says
-  nothing in it has run on a real virtio-gpu node; ours is the first
-  FreeBSD one. Whether an import with no host context resolves in the
-  page (`vm.gl.gpu.image(id)`) is unverified.
 - [Medium] Vulkan (PLAN.md section 3.14) `web/src/main.ts`: on by
   default as on unkernel.dev, but presentation through wlandr (the ICD's
   Wayland WSI, wl_shm or external buffers) is untested: vkcube on the

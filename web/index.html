@@ -134,13 +134,16 @@
 				<option value="dark">Dark</option>
 			</select>
 		</label>
-		<label class="row"><input type="checkbox" id="set-auto"> Suspend when the tab is hidden (<span id="set-auto-when">after 30&nbsp;s</span>; it goes on when shown)</label>
-		<label class="row"><input type="checkbox" id="set-askleave"> Ask before closing a running session</label>
+		<label class="row"><input type="checkbox" id="set-auto"> <span>Suspend when the tab is hidden (<span id="set-auto-when">after 30&nbsp;s</span>; it goes on when shown)</span></label>
+		<label class="row"><input type="checkbox" id="set-askleave"> <span>Ask before closing a running session</span></label>
 		<p class="hint">The theme, suspending and the question apply at once; the rest when the system boots again, which discards a suspended session.</p>
 		<fieldset id="opt-distro">
 			<legend>Distro</legend>
-			<label class="row"><input type="radio" name="distro" id="opt-distro-minimal" value="minimal"> Minimal: FreeBSD's base system (about 50&nbsp;MB); install programs with <code>pkg</code></label>
-			<label class="row" id="opt-distro-desktop-row"><input type="radio" name="distro" id="opt-distro-desktop" value="desktop"> Desktop: graphics programs preinstalled (foot, xeyes, Mesa, Vulkan); about 780&nbsp;MB on the server, of which only what programs read is downloaded. It boots cold (no instant start). Both keep the data disk: Desktop's changes are in <code>/data/distros/desktop</code>, Minimal's in <code>/data</code></label>
+			<label class="row choice"><input type="radio" name="distro" id="opt-distro-minimal" value="minimal">
+				<span><b>Minimal</b><small>FreeBSD's base system, about 50&nbsp;MB. Install programs with <code>pkg</code>. Starts instantly.</small></span></label>
+			<label class="row choice" id="opt-distro-desktop-row"><input type="radio" name="distro" id="opt-distro-desktop" value="desktop">
+				<span><b>Desktop</b><small>Graphics programs preinstalled: foot, xeyes, Mesa, Vulkan. About 780&nbsp;MB, of which only what programs read is downloaded. Boots in about 15&nbsp;s.</small></span></label>
+			<p class="hint">Each keeps its own changes on the data disk; switching loses nothing.</p>
 		</fieldset>
 		<label class="row">Memory
 			<select id="set-mem">
@@ -150,10 +153,13 @@
 				<option value="3072">3 GB</option>
 			</select>
 		</label>
-		<label class="row"><input type="checkbox" id="set-net"> Network (through the relay)</label>
-		<label class="row"><input type="checkbox" id="set-gpu"> GPU acceleration (OpenGL through the browser's WebGL2; programs need Mesa: <code>pkg install mesa-dri</code>)</label>
-		<label class="row"><input type="checkbox" id="set-vk"> Vulkan (through the browser's WebGPU; programs need the loader: <code>pkg install vulkan-loader</code>)</label>
-		<label class="row"><input type="checkbox" id="set-keep"> Keep changes in this browser (the data disk; turned off, it is left as it is, not erased)</label>
+		<label class="row"><input type="checkbox" id="set-net"> <span>Network (through the relay)</span></label>
+		<label class="row choice"><input type="checkbox" id="set-gpu">
+			<span><b>GPU acceleration</b><small>OpenGL through the browser's WebGL2. Programs need Mesa: <code>pkg install mesa-dri</code></small></span></label>
+		<label class="row choice"><input type="checkbox" id="set-vk">
+			<span><b>Vulkan</b><small>Through the browser's WebGPU. Programs need the loader: <code>pkg install vulkan-loader</code></small></span></label>
+		<label class="row choice"><input type="checkbox" id="set-keep">
+			<span><b>Keep changes in this browser</b><small>The data disk. Turned off, it is left as it is, not erased.</small></span></label>
 		<div class="buttons">
 			<button type="submit" value="cancel">Cancel</button>
 			<button type="submit" value="apply" id="settings-apply">Save and reboot</button>

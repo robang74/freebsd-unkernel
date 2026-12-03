@@ -306,6 +306,11 @@ dialog .close { float: right; margin: -4px -8px 0 8px; }
 #settings fieldset { border: 0; margin: 12px 0; padding: 0; }
 #settings legend { padding: 0; }
 #settings fieldset .row { margin: 6px 0; }
+#settings .row > span { flex: 1; min-width: 0; }
+#settings .row.choice { align-items: flex-start; }
+#settings .row.choice > input { margin-top: 3px; }
+#settings .row.choice b { font-weight: 600; }
+#settings .row.choice small { display: block; color: var(--muted); font-size: 0.9em; margin-top: 2px; }
 #settings select { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; margin-left: auto; }
 #settings .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
 

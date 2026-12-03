@@ -43,9 +43,10 @@
 # one it publishes (distro/desktop.id records the base, minimal.id the
 # minimal image's id). build.json lists both images in `distros` (name,
 # url, size, sha256, image id); the page cannot read the size from Blob's
-# responses. The token stays in scripts/local.env: publish.ts reads it
-# from there. The page takes an off-site image from that store only: the
-# build fixes its BLOB_BASE_URL in the page (FBSD_IMAGE_STORE,
+# responses. The token is in ~/.config/freebsd-unkernel/blob-token (mode
+# 0600, the token alone), not in scripts/local.env, which scripts source:
+# deploy/blob/env.ts reads it for publish.ts. The page takes an off-site
+# image from that store only: the build fixes its BLOB_BASE_URL in the page (FBSD_IMAGE_STORE,
 # web/vite.config.ts). The desktop image's packages (GPL ones among them) are
 # FreeBSD's official packages, whose source is the public ports tree and
 # its distfiles; our libdrm's is distro/patches/libdrm and
@@ -167,7 +168,7 @@ store=
 if [ "$DESKTOP" = 1 ]; then
 	store=$(node --input-type=module -e \
 	    'const { store } = await import(process.argv[1]); console.log(store().base);' \
-	    "$TOP/deploy/blob/env.ts") || die "no Blob store in scripts/local.env"
+	    "$TOP/deploy/blob/env.ts") || die "the Blob store settings in scripts/local.env were refused (see above)"
 fi
 export FBSD_IMAGE_STORE=$store
 

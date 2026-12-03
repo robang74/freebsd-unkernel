@@ -2214,9 +2214,13 @@ FreeBSD forces it.
   deleted by a deploy (a running tab keeps its image), and `build.json`
   gets a `distros` list (`{ name, url, size, sha256, image }`; minimal's
   entry is the Pages file). The store is Vercel Blob (public store
-  `freebsd-unkernel`; its base URL and the upload token are in the
-  git-ignored `scripts/local.env`, which `deploy/blob/publish.ts` reads
-  itself, so the token is in no argument list, environment, log or
+  `freebsd-unkernel`; its base URL is in the git-ignored
+  `scripts/local.env`, and the upload token alone in
+  `~/.config/freebsd-unkernel/blob-token`, mode 0600, outside the tree
+  like the package signing key; `deploy/blob/env.ts` reads both and
+  refuses a token file that group or others can read, or another user
+  owns, and a token left in `local.env`, which about ten scripts source,
+  so the token is in no argument list, environment, `sh -x` trace, log or
   page). `deploy-pages.sh` publishes the image with it: present when a
   one-byte Range read through the public URL gives the image's size
   (Blob's HEAD carries no Content-Length) and then checked with Range

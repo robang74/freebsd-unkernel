@@ -187,11 +187,6 @@
 
 ## Blob store (`deploy/blob`)
 
-- [Low] `scripts/local.env` holds `BLOB_READ_WRITE_TOKEN`, and about ten
-  scripts source it (kbuild.sh, mkdistro.sh, ...): `sh -x` of any of them
-  prints the token, and a token already exported in the environment would
-  reach their children. Move the `BLOB_*` lines to a file only
-  `deploy/blob/env.ts` reads.
 - [Low] `deploy/blob/publish.ts` a rerun seconds after an upload whose
   check failed can see the new object's transient 404, upload again and
   fail on "already exists"; a later rerun finds it. Retry the probe's 404

@@ -5,11 +5,12 @@
 # Test deploy/blob/publish.ts, the deploy's upload of the desktop image,
 # against the real Vercel Blob store (scripts/local.env, and its token in
 # ~/.config/freebsd-unkernel/blob-token) with a small
-# random object under test/: a dry run uploads nothing, the first run
-# uploads and checks the object, the second (and a dry run) finds it
-# present and checks it without uploading, a file whose name is not its
-# hash is refused; the object
-# is then deleted (deploy/blob/del-test.ts, test/ names only).
+# random file under test/, published as one object and as parts (as the
+# deploy publishes the desktop image, in parts of 128 KiB here): a dry run
+# uploads nothing, the first run uploads and checks each object, the
+# second (and a dry run) finds them present and checks them without
+# uploading, a file whose name is not its hash is refused; the objects
+# are then deleted (deploy/blob/del-test.ts, test/ names only).
 #   scripts/test-blob.sh
 set -eu
 TOP=$(cd "$(dirname "$0")/.." && pwd)
@@ -19,10 +20,12 @@ B=$TOP/deploy/blob
     (cd "$B" && npm ci --ignore-scripts --no-audit --no-fund)
 mkdir -p "$W"
 tmp=$(mktemp -d "$W/test-blob.XXXXXX")
-name=
+# The objects to delete at the end.
+names=
 cleanup() {
-	[ -z "$name" ] || node "$B/del-test.ts" "$name" ||
-	    echo "test-blob: could not delete $name" >&2
+	for n in $names; do
+		node "$B/del-test.ts" "$n" || echo "test-blob: could not delete $n" >&2
+	done
 	rm -rf "$tmp"
 }
 trap cleanup EXIT
@@ -64,43 +67,75 @@ BLOB_ENV_FILE=$tmp/env BLOB_TOKEN_FILE=$tmp/tok node --input-type=module -e \
 grep -q 'Blob token is in' "$tmp/err" || fail "wrong refusal: $(cat "$tmp/err")"
 echo "test-blob: token file checked"
 
-# Not a multiple of the check's 64 KiB slices, so the last one is short.
+# Not a multiple of the check's 64 KiB slices, so the last one is short;
+# nor of the part size, so the last part is short.
 f=$tmp/obj.bin
 head -c 300001 /dev/urandom > "$f"
-name=test/blobtest-$(shasum -a 256 "$f" | cut -c1-16).bin
+sum=$(shasum -a 256 "$f" | cut -d' ' -f1)
+stem=test/blobtest-$(echo "$sum" | cut -c1-16)
 
-node "$B/publish.ts" --dry-run "$f" "$name" > "$tmp/out" 2> "$tmp/err" ||
-    fail "dry run: $(cat "$tmp/err")"
-grep -q 'would upload' "$tmp/err" || fail "dry run did not say it would upload"
-read -r url size sum < "$tmp/out"
-case $url in
-https://*/$name) ;;
-*) fail "dry run printed no URL" ;;
-esac
-[ "$size" = 300001 ] && [ "$sum" = "$(shasum -a 256 "$f" | cut -d' ' -f1)" ] ||
-    fail "dry run printed a wrong size or hash"
+# publish [--part-size N] NAME OBJECTS...: dry run, upload, a second run
+# and a dry run of the present objects; OBJECTS are the names it must print.
+publish() {
+	ps=
+	[ "$1" != --part-size ] || { ps="$1 $2"; shift 2; }
+	pname=$1
+	shift
+	names="$names $*"
+	node "$B/publish.ts" --dry-run $ps "$f" "$pname" > "$tmp/out" 2> "$tmp/err" ||
+	    fail "dry run: $(cat "$tmp/err")"
+	[ "$(grep -c 'would upload' "$tmp/err")" = $# ] || fail "dry run did not say it would upload $*"
+	read -r size osum < "$tmp/out"
+	[ "$size" = 300001 ] && [ "$osum" = "$sum" ] || fail "dry run printed a wrong size or hash"
+	tail -n +2 "$tmp/out" > "$tmp/objs"
+	[ "$(awk '{ n += $2 } END { print n }' "$tmp/objs")" = 300001 ] || fail "the objects do not add up to the file"
+	k=0
+	for o in "$@"; do
+		k=$((k + 1))
+		case $(sed -n "${k}p" "$tmp/objs") in
+		"https://"*"/$o "*) ;;
+		*) fail "dry run printed no URL for $o" ;;
+		esac
+	done
+	[ "$(wc -l < "$tmp/objs" | tr -d ' ')" = $# ] || fail "dry run printed other objects than $*"
+	cp "$tmp/out" "$tmp/dry"
 
-node "$B/publish.ts" "$f" "$name" > "$tmp/out" 2> "$tmp/err" ||
-    fail "upload: $(cat "$tmp/err")"
-grep -q 'uploading' "$tmp/err" || fail "the first run did not upload"
-grep -q 'matches' "$tmp/err" || fail "the first run did not check the object"
-[ "$(cat "$tmp/out")" = "$url $size $sum" ] || fail "the upload printed another URL"
-echo "test-blob: uploaded and checked"
+	node "$B/publish.ts" $ps "$f" "$pname" > "$tmp/out" 2> "$tmp/err" ||
+	    fail "upload: $(cat "$tmp/err")"
+	[ "$(grep -c 'uploading' "$tmp/err")" = $# ] || fail "the first run did not upload $*"
+	[ "$(grep -c 'matches' "$tmp/err")" = $# ] || fail "the first run did not check $*"
+	cmp -s "$tmp/out" "$tmp/dry" || fail "the upload printed other URLs"
+	echo "test-blob: $pname${ps:+ ($ps)}: uploaded and checked"
 
-node "$B/publish.ts" "$f" "$name" > "$tmp/out" 2> "$tmp/err" ||
-    fail "second run: $(cat "$tmp/err")"
-grep -q 'is in the store' "$tmp/err" || fail "the second run did not find the object"
-! grep -q 'uploading' "$tmp/err" || fail "the second run uploaded again"
-grep -q 'matches' "$tmp/err" || fail "the second run did not check the object"
-node "$B/publish.ts" --dry-run "$f" "$name" > /dev/null 2> "$tmp/err" ||
-    fail "dry run of a present object: $(cat "$tmp/err")"
-grep -q 'matches' "$tmp/err" || fail "a dry run did not check the present object"
-echo "test-blob: present on the second run, not uploaded again"
+	node "$B/publish.ts" $ps "$f" "$pname" > "$tmp/out" 2> "$tmp/err" ||
+	    fail "second run: $(cat "$tmp/err")"
+	[ "$(grep -c 'is in the store' "$tmp/err")" = $# ] || fail "the second run did not find $* (or uploaded again)"
+	[ "$(grep -c 'matches' "$tmp/err")" = $# ] || fail "the second run did not check $*"
+	cmp -s "$tmp/out" "$tmp/dry" || fail "the second run printed other URLs"
+	# A dry run cannot tell a new object from one that the edge it asks has
+	# not learned of yet (a few seconds after the upload): ask until it has.
+	i=0
+	until node "$B/publish.ts" --dry-run $ps "$f" "$pname" > /dev/null 2> "$tmp/err" &&
+	    [ "$(grep -c 'matches' "$tmp/err")" = $# ]; do
+		i=$((i + 1))
+		[ $i -lt 30 ] || fail "a dry run did not check the present objects: $(cat "$tmp/err")"
+		sleep 2
+	done
+	echo "test-blob: $pname${ps:+ ($ps)}: present on the second run, not uploaded again"
+}
+
+publish "$stem.bin" "$stem.bin"
+publish --part-size 131072 "$stem.bin" "$stem-131072-0.part" "$stem-131072-1.part" "$stem-131072-2.part"
 
 node "$B/publish.ts" --dry-run "$f" test/blobtest-0000000000000000.bin \
     > /dev/null 2> "$tmp/err" && fail "a name that is not the file's hash was accepted"
 grep -q 'does not name' "$tmp/err" || fail "wrong refusal: $(cat "$tmp/err")"
+node "$B/publish.ts" --dry-run --part-size 0 "$f" "$stem.bin" \
+    > /dev/null 2> "$tmp/err" && fail "a part size of 0 was accepted"
+grep -q 'bad part size' "$tmp/err" || fail "wrong refusal: $(cat "$tmp/err")"
 
-node "$B/del-test.ts" "$name" || fail "could not delete $name"
-name=
+for n in $names; do
+	node "$B/del-test.ts" "$n" || fail "could not delete $n"
+done
+names=
 echo "test-blob: PASS"

@@ -205,14 +205,13 @@
 
 - [Low] `deploy/blob`, `scripts/deploy-pages.sh`: deploys never delete
   desktop images, so each desktop rebuild leaves another ~742 MiB in the
-  store. A cleanup step (deploy/blob/prune.ts) should delete
-  `desktop-*.uzip` objects named by neither the current nor the previous
-  deploy's build.json (the one pages-carry keeps), run after a successful
-  publish, never in a dry run, and list what it deletes.
-- [Low] `deploy/blob/publish.ts` a rerun seconds after an upload whose
-  check failed can see the new object's transient 404, upload again and
-  fail on "already exists"; a later rerun finds it. Retry the probe's 404
-  briefly, or treat that error as present and check.
+  store, as 64 MiB parts (`desktop-<sha16>-<size>-<i>.part`), and the single
+  objects of earlier deploys (`desktop-<sha16>.uzip`) stay too. A cleanup
+  step (deploy/blob/prune.ts) should delete `desktop-*.uzip` and
+  `desktop-*.part` objects named by neither the current nor the
+  previous deploy's build.json (the one pages-carry keeps; a part is named
+  by its entry's `parts`), run after a successful publish, never in a dry
+  run, and list what it deletes.
 - [Low] `scripts/mkdistro.sh`, `mkdesktop.sh` take the image id with a
   second ssh after the rsync of the uzip; a concurrent build on the host
   could pair one build's id with another's uzip. Have the host write the
@@ -223,6 +222,20 @@
   old.
 
 ## Page (`web/`, `scripts/deploy-pages.sh`)
+
+- [Medium] `web/src/main.ts`, `scripts/mkdesktop.sh`: a cold Desktop
+  boot to a foot window makes about 141 requests (61 MB), nearly all one
+  after another (at most 2 in flight) and 110 of them single 256 KiB
+  chunks the guest reads at random, so each costs Blob's time to first
+  byte: 26.5 s at 100 ms per request against a local server (the cached
+  parts), 46.8 s at 250 ms (2026-12-03, scripts/test-desktop-browser.sh
+  FOOT_ONLY=1). Larger chunks trade requests for bytes (512 KiB: 109
+  requests, 88 MB, 27.8 s at 150 ms; 1 MiB: 88, 127 MB, 24.8 s; 256 KiB:
+  141, 61 MB, 31.3 s), a loss on a slow link, and read-ahead does not
+  help random reads. The lever is a warm set: record the chunks a boot and
+  foot read and fetch them up front in a few large requests (a list in
+  build.json, or a layout that puts them first, as unkernel's Debian
+  image does, HttpBaseOptions.background).
 
 - [Low] `web/src/transfers.ts` a drop on a terminal goes to
   `~/Downloads`; unkernel's page puts it in the shell's directory when the

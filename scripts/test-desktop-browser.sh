@@ -7,6 +7,11 @@
 # a second origin that answers as Vercel Blob does, and headless Chromium
 # boots it, opens foot, resumes it (a plain reload too) and goes back to
 # Minimal.
+# The image is served as deploy-pages.sh publishes it, in parts of
+# PART_SIZE bytes (default 64 MiB; 0: one object), each request DELAY_MS
+# later (default 150: between Blob's time to first byte from its CDN cache,
+# about 100, and without it, 200-300).
+# FOOT_ONLY=1 stops after the foot window (timing runs).
 # Needs the kernel (scripts/kboot.sh), distro/minimal.uzip and
 # distro/desktop.uzip with their .id files (scripts/mkdistro.sh desktop),
 # and playwright-core in $W/pw.
@@ -18,6 +23,9 @@ NAME=${KB_NAME:-main}
 PW=${PW:-$W/pw/node_modules/playwright-core}
 PORT=${PORT:-5297}
 BLOB_PORT=${BLOB_PORT:-5298}
+PART_SIZE=${PART_SIZE-67108864}
+PART_SIZE=${PART_SIZE:-0}
+DELAY_MS=${DELAY_MS-150}
 D=$W/distro
 LOG=$W/logs/test-desktop-browser-$NAME.log
 SHOTS=$W/shots/desktop
@@ -30,14 +38,23 @@ KB_FETCH_ONLY=1 "$TOP/scripts/kboot.sh"
 : > "$LOG"
 
 # build.json's distros, as deploy-pages.sh writes them: minimal's beside the
-# page, desktop's absolute, named by its hash.
+# page, desktop's absolute, named by its hash (its parts: by the whole
+# image's hash and their index).
 read -r MID MSUM < "$D/minimal.id"
 read -r DID DSUM DBASE < "$D/desktop.id"
-DNAME=desktop-$(echo "$DSUM" | cut -c1-16).uzip
+DSTEM=desktop-$(echo "$DSUM" | cut -c1-16)
+DNAME=$DSTEM.uzip
+DSIZE=$(stat -f %z "$D/desktop.uzip")
+if [ "$PART_SIZE" -gt 0 ]; then
+	DLOC='"parts":['$(awk -v n="$DSIZE" -v p="$PART_SIZE" -v u="http://127.0.0.1:$BLOB_PORT/$DSTEM-$PART_SIZE" \
+	    'BEGIN { for (i = 0; i * p < n; i++) printf "%s{\"url\":\"%s-%d.part\",\"size\":%d}", i ? "," : "", u, i, (n - i * p < p ? n - i * p : p) }')']'
+else
+	DLOC='"url":"http://127.0.0.1:'$BLOB_PORT/$DNAME'"'
+fi
 DISTROS=$W/test-desktop/distros.json
 cat > "$DISTROS" <<JSON
 [{"name":"minimal","url":"minimal.uzip","size":$(stat -f %z "$D/minimal.uzip"),"sha256":"$MSUM","image":"$MID"},
- {"name":"desktop","url":"http://127.0.0.1:$BLOB_PORT/$DNAME","size":$(stat -f %z "$D/desktop.uzip"),"sha256":"$DSUM","image":"$DID"}]
+ {"name":"desktop",$DLOC,"size":$DSIZE,"sha256":"$DSUM","image":"$DID"}]
 JSON
 
 # The page takes an off-site image from FBSD_IMAGE_STORE only: here the
@@ -53,22 +70,28 @@ until curl -sf "http://localhost:$PORT/" > /dev/null; do
 	[ $i -lt 60 ] || { echo "FAIL: the page server did not start" >&2; exit 1; }
 	sleep 1
 done
-PW=$PW timeout 3600 node "$TOP/tests/desktop-browser.mjs" \
+PW=$PW PART_SIZE=$PART_SIZE DELAY_MS=$DELAY_MS FOOT_ONLY=${FOOT_ONLY:-} timeout 3600 node "$TOP/tests/desktop-browser.mjs" \
     "http://localhost:$PORT/?net=0" "$SHOTS" "$D/desktop.uzip" "$BLOB_PORT" "$DNAME" >> "$LOG" 2>&1 || true
 
 fail=0
-for want in 'desktop boot ok' 'pkg info foot ok' 'foot window (' \
-    'lazy reads, no preflight ok' 'desktop resume (' \
-    'plain load resumes desktop (' 'reboot stays on desktop ok' \
-    'minimal boots cold, data disk kept ok' \
-    'minimal setting drops a desktop session ok' 'settings desktop ok' \
-    'unknown distro boots minimal ok' 'desktop-browser: PASS'; do
+if [ -n "${FOOT_ONLY:-}" ]; then
+	set -- 'desktop boot ok' 'pkg info foot ok' 'foot window (' \
+	    'lazy reads, no preflight ok' 'desktop-browser: PASS'
+else
+	set -- 'desktop boot ok' 'pkg info foot ok' 'foot window (' \
+	    'lazy reads, no preflight ok' 'desktop resume (' \
+	    'plain load resumes desktop (' 'reboot stays on desktop ok' \
+	    'minimal boots cold, data disk kept ok' \
+	    'minimal setting drops a desktop session ok' 'settings desktop ok' \
+	    'unknown distro boots minimal ok' 'desktop-browser: PASS'
+fi
+for want in "$@"; do
 	if ! grep -aqF -- "$want" "$LOG"; then
 		echo "FAIL: missing: $want"
 		fail=1
 	fi
 done
-grep -a '^time \|^served ' "$LOG" || true
+grep -a '^time \|^served \|^request sizes' "$LOG" || true
 if [ $fail -ne 0 ]; then
 	grep -a 'FAILED\|Error' "$LOG" | head -8
 	echo "FAIL ($LOG)"

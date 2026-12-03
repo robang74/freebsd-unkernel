@@ -3,18 +3,24 @@
 //
 // Publish a file to the Vercel Blob store under a content-hashed name, for
 // scripts/deploy-pages.sh (the desktop image, PLAN.md section 3.15).
-//   node deploy/blob/publish.ts [--dry-run] FILE NAME
+//   node deploy/blob/publish.ts [--dry-run] [--part-size N] FILE NAME
 // NAME is [test/]<word>-<sha16>.<ext>, sha16 the first 16 hex digits of
-// FILE's SHA-256 (checked). The object is uploaded only when it is not in
-// the store yet (a read of its first byte through the public URL answers
+// FILE's SHA-256 (checked). The file is one object, NAME; with
+// --part-size, it is parts of N bytes (the last one shorter), part i the
+// object <word>-<sha16>-<N>-<i>.part (Blob's CDN caches no object over
+// 512 MB, PLAN.md section 3.15): the whole file's hash, the part size and
+// the index name a part's bytes, which a browser caches for good. An object is uploaded only when it is not in the
+// store yet (a read of its first byte through the public URL answers
 // 404); an object of that name with another size stops the script, since
 // the name is the content's and an object is never replaced. Present, it
 // is checked with Range reads of a few slices and of its end (`bytes=N-`,
-// which gives the size) against FILE; uploaded, its whole content is read
-// back and its SHA-256 compared. FILE is opened once, so the bytes hashed,
-// uploaded and checked are the same even if the path is replaced meanwhile.
-// Prints "URL SIZE SHA256" on stdout, and nothing else there; the deploy
-// puts these in build.json.
+// which gives the size) against its bytes of FILE; uploaded, its whole
+// content is read back and its SHA-256 compared. FILE is opened once, so
+// the bytes hashed, uploaded and checked are the same even if the path is
+// replaced meanwhile.
+// Prints "SIZE SHA256" of FILE, then "URL SIZE" for each object, in
+// order, on stdout, and nothing else there; the deploy puts these in
+// build.json.
 // --dry-run uploads nothing: it says whether it would, and checks an
 // object already present.
 // The store and its token come from deploy/blob/env.ts.
@@ -37,8 +43,9 @@ function die(msg: string): never {
 	process.exit(1);
 }
 
-// A stream of the whole file behind fd, which stays open.
-const whole = (fd: number) => createReadStream("", { fd, start: 0, autoClose: false });
+// A stream of bytes [off, off + len) of the file behind fd, which stays open.
+const stream = (fd: number, off: number, len: number) =>
+	createReadStream("", { fd, start: off, end: off + len - 1, autoClose: false });
 
 async function sha256(s: AsyncIterable<Uint8Array>): Promise<string> {
 	const h = createHash("sha256");
@@ -72,34 +79,41 @@ async function get(url: string, range?: string): Promise<Response> {
 	}
 }
 
-// Range-read bytes off-end of url and compare them with the file's; the
-// end of the file is read as `bytes=off-`, which the page also sends.
-async function slice(url: string, fd: number, size: number, off: number, end: number) {
+// Range-read bytes off-end of url and compare them with the file's at
+// base + off; the end of the object is read as `bytes=off-`.
+async function slice(url: string, fd: number, base: number, size: number, off: number, end: number) {
 	const r = await get(url, `bytes=${off}-${end === size - 1 && off > 0 ? "" : end}`);
 	const body = Buffer.from(await r.arrayBuffer());
 	const cr = r.headers.get("content-range");
 	if (r.status !== 206 || cr !== `bytes ${off}-${end}/${size}` ||
-	    !body.equals(readLocal(fd, off, end - off + 1)))
+	    !body.equals(readLocal(fd, base + off, end - off + 1)))
 		die(`${url}: bytes ${off}-${end} differ from the local file ` +
 		    `(status ${r.status}, ${cr ?? "no Content-Range"}, ${body.length} bytes)`);
 }
 
 // Check a present object: a few slices, the first one and the end.
-async function check(url: string, fd: number, size: number) {
+async function check(url: string, fd: number, base: number, size: number) {
 	const last = Math.max(0, size - SLICE);
 	const offs = new Set<number>([0, last]);
 	for (let i = 0; i < SLICES - 2; i++)
 		offs.add(randomInt(0, last + 1));
 	for (const off of offs)
-		await slice(url, fd, size, off, Math.min(off + SLICE, size) - 1);
+		await slice(url, fd, base, size, off, Math.min(off + SLICE, size) - 1);
 }
 
 const args = process.argv.slice(2);
 const dry = args[0] === "--dry-run";
 if (dry)
 	args.shift();
+let partSize = 0;
+if (args[0] === "--part-size") {
+	partSize = Number(args[1]);
+	if (!Number.isSafeInteger(partSize) || partSize <= 0)
+		die(`bad part size ${JSON.stringify(args[1])}`);
+	args.splice(0, 2);
+}
 if (args.length !== 2)
-	die("usage: node deploy/blob/publish.ts [--dry-run] FILE NAME");
+	die("usage: node deploy/blob/publish.ts [--dry-run] [--part-size N] FILE NAME");
 const [file, name] = args;
 const nm = NAME.exec(name);
 if (!nm)
@@ -114,7 +128,7 @@ const st = fstatSync(fd);
 if (!st.isFile() || st.size === 0)
 	die(`${file} is not a file with data`);
 const size = st.size;
-const sum = await sha256(whole(fd));
+const sum = await sha256(stream(fd, 0, size));
 if (sum.slice(0, 16) !== nm[2])
 	die(`${name} does not name ${file} (SHA-256 ${sum})`);
 
@@ -124,58 +138,82 @@ try {
 } catch (e) {
 	die((e as Error).message);
 }
-const url = `${s.base}/${name}`;
 
-// HEAD answers without a Content-Length: the size is a 1-byte read's
-// Content-Range.
-const probe = await fetch(url, { headers: { Range: "bytes=0-0" } });
-await probe.arrayBuffer();
-const have = /^bytes 0-0\/([0-9]+)$/.exec(probe.headers.get("content-range") ?? "")?.[1];
-let present: boolean;
-if (probe.status === 206 && Number(have) === size)
-	present = true;
-else if (probe.status === 206)
-	die(`${url} is in the store with ${have ?? "unknown"} bytes, not ${size}: it is not this file`);
-else if (probe.status === 404)
-	present = false;
+// The objects: the file, or its parts.
+const objs: Array<{ name: string; off: number; size: number }> = [];
+if (!partSize)
+	objs.push({ name, off: 0, size });
 else
-	die(`${url}: status ${probe.status}`);
+	for (let off = 0, i = 0; off < size; off += partSize, i++)
+		objs.push({ name: `${name.replace(/\.[a-z]+$/, "")}-${partSize}-${i}.part`, off, size: Math.min(partSize, size - off) });
 
-if (present) {
-	console.error(`blob-publish: ${url} is in the store`);
-	await check(url, fd, size);
-} else if (dry) {
-	console.error(`blob-publish: dry run: would upload ${file} (${MiB(size)}) as ${url}`);
-} else {
-	try {
-		token = s.token();
-	} catch (e) {
-		die((e as Error).message);
+// Publish bytes [off, off + n) of the file as the object `oname`.
+async function publish(oname: string, off: number, n: number): Promise<string> {
+	const url = `${s.base}/${oname}`;
+	// HEAD answers without a Content-Length: the size is a 1-byte read's
+	// Content-Range.
+	const probe = await fetch(url, { headers: { Range: "bytes=0-0" } });
+	await probe.arrayBuffer();
+	const have = /^bytes 0-0\/([0-9]+)$/.exec(probe.headers.get("content-range") ?? "")?.[1];
+	let present: boolean;
+	if (probe.status === 206 && Number(have) === n)
+		present = true;
+	else if (probe.status === 206)
+		die(`${url} is in the store with ${have ?? "unknown"} bytes, not ${n}: it is not this file`);
+	else if (probe.status === 404)
+		present = false;
+	else
+		die(`${url}: status ${probe.status}`);
+
+	if (present) {
+		console.error(`blob-publish: ${url} is in the store`);
+		await check(url, fd, off, n);
+	} else if (dry) {
+		console.error(`blob-publish: dry run: would upload ${file} at ${off} (${MiB(n)}) as ${url}`);
+	} else {
+		if (!token) {
+			try {
+				token = s.token();
+			} catch (e) {
+				die((e as Error).message);
+			}
+		}
+		const want = await sha256(stream(fd, off, n));
+		console.error(`blob-publish: uploading ${file} at ${off} (${MiB(n)}) as ${url}`);
+		let r: { url: string } | null = null;
+		try {
+			r = await put(oname, stream(fd, off, n), {
+				access: "public", addRandomSuffix: false, allowOverwrite: false,
+				contentType: "application/octet-stream",
+				// The name is the content's: it can be cached for good.
+				cacheControlMaxAge: 365 * 24 * 3600,
+				multipart: true, token,
+			});
+		} catch (e) {
+			// The probe can reach an edge that has not learned of a new
+			// object yet (see get()): then the object is there, perhaps from
+			// an upload whose check failed, and is read back whole below.
+			if (!/already exists/.test((e as Error).message))
+				die(`upload of ${oname}: ${(e as Error).message}`);
+			console.error(`blob-publish: ${url} is in the store (the probe missed it)`);
+		}
+		if (r && r.url !== url)
+			die(`the store put ${oname} at ${r.url}, not ${url}`);
+		// All of it back: a part stored wrong would not show in a few slices.
+		await slice(url, fd, off, n, n - 1, n - 1);
+		const g = await get(url);
+		if (g.status !== 200 || !g.body)
+			die(`GET ${url}: status ${g.status}`);
+		const back = await sha256(g.body);
+		if (back !== want)
+			die(`${url} reads back with SHA-256 ${back}, not ${want}`);
 	}
-	console.error(`blob-publish: uploading ${file} (${MiB(size)}) as ${url}`);
-	let r;
-	try {
-		r = await put(name, whole(fd), {
-			access: "public", addRandomSuffix: false, allowOverwrite: false,
-			contentType: "application/octet-stream",
-			// The name is the content's: it can be cached for good.
-			cacheControlMaxAge: 365 * 24 * 3600,
-			multipart: true, token,
-		});
-	} catch (e) {
-		die(`upload of ${name}: ${(e as Error).message}`);
-	}
-	if (r.url !== url)
-		die(`the store put ${name} at ${r.url}, not ${url}`);
-	// All of it back: a part stored wrong would not show in a few slices.
-	await slice(url, fd, size, size - 1, size - 1);
-	const g = await get(url);
-	if (g.status !== 200 || !g.body)
-		die(`GET ${url}: status ${g.status}`);
-	const back = await sha256(g.body);
-	if (back !== sum)
-		die(`${url} reads back with SHA-256 ${back}, not ${sum}`);
+	if (!dry || present)
+		console.error(`blob-publish: ${url} matches ${file} at ${off} (${MiB(n)})`);
+	return url;
 }
-if (!dry || present)
-	console.error(`blob-publish: ${url} matches ${file} (${MiB(size)})`);
-console.log(`${url} ${size} ${sum}`);
+
+const out = [`${size} ${sum}`];
+for (const o of objs)
+	out.push(`${await publish(o.name, o.off, o.size)} ${o.size}`);
+console.log(out.join("\n"));

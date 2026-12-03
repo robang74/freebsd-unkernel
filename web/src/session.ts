@@ -18,7 +18,7 @@
 // - A resume must match the root image (Minimal or Desktop, distro.ts), the
 //   memory size, the network setting and GPU
 //   acceleration (sessionMismatch(); gpuOn()); the SDK refuses a snapshot of another kernel build,
-//   another root image (its URL, named by content hash, is its identity)
+//   another root image (its URLs, named by content hash, are its identity)
 //   and a data disk written since the save (createKernel({ restore })).
 //   Either way the record is deleted and the machine boots cold.
 // - Nothing here touches the DOM, and the IndexedDB calls are made only by

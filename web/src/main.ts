@@ -498,7 +498,10 @@ async function boot(resume = false, note = "") {
 			...(vk ? { vk: true } : {}),
 			disks: [
 				// The size from build.json: Blob does not let the page read Content-Range.
-				{ kind: "http", url: root.href, readOnly: true, ...(rootImage.size ? { size: rootImage.size } : {}) },
+				{
+					kind: "http", url: root.href, readOnly: true, ...(rootImage.size ? { size: rootImage.size } : {}),
+					...(rootImage.parts ? { parts: rootImage.parts.map((p) => ({ url: p.url.href, size: p.size })) } : {}),
+				},
 				...(owned ? [{
 					kind: "data" as const, name: DATA_DISK, size: DATA_DISK_SIZE,
 					template: instant?.template ?? kwsparseHeader(DATA_DISK_SIZE, 4096, []),
@@ -826,7 +829,7 @@ function noteFailure(text: string) {
 // server for the image; if it is gone, the site was updated: say so, offer
 // a reload, and stop offering Pause. A session saved now could not resume
 // anyway: the next load boots the new deploy's files, and the SDK refuses
-// a snapshot whose root image (its URL is its identity) is another.
+// a snapshot whose root image (its URLs are its identity) is another.
 // Another failure (offline) is left to the guest. The root's URL is the
 // page's for its life (build.json), whichever boot asked.
 let rootProbe = false;

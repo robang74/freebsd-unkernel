@@ -34,16 +34,19 @@
 # well under GitHub's 100 MiB limit; Pages allows 1 GB). Two deploys
 # within the CDN's ten minutes can still strand a load of the first.
 # The desktop image (PLAN.md section 3.15; scripts/mkdesktop.sh) is over
-# GitHub's file limit, so it is published to the Vercel Blob store as
-# desktop-<sha16>.uzip by deploy/blob/publish.ts: uploaded only when that
-# object is not in the store yet and then read back whole (its SHA-256
-# compared), a present one checked with Range reads against the local
-# file, and never deleted (a running tab keeps its image). The
+# GitHub's file limit, so it is published to the Vercel Blob store by
+# deploy/blob/publish.ts, in parts of 64 MiB, desktop-<sha16>-<size>-<i>.part
+# (sha16: the whole image's; size: the part size): Blob's CDN caches no object over 512 MB,
+# and an uncached range takes 200-300 ms to its first byte where a cached
+# one takes about 100 (PLAN.md 3.15). Each part is uploaded only when it is
+# not in the store yet and then read back whole (its SHA-256 compared), a
+# present one checked with Range reads against the local file, and none is
+# ever deleted (a running tab keeps its image). The
 # deploy refuses a desktop image built on another minimal image than the
 # one it publishes (distro/desktop.id records the base, minimal.id the
 # minimal image's id). build.json lists both images in `distros` (name,
-# url, size, sha256, image id); the page cannot read the size from Blob's
-# responses. The token is in ~/.config/freebsd-unkernel/blob-token (mode
+# url, size, sha256, image id; desktop has `parts`, each a url and a size,
+# for `url`); the page cannot read the size from Blob's responses. The token is in ~/.config/freebsd-unkernel/blob-token (mode
 # 0600, the token alone), not in scripts/local.env, which scripts source:
 # deploy/blob/env.ts reads it for publish.ts. The page takes an off-site
 # image from that store only: the build fixes its BLOB_BASE_URL in the page (FBSD_IMAGE_STORE,
@@ -208,28 +211,37 @@ node "$TOP/scripts/pkgrepo-verify.ts" "dist/pkg/$PKGABI" "$PKGPUB" ||
     die "our package repository does not verify: run scripts/mkpkgrepo.sh"
 cp "$inst"/instant-*.gz dist/
 # The desktop image, in the Blob store before build.json names it (a dry
-# run says what it would upload).
-durl= dsize=
+# run says what it would upload). 64 MiB parts: under the CDN's 512 MB,
+# and under the 100 MB object measured to cache; a multiple of the disk's
+# 256 KiB chunk, which HttpBaseOptions.parts needs.
+DPART=67108864
+dparts= dsize=
 if [ "$DESKTOP" = 1 ]; then
 	dsize=$(stat -f %z "$DIMG")
-	dname=desktop-$(echo "$dsum" | cut -c1-16).uzip
+	dstem=desktop-$(echo "$dsum" | cut -c1-16)
 	[ "$TOP/deploy/blob/node_modules/.package-lock.json" -nt "$TOP/deploy/blob/package-lock.json" ] ||
 	    (cd "$TOP/deploy/blob" && npm ci --ignore-scripts --no-audit --no-fund)
-	out=$(node "$TOP/deploy/blob/publish.ts" ${DRY:+--dry-run} "$DIMG" "$dname") ||
+	out=$(node "$TOP/deploy/blob/publish.ts" ${DRY:+--dry-run} --part-size $DPART "$DIMG" "$dstem.uzip") ||
 	    die "the desktop image is not in the Blob store"
-	# What publish.ts hashed and uploaded is the image desktop.id names.
-	read -r durl usize usum <<EOF
+	# What publish.ts hashed and uploaded is the image desktop.id names,
+	# in the parts this deploy asked for, each in this store: line i is
+	# "<store>/<stem>-<DPART>-<i>.part SIZE", SIZE min(DPART, rest of the
+	# image), and there are exactly ceil(size / DPART) lines. (publish.ts
+	# takes the image's own name, $dstem.uzip, for the stem.)
+	read -r usize usum <<EOF
 $out
 EOF
-	case $durl in
-	"$store/$dname") ;;
-	*) die "deploy/blob/publish.ts printed a URL outside $store" ;;
-	esac
 	[ "$usize" = "$dsize" ] && [ "$usum" = "$dsum" ] ||
 	    die "$DIMG changed during the deploy"
+	dparts=$(printf '%s\n' "$out" | tail -n +2)
+	printf '%s\n' "$dparts" | awk -v s="$store/$dstem-$DPART-" -v p=$DPART -v n="$dsize" '
+	    NF != 2 || $2 !~ /^[0-9]+$/ || $1 != s (NR - 1) ".part" ||
+	    $2 != (n - (NR - 1) * p < p ? n - (NR - 1) * p : p) { bad = 1 }
+	    END { exit bad || NR != int((n + p - 1) / p) }' ||
+	    die "deploy/blob/publish.ts printed parts outside $store, or not this image's"
 fi
 INST=$inst KSUM=$ksum RSUM=$rsum KNAME=$kname RNAME=$rname GNAME=$gname GL=$glrev \
-MID=$mid RSIZE=$rsize DURL=$durl DSIZE=$dsize DSUM=${dsum:-} DID=${did:-} \
+MID=$mid RSIZE=$rsize DPARTS=$dparts DSIZE=$dsize DSUM=${dsum:-} DID=${did:-} \
 KERNEL=$kernel KERNEL_REPO=https://github.com/$KERNEL_REPO \
 UNKERNEL=$unkernel UNKERNEL_REPO=$unkernel_repo \
 WLAND=$wland WLAND_REPO=https://github.com/$WLAND_REPO \
@@ -252,8 +264,10 @@ const b = {
 	instant: m,
 	distros: [{ name: "minimal", url: e.RNAME, size: Number(e.RSIZE), sha256: e.RSUM, image: e.MID }],
 };
-if (e.DURL)
-	b.distros.push({ name: "desktop", url: e.DURL, size: Number(e.DSIZE), sha256: e.DSUM, image: e.DID });
+if (e.DPARTS) {
+	const parts = e.DPARTS.split("\n").map((l) => ({ url: l.split(" ")[0], size: Number(l.split(" ")[1]) }));
+	b.distros.push({ name: "desktop", parts, size: Number(e.DSIZE), sha256: e.DSUM, image: e.DID });
+}
 fs.writeFileSync("dist/build.json", JSON.stringify(b, null, 1) + "\n");
 ' || exit 1
 touch dist/.nojekyll

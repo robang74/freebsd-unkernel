@@ -2232,11 +2232,28 @@ FreeBSD forces it.
   transfer, the extraction, the tree's hash, makefs, mkuzip and the
   image's transfer back).
 - **Hosting.** The image is over the 100 MB per-file limit of GitHub
-  Pages, so it is a separate object with a content-hashed name
-  (`desktop-<sha16>.uzip`), uploaded only when the hash is new and never
-  deleted by a deploy (a running tab keeps its image), and `build.json`
-  gets a `distros` list (`{ name, url, size, sha256, image }`; minimal's
-  entry is the Pages file). The store is Vercel Blob (public store
+  Pages, so it is published elsewhere, in 64 MiB parts named by the whole
+  image's hash, the part size and their index
+  (`desktop-<sha16>-<size>-<i>.part`: a part's name names its bytes), each
+  uploaded only when its name is new and never deleted by a deploy (a
+  running tab keeps its image), and `build.json` gets a `distros` list
+  (`{ name, url, size, sha256, image }`; minimal's entry is the Pages
+  file; desktop's has `parts`, each `{ url, size }`, for `url`, their
+  sizes summing to `size`). The page reads the parts as one disk
+  (unkernel's `HttpBaseOptions.parts`: no request spans two parts or
+  reaches past one's size), and pins every part's URL as it does an
+  image's. Why parts: Blob's CDN caches no object over 512 MB. Measured
+  2026-12-03, the 742 MiB image as one object answered every Range read
+  with `x-vercel-cache: MISS`, 200-300 ms to the first byte (Minimal on
+  Pages: about 45 ms), and a 100 MB object of the same bytes `HIT` on
+  every read, about 100 ms. A cold Desktop boot to a foot window makes
+  about 141 requests, one after another, so against a local server that
+  adds 250 ms per request (one object) it took 46.8 s, and 26.5 s at
+  100 ms (the parts); TODO.md has the lever for the rest, a warm set.
+  64 MiB is under the 100 MB measured to cache and a multiple of the
+  disk's 256 KiB chunk. A page that knows no `parts` finds no `url` in
+  desktop's entry and offers Minimal only, and a session paused on the
+  single object boots cold (the disk's identity is its URLs). The store is Vercel Blob (public store
   `freebsd-unkernel`; its base URL is in the git-ignored
   `scripts/local.env`, and the upload token alone in
   `~/.config/freebsd-unkernel/blob-token`, mode 0600, outside the tree
@@ -2244,11 +2261,13 @@ FreeBSD forces it.
   refuses a token file that group or others can read, or another user
   owns, and a token left in `local.env`, which about ten scripts source,
   so the token is in no argument list, environment, `sh -x` trace, log or
-  page). `deploy-pages.sh` publishes the image with it: present when a
-  one-byte Range read through the public URL gives the image's size
+  page). `deploy-pages.sh` publishes each part with it: present when a
+  one-byte Range read through the public URL gives the part's size
   (Blob's HEAD carries no Content-Length) and then checked with Range
-  reads of a few slices and of the end (`bytes=N-`) against the local
-  file, else uploaded in parts and read back whole, its SHA-256 compared.
+  reads of a few slices and of the end (`bytes=N-`) against its bytes of
+  the local file, else uploaded and read back whole, its SHA-256
+  compared (also when the upload is refused as already there, which a
+  probe at an edge that has not learned of a new object yet causes).
   The deploy refuses a desktop image
   built on another minimal image than the one it publishes:
   `mkdistro.sh` writes `minimal.id` (the image id and the uzip's SHA-256)

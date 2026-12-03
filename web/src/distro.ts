@@ -7,6 +7,12 @@
 // page, Desktop on Vercel Blob (over GitHub Pages' file limit), each named
 // by its content hash and with its size, which the page passes to the disk
 // since Blob does not let the page read Content-Range (HttpBaseOptions.size).
+// Desktop is in `parts` (each a URL and a size, named by the whole image's
+// hash and the part's index): Blob's CDN caches no object over 512 MB, and
+// an uncached range takes 200-300 ms where a cached one takes about 100
+// (PLAN.md 3.15). The disk reads the parts as one image
+// (HttpBaseOptions.parts): their sizes must sum to the image's, and each
+// but the last be a multiple of the disk's chunk (PART_ALIGN).
 // A site without the list (an older deploy, a development server) has
 // Minimal only, under build.json's `files.root` or minimal.uzip.
 //
@@ -18,8 +24,8 @@
 // holds the store's token, is trusted to serve that content. The image is
 // the root file system: it runs as root with the network and the whole
 // data disk, so the store guards the user's saved files too. An entry
-// whose URL is anything but a file beside the page or a file at the top of
-// this deploy's store is ignored. The store is the origin of BLOB_BASE_URL
+// whose URL, or any of whose parts' URLs, is anything but a file beside the
+// page or a file at the top of this deploy's store is ignored. The store is the origin of BLOB_BASE_URL
 // (scripts/local.env), fixed in the page at build time (FBSD_IMAGE_STORE,
 // web/vite.config.ts), so a build.json that names another store, Vercel's
 // or anyone's, boots Minimal; a build without one takes images beside the
@@ -33,8 +39,13 @@ export const DISTROS = ["minimal", "desktop"] as const;
 export type DistroName = (typeof DISTROS)[number];
 export const DISTRO_DEFAULT: DistroName = "minimal";
 
-/** A root image this site has: its URL and, from build.json, its size. */
-export interface DistroImage { url: URL; size?: number }
+/** A root image this site has: its URL (its first part's) and, from build.json, its size and parts. */
+export interface DistroImage { url: URL; size?: number; parts?: Array<{ url: URL; size: number }> }
+
+/** At most this many parts: 64 MiB parts of a 16 GiB image. */
+const MAX_PARTS = 256;
+/** HttpBase's default chunk, which every part but the last must be a multiple of. */
+const PART_ALIGN = 256 * 1024;
 
 const FILE_PATH = /^\/[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
@@ -72,13 +83,37 @@ export function distroImages(b: BuildInfo | null, page: URL, store: string): Map
 		if (!o || typeof o !== "object" || !isDistro(o.name) || out.has(o.name) ||
 		    !Number.isSafeInteger(o.size) || (o.size as number) <= 0)
 			continue;
-		const url = imageUrl(o.url, page, store);
-		if (url)
-			out.set(o.name, { url, size: o.size as number });
+		if (o.parts === undefined) {
+			const url = imageUrl(o.url, page, store);
+			if (url)
+				out.set(o.name, { url, size: o.size as number });
+			continue;
+		}
+		const parts = imageParts(o.parts, o.size as number, page, store);
+		if (parts)
+			out.set(o.name, { url: parts[0].url, size: o.size as number, parts });
 	}
 	if (!out.has("minimal"))
 		out.set("minimal", { url: new URL(plainName(b?.files?.root) ?? "minimal.uzip", page) });
 	return out;
+}
+
+/** An entry's `parts` (see imageUrl() for each URL), if they describe an image of `size`; else null. */
+function imageParts(list: unknown, size: number, page: URL, store: string): Array<{ url: URL; size: number }> | null {
+	if (!Array.isArray(list) || list.length === 0 || list.length > MAX_PARTS)
+		return null;
+	const out: Array<{ url: URL; size: number }> = [];
+	let sum = 0;
+	for (const [i, p] of (list as unknown[]).entries()) {
+		const o = p as Record<string, unknown> | null;
+		const url = o && typeof o === "object" ? imageUrl(o.url, page, store) : null;
+		if (!url || !Number.isSafeInteger(o!.size) || (o!.size as number) <= 0 ||
+		    (i < list.length - 1 && (o!.size as number) % PART_ALIGN !== 0))
+			return null;
+		sum += o!.size as number;
+		out.push({ url, size: o!.size as number });
+	}
+	return sum === size ? out : null;
 }
 
 /**

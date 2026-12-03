@@ -152,6 +152,20 @@ await check("distros", () => {
 	assert.equal(old.get("minimal")?.url.pathname, "/x/minimal-old.uzip");
 	assert.equal(old.get("minimal")?.size, undefined);
 	assert.deepEqual(distroImages({ ...b, distros: [{ ...b.distros[1], url: "https://evil.example/d.uzip" }] }, site, store).has("desktop"), false);
+	// An image in parts: every part pinned like a URL, the sizes summing to the image's.
+	// (Every part but the last a multiple of the disk's 256 KiB chunk.)
+	const K = 262144, part = (i: number, size: number, base = store) => ({ url: `${base}/desktop-0123456789abcdef-${K}-${i}.part`, size });
+	const parted = (parts: unknown, size = K + 3) => distroImages({ ...b, distros: [{ name: "desktop", parts, size, sha256: "b".repeat(64), image: "desktop-1" }] }, site, store).get("desktop");
+	const d = parted([part(0, K), part(1, 3)]);
+	assert.equal(d?.url.href, part(0, K).url);
+	assert.deepEqual(d?.parts?.map((p) => [p.url.href, p.size]), [[part(0, K).url, K], [part(1, 3).url, 3]]);
+	for (const bad of [[], [part(0, K)], [part(0, K), part(1, 4)], [part(0, K), part(1, 3, "https://evil.example")],
+	    [part(0, K), { url: part(1, 3).url, size: "3" }], [part(0, K + 3), part(1, 0)], [part(0, K), part(1, 3), part(2, 0)],
+	    [part(0, K), part(1, 3.5), part(2, -0.5)], [part(0, 4), part(1, K - 1)], "x", [null]])
+		assert.equal(parted(bad), undefined, JSON.stringify(bad));
+	assert.equal(parted([part(0, K + 3)])?.parts?.length, 1);
+	assert.equal(parted(Array.from({ length: 257 }, (_, i) => part(i, K)), 257 * K), undefined);
+	assert.equal(parted(Array.from({ length: 256 }, (_, i) => part(i, K)), 256 * K)?.parts?.length, 256);
 	assert.deepEqual(chooseDistro(null, "minimal", have), { name: "minimal", warn: null });
 	assert.deepEqual(chooseDistro(null, "desktop", have), { name: "desktop", warn: null });
 	assert.deepEqual(chooseDistro("desktop", "minimal", have), { name: "desktop", warn: null });

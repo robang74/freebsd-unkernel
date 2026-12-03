@@ -21,7 +21,12 @@
 //   * Settings' Desktop radio boots it again; an unknown ?distro= boots
 //     Minimal with a warning.
 //   node tests/desktop-browser.mjs URL SHOTS-PREFIX IMAGE PORT NAME
-//   (PW: playwright-core's directory; NAME: the image's published name)
+//   (PW: playwright-core's directory; NAME: the image's published name,
+//   desktop-<sha16>.uzip; PART_SIZE: the image is published as parts of
+//   that many bytes, desktop-<sha16>-<PART_SIZE>-<i>.part, as
+//   deploy-pages.sh does; DELAY_MS: the second origin answers each request
+//   that much later, as Blob's edge does; FOOT_ONLY=1: stop after the foot
+//   window, for timing runs)
 import { createReadStream, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
@@ -35,10 +40,19 @@ const ok = (what) => console.log(`${what} ok`);
 const fail = (what, why) => { failed++; console.log(`${what} FAILED: ${why}`); };
 const time = (what, ms) => console.log(`time ${what} ${(ms / 1000).toFixed(1)} s`);
 
-// The second origin.
+// The second origin: the image, or its parts.
 const size = statSync(image).size;
-const served = { gets: 0, bytes: 0, preflights: 0, other: 0 };
-const blob = createServer((req, res) => {
+const PART = Number(process.env.PART_SIZE ?? 0), DELAY = Number(process.env.DELAY_MS ?? 0);
+const stem = `${name.replace(/\.[a-z]+$/, "")}-${PART}`;
+const object = (path) => {
+	if (!PART)
+		return path === `/${name}` ? [0, size] : null;
+	const m = /^\/(.+)-([0-9]+)\.part$/.exec(path);
+	const at = m && m[1] === stem ? Number(m[2]) * PART : size;
+	return at < size ? [at, Math.min(size, at + PART)] : null;
+};
+const served = { gets: 0, bytes: 0, preflights: 0, other: 0, inflight: 0, maxInflight: 0, sizes: new Map() };
+const blob = createServer(async (req, res) => {
 	res.setHeader("access-control-allow-origin", "*");
 	if (req.method === "OPTIONS") {
 		served.preflights++;
@@ -46,26 +60,39 @@ const blob = createServer((req, res) => {
 		res.end();
 		return;
 	}
-	if (req.method !== "GET" || req.url !== `/${name}`) {
+	const obj = req.method === "GET" ? object(req.url) : null;
+	if (!obj) {
 		served.other++;
 		res.writeHead(404);
 		res.end();
 		return;
 	}
+	const [base, osize] = obj;
 	served.gets++;
+	served.maxInflight = Math.max(served.maxInflight, ++served.inflight);
+	res.on("close", () => served.inflight--);
+	if (DELAY)
+		await new Promise((r) => setTimeout(r, DELAY));
 	res.setHeader("cache-control", "public, max-age=31536000, s-maxage=300");
 	res.setHeader("etag", '"blob"');
 	const m = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range ?? "");
-	let start = 0, end = size - 1;
+	let start = 0, end = osize - 1;
 	if (m) {
 		start = Number(m[1]);
 		end = m[2] ? Math.min(Number(m[2]), end) : end;
+		if (start > end) {
+			res.writeHead(416);
+			res.end();
+			return;
+		}
 		res.statusCode = 206;
-		res.setHeader("content-range", `bytes ${start}-${end}/${size}`);
+		res.setHeader("content-range", `bytes ${start}-${end}/${osize}`);
 	}
 	res.setHeader("content-length", end - start + 1);
 	served.bytes += end - start + 1;
-	createReadStream(image, { start, end }).pipe(res);
+	const kib = Math.ceil((end - start + 1) / 1024);
+	served.sizes.set(kib, (served.sizes.get(kib) ?? 0) + 1);
+	createReadStream(image, { start: base + start, end: base + end }).pipe(res);
 });
 await new Promise((r) => blob.listen(Number(port), "127.0.0.1", r));
 
@@ -110,8 +137,10 @@ async function boot(to, what) {
 	return status();
 }
 
+class Stop {}
 try {
 	const desktop = `${url}${url.includes("?") ? "&" : "?"}distro=desktop`;
+	const tBoot = Date.now();
 	let st = await boot(desktop, "desktop cold boot");
 	if (!/booted in/.test(st))
 		throw new Error(`not a cold boot: ${st}`);
@@ -132,16 +161,20 @@ try {
 	});
 	const w = await h.jsonValue();
 	time("foot first window", Date.now() - t0);
+	time("desktop boot to foot window", Date.now() - tBoot);
 	await page.screenshot({ path: `${shots}-foot.png` });
 	ok(`foot window ("${w.title}")`);
 
 	console.log(`served ${served.gets} GETs, ${(served.bytes / 1048576).toFixed(1)} MB of ${(size / 1048576).toFixed(0)} MB, ` +
-	    `${served.preflights} preflights, ${served.other} other`);
+	    `${served.preflights} preflights, ${served.other} other, at most ${served.maxInflight} at once`);
+	console.log(`request sizes (KiB x count): ${[...served.sizes].sort((a, b) => a[0] - b[0]).map(([k, n]) => `${k}x${n}`).join(" ")}`);
 	if (served.preflights || served.other)
 		throw new Error("the page sent a request Blob would refuse");
 	if (served.bytes > size / 2)
 		throw new Error("the image was not read lazily");
 	ok("lazy reads, no preflight");
+	if (process.env.FOOT_ONLY)
+		throw new Stop();
 
 	// Synced: a session that does not resume loses what only its memory held.
 	await expectGuest("mark", "pkill -x foot; echo kept-on-desktop > /root/distro-mark && sync && echo synced", /^0 synced$/);
@@ -216,8 +249,10 @@ try {
 	await expectGuest("kw-distro", "cat /usr/lib/kw-distro", /^0 minimal$/);
 	ok("unknown distro boots minimal");
 } catch (e) {
-	fail("desktop", e?.stack ?? e);
-	await page.screenshot({ path: `${shots}-failed.png` }).catch(() => {});
+	if (!(e instanceof Stop)) {
+		fail("desktop", e?.stack ?? e);
+		await page.screenshot({ path: `${shots}-failed.png` }).catch(() => {});
+	}
 }
 await browser.close();
 blob.close();

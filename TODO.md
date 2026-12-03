@@ -127,6 +127,11 @@
 
 ## Distro image (`scripts/mkdistro.sh`)
 
+- [Low] `distro/` no audio device: SDL programs that start audio with
+  video (neverball: "Failure to initialize SDL (dsp: No such audio
+  device)") exit. `SDL_AUDIODRIVER=dummy` should run them silent
+  (untried). Set it in the image's login environment, or give the guest
+  a sound device.
 - [Low] the minimal set includes `/rescue` (18 MB uncompressed, of a
   339 MB root); kwbox covers it.
 

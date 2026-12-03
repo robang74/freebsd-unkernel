@@ -445,6 +445,24 @@
 
 ## Graphics (PLAN.md section 3.13)
 
+- [High] `distro/etc/rc.d/wlandr`, `scripts/mkdistro.sh`, `guest/kwtty`
+  a user made with adduser gets no Wayland or GPU: the relay's socket is
+  /var/run/xdg/root/wayland-0 (0700 directory) and /dev/dri/renderD128
+  is root:video 0660; SDL says "wayland not available", and programs
+  that refuse root (yquake2) cannot run. Proposed (owner decision, as it
+  changes PLAN.md's "Who can reach the page"): the relay's socket in
+  /var/run/wayland (root:video 0750, relay umask 007, so the socket is
+  root:video 0770 and the directory not group-writable),
+  /tmp/.X11-unix chgrp video for X0, WAYLAND_DISPLAY set to the
+  socket's path for everyone in login.conf and account_env() (as
+  unkernel's Linux guest gives root the user's relay by path; one relay,
+  since the page takes one link), XDG_RUNTIME_DIR per user as now, and
+  /etc/adduser.conf `defaultgroups=video`. Members of video then reach a
+  root process's protocol parser; running the relay as a user of its own
+  (daemon -u) would remove that, if vsock and xwayland-satellite allow.
+  Tests: wlandr-host.ts (socket path, nobody refused, a video member
+  served), display-gl-browser.mjs (relay restart path), and a foot
+  window from `su -l` of a test user in wlapps-browser.mjs.
 - [Medium] `sys/wasm/dev/kwgpu/kwgpu.c` (`kwgpu_gem_close`,
   `kwgpu_prime_import`): GEM_CLOSE holds the file's `ctx_sx` across its
   DETACH so a concurrent import of the same buffer attaches after it; no

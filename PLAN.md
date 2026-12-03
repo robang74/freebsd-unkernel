@@ -1836,8 +1836,7 @@ in the renderer's capsets or patches and is fixed in unkernel before G1.
 resources, `CONTEXT_INIT` and host-visible memory, and the host's virtio
 contract has no shared region at all. unkernel's own answer is `kwvk`, a
 user-space Vulkan driver that speaks to WebGPU over vsock port 1018; it
-needs no kernel work and is a separate, later option (its C library is
-built for glibc today).
+needs no kernel work and is §3.14.
 
 #### Security
 
@@ -1922,6 +1921,81 @@ Part G comes after W3 and does not wait for W4. G0 to G2 need only vsock
 and the page; G3 needs the relay in the guest (W1d) and the Display tab
 (W2a); G4 needs W2c's dialogs and W3's apps. kwshm (W4) stays a question
 about `wl_shm` clients only.
+
+### 3.14 Vulkan: unkernel's kwvk over vsock
+
+**The construction is unkernel's** (`unkernel/.agents/vk.md`,
+`unkernel/vk/PROTOCOL.md`), with nothing in the kernel:
+
+```
+app -> vulkan-loader (FreeBSD's package) -> /usr/lib/kw/libvulkan_kw.so
+    -> AF_VSOCK, host CID 2, port 1018, one stream per VkInstance
+    -> VkHost (unkernel js/core/vk.ts) -> VkRenderer on the page's WebGPU
+    -> SPIR-V to WGSL: kwvk-naga.wasm
+```
+
+It does not use virtio-gpu or part G's render node (the owner's "no
+Vulkan through virtio-gpu"), and works with GPU acceleration off.
+
+**Reused as it is:** the ICD's source (`unkernel/vk/icd`, GPL), the host
+side, the translator and the protocol. The ICD needs one change for
+FreeBSD, in unkernel under `__FreeBSD__` (the Linux build is unchanged):
+the vsock address is `<sys/vm_sockets.h>`'s, with `svm_len`.
+`memfd_create`, `MSG_NOSIGNAL`, `SOCK_CLOEXEC`, `dlopen` (in libc) and
+the Wayland, xcb and Xlib sonames it `dlopen`s are FreeBSD's too.
+
+**In the guest, as in unkernel's base:** the image carries the ICD,
+built by `scripts/mkdistro.sh` with the world's compiler and unkernel's
+flags against the Vulkan headers unkernel pins (`vk/pins.sh`), and its
+manifest at the loader's default path, `/usr/share/vulkan/icd.d/kw_icd.json`
+(FreeBSD's vulkan-loader falls back to `/usr/local/share:/usr/share`;
+`/usr/local` is the writable layer, so the image's copy stays outside
+it). Programs need the loader, `pkg install vulkan-loader` (unkernel's
+Debian guests need `libvulkan1`). A `kwvk` package in our signed
+repository (§3.13, part G, as libdrm is) was the alternative: it costs a
+package build per ICD change and an install step, and buys nothing while
+the image is rebuilt with each deploy. The owner may still choose it.
+
+**The page.** A "Vulkan" setting beside GPU acceleration, on by default
+as unkernel's Guest Vulkan option is (`?vk=0` or `?vk=1` for one load),
+boots with `createKernel({ vk: true })`; a browser without
+`navigator.gpu` gets the box disabled with the reason. Nothing loads
+before the guest's first VkInstance: the renderer's modules are chunks of
+the page's build, and `kwvk-naga.wasm` is built by `scripts/mkvirgl.sh`
+with the GL renderer, served by the development server and deployed in
+the same `gl-<hash>/` directory (one unkernel commit, checked by
+`deploy-pages.sh`, carried over like the rest). Unlike unkernel's page
+there is no adapter probe at boot: a browser with `navigator.gpu` and no
+adapter fails at the first VkInstance (`vm.vk` failed, the program gets
+an error).
+
+**Snapshots, as unkernel's:** they hold no renderer state and are not
+refused (nothing of Vulkan lives in the kernel, unlike part G's
+resources). The page does not keep port 1018's sockets, so a restore
+resets them (§3.10): a program that was using Vulkan gets errors and
+ends, and the next one connects to a new renderer. Sessions record
+nothing of it.
+
+**Security.** The ICD is guest code; the renderer (unkernel's
+`vk-host.ts`, `vk-exec.ts`) takes every message as untrusted and is the
+trust boundary, as on unkernel.dev. The kernel adds nothing: kwvsock
+connects only to CID 2. A hostile guest can do what any page using
+WebGPU can: lose its device, or with long-running shaders or large
+allocations reset the browser's GPU process, which loses other tabs'
+GPU contexts too. Guest code reads the visitor's adapter description
+(the ICD's `deviceName`), as any page reads `adapter.info`, and can send
+it out through the network relay.
+
+**Test:** `scripts/test-kwvk.sh` (vulkaninfo names kwvk, unkernel's
+vk-compute passes, a Pause during a Vulkan program; `VK=0`: no kwvk
+device).
+
+**Open:** presentation on the Display tab (the ICD's Wayland WSI through
+wlandr, by wl_shm or wland's external buffers), vkcube there, GTK4 on
+Vulkan, and the adapter probe. Until presentation is tested, a Wayland
+app that prefers Vulkan (GTK 4.16's renderer) may draw nothing where it
+would have fallen back without a device; `GSK_RENDERER=gl` or the
+setting off are the workarounds (TODO.md).
 
 ---
 

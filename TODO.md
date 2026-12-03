@@ -584,8 +584,26 @@
   nothing in it has run on a real virtio-gpu node; ours is the first
   FreeBSD one. Whether an import with no host context resolves in the
   page (`vm.gl.gpu.image(id)`) is unverified.
-- [Low] Vulkan: unkernel's `kwvk` driver (vsock port 1018 to WebGPU) is
-  the only route; it is a glibc C library today. Not planned.
+- [Medium] Vulkan (PLAN.md section 3.14) `web/src/main.ts`: on by
+  default as on unkernel.dev, but presentation through wlandr (the ICD's
+  Wayland WSI, wl_shm or external buffers) is untested: vkcube on the
+  Display tab and GTK4's Vulkan renderer need a test before the default
+  is trusted for Wayland apps that prefer Vulkan.
+- [Low] Vulkan `web/src/main.ts`: no adapter probe at boot (unkernel's
+  `vkAdapterBlocker()`): a browser with `navigator.gpu` and no adapter
+  offers a device that fails at the first VkInstance.
+- [Low] Vulkan `scripts/mkdistro.sh`: the ICD's source list and
+  `distro/usr/share/vulkan/icd.d/kw_icd.json` copy unkernel's
+  `vk/icd/build.sh`; a FreeBSD mode there (compiler and sysroot from the
+  caller) would keep them in one place.
+- [High] Vulkan `scripts/test-kwvk.sh`: the Pause step is unverified.
+  Its first run found unkernel's host refusing `vkCmdFillBuffer` with
+  `VK_WHOLE_SIZE` ("upload buffer overflow", `unkernel/js/core/vk-exec.ts`
+  line 30), which lost the device, and the program then hung instead of
+  getting an error from its fence wait; tests/vk/vkhold.c now fills an
+  explicit size. Run the test again and fix or report both upstream.
+- [Low] unkernel `js/core/instance.ts` documents the `vk` option's vsock
+  port as 1021; `VK_PORT` and the ICD use 1018.
 - [Low] `rc.d/wlandr` one relay, root's. A desktop user other than root
   needs its own relay and a rule for who may dial host port 1023.
 - [Low] `web/src/wayland.ts` files dropped on or pasted into an app, and

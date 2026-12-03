@@ -17,9 +17,10 @@
 # SHA-256, and the default machine saved at its shell prompt
 # (scripts/mkinstant.ts), which a first load starts from (web/src/instant.ts);
 # build.json names them all.
-# GPU acceleration (a page setting) needs unkernel's GL renderer, which
-# ships in a directory named by its hash (gl-<hash>/virgl.mjs and
-# virgl.wasm, from scripts/mkvirgl.sh; build.json records the unkernel
+# GPU acceleration (a page setting) needs unkernel's GL renderer, and
+# Vulkan (another) its translator, which ship in a directory named by
+# their hash (gl-<hash>/virgl.mjs, virgl.wasm and kwvk-naga.wasm, from
+# scripts/mkvirgl.sh; build.json records the unkernel
 # commit it was built from, which must be public), and our libdrm, which
 # guests take from our package repository at pkg/FreeBSD:16:aarch64/
 # (scripts/mkpkgrepo.sh; the image's /etc/pkg/unkernel.conf). The deploy
@@ -86,7 +87,7 @@ unkernel_repo=https://github.com/$UNKERNEL_REPO
 
 "$TOP/scripts/kbuild.sh" kernel.full
 KB_FETCH_ONLY=1 "$TOP/scripts/kboot.sh"
-"$TOP/scripts/mkdistro.sh"
+DISTRO_OUT= "$TOP/scripts/mkdistro.sh"
 # The page's wland is the relay's commit: vite builds the one checked here
 # (FBSD_WLAND_REV, web/vite.config.ts).
 wland=$(cat "$W/distro/wlandr.rev")
@@ -137,9 +138,9 @@ kname=kernel-$(echo "$ksum" | cut -c1-16).wasm
 rname=minimal-$(echo "$rsum" | cut -c1-16).uzip
 mv dist/kernel.wasm "dist/$kname"
 mv dist/minimal.uzip "dist/$rname"
-gname=gl-$(cat dist/virgl.mjs dist/virgl.wasm | shasum -a 256 | cut -c1-16)
+gname=gl-$(cat dist/virgl.mjs dist/virgl.wasm dist/kwvk-naga.wasm | shasum -a 256 | cut -c1-16)
 mkdir "dist/$gname"
-mv dist/virgl.mjs dist/virgl.wasm "dist/$gname/"
+mv dist/virgl.mjs dist/virgl.wasm dist/kwvk-naga.wasm "dist/$gname/"
 mkdir -p dist/pkg
 cp -R "$W/pkgrepo/pkg/$PKGABI" dist/pkg/ ||
     die "no package repository in $W/pkgrepo: run scripts/mkpkgrepo.sh"

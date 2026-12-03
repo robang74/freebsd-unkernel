@@ -62,33 +62,35 @@ const buildInfo: Promise<BuildInfo | null> = fetch(new URL("build.json", locatio
 // Relative to the page, so the site can live under a path (GitHub Pages).
 // The renderer is in a directory named by its content hash (virgl.mjs
 // loads virgl.wasm from beside itself).
-async function images(): Promise<{ kernel: URL; root: URL; renderer: URL }> {
+async function images(): Promise<{ kernel: URL; root: URL; renderer: URL; vkShader: URL }> {
 	const f = (await buildInfo)?.files;
 	const gl = plainName(f?.gl);
 	return {
 		kernel: new URL(plainName(f?.kernel) ?? "kernel.wasm", location.href),
 		root: new URL(plainName(f?.root) ?? "minimal.uzip", location.href),
 		renderer: new URL(gl ? `${gl}/virgl.mjs` : "virgl.mjs", location.href),
+		vkShader: new URL(gl ? `${gl}/kwvk-naga.wasm` : "kwvk-naga.wasm", location.href),
 	};
 }
 // The settings dialog's choices, kept in the browser and applied at the next
 // boot, but for the theme, suspending a hidden tab and the question on
 // closing, applied at once; ?net=0 turns the network off for one load,
-// ?gpu=1 GPU acceleration on.
+// ?gpu=1 GPU acceleration on, ?vk=0 or ?vk=1 Vulkan off or on.
 // index.html reads the theme before the page draws. autoSuspend is null
 // until the user sets the switch: the device's default (autosuspend.ts).
-interface Settings { mem: number; net: boolean; gpu: boolean; keep: boolean; theme: ThemeChoice; autoSuspend: boolean | null; askLeave: boolean }
+interface Settings { mem: number; net: boolean; gpu: boolean; vk: boolean; keep: boolean; theme: ThemeChoice; autoSuspend: boolean | null; askLeave: boolean }
 const SETTINGS_KEY = "fbsd-unkernel-settings";
 const MEMORY_CHOICES = [512, 1024, 2048, 3072];
 const MOBILE = isMobile();
 function loadSettings(): Settings {
-	const d: Settings = { mem: 1024, net: true, gpu: false, keep: true, theme: "system", autoSuspend: null, askLeave: true };
+	const d: Settings = { mem: 1024, net: true, gpu: false, vk: true, keep: true, theme: "system", autoSuspend: null, askLeave: true };
 	try {
 		const s = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}") as Partial<Settings> & { auto?: unknown };
 		return {
 			mem: MEMORY_CHOICES.includes(s.mem as number) ? (s.mem as number) : d.mem,
 			net: typeof s.net === "boolean" ? s.net : d.net,
 			gpu: typeof s.gpu === "boolean" ? s.gpu : d.gpu,
+			vk: typeof s.vk === "boolean" ? s.vk : d.vk,
 			keep: typeof s.keep === "boolean" ? s.keep : d.keep,
 			theme: THEME_CHOICES.includes(s.theme as ThemeChoice) ? (s.theme as ThemeChoice) : d.theme,
 			autoSuspend: autoSuspendChoice(s),
@@ -121,6 +123,12 @@ const WAYLAND_OFF = new URLSearchParams(location.search).get("wayland") === "0";
 // Guest GL through kwgpu and unkernel's renderer (virgl.mjs and virgl.wasm,
 // on WebGL2): Settings, or ?gpu=1 for one load (the tests).
 const GPU_ON = new URLSearchParams(location.search).get("gpu") === "1";
+// Guest Vulkan (unkernel's kwvk): the image's ICD talks over vsock port
+// 1018 to a renderer on the page's WebGPU, which nothing loads before the
+// guest's first VkInstance. On by default where the page has WebGPU.
+const VK_PARAM = new URLSearchParams(location.search).get("vk");
+const VK_WHY = "gpu" in navigator ? null : "this browser has no WebGPU";
+const vkOn = () => !VK_WHY && (VK_PARAM === "0" ? false : VK_PARAM === "1" ? true : settings.vk);
 
 const $ = (id: string) => document.getElementById(id)!;
 const dot = $("dot");
@@ -332,9 +340,17 @@ async function boot(resume = false, note = "") {
 		pageNote(note);
 	setStatus("Downloading");
 	const t0 = performance.now();
-	const { kernel, root, renderer } = await images();
+	const { kernel, root, renderer, vkShader } = await images();
 	const gpu = settings.gpu || GPU_ON;
-	const platform = webPlatform(kernel, gpu ? { module: renderer } : undefined);
+	const vk = vkOn();
+	const platform = webPlatform(kernel, gpu ? { module: renderer } : undefined, vk ? {
+		shaderWasm: vkShader,
+		load: async () => {
+			const [host, shader] = await Promise.all([import("../../unkernel/js/core/vk-host.ts"),
+			    import("../../unkernel/js/core/vk-shader.ts")]);
+			return { VkRenderer: host.VkRenderer, loadVkShader: shader.loadVkShader as (wasm: never) => Promise<unknown> };
+		},
+	} : undefined);
 	const had = diskOwned;
 	const owned = settings.keep && await ownDataDisk();
 	const net = settings.net && !NET_OFF;
@@ -425,6 +441,7 @@ async function boot(resume = false, note = "") {
 			kernel,
 			worker: true,
 			...(gpu ? { gl: true, gpu: true } : {}),
+			...(vk ? { vk: true } : {}),
 			disks: [
 				{ kind: "http", url: root.href, readOnly: true },
 				...(owned ? [{
@@ -1015,6 +1032,11 @@ const settingsDialog = $("settings") as HTMLDialogElement;
 const setMem = $("set-mem") as HTMLSelectElement;
 const setNet = $("set-net") as HTMLInputElement;
 const setGpu = $("set-gpu") as HTMLInputElement;
+const setVk = $("set-vk") as HTMLInputElement;
+if (VK_WHY) {
+	setVk.disabled = true;
+	setVk.parentElement!.title = VK_WHY;
+}
 const setKeep = $("set-keep") as HTMLInputElement;
 const setThemeSel = $("set-theme") as HTMLSelectElement;
 const setAuto = $("set-auto") as HTMLInputElement;
@@ -1042,6 +1064,7 @@ $("settings-open").addEventListener("click", () => {
 	setMem.value = String(settings.mem);
 	setNet.checked = settings.net;
 	setGpu.checked = settings.gpu;
+	setVk.checked = settings.vk && !VK_WHY;
 	setKeep.checked = settings.keep;
 	setAuto.checked = autoSuspendDelay(settings.autoSuspend, MOBILE) !== null;
 	setAskLeave.checked = settings.askLeave;
@@ -1056,11 +1079,11 @@ settingsDialog.addEventListener("close", async () => {
 		return;
 	if (saving) {
 		// Kept for the next boot; a session being saved now will not match.
-		saveSettings({ ...settings, mem: Number(setMem.value), net: setNet.checked, gpu: setGpu.checked, keep: setKeep.checked });
+		saveSettings({ ...settings, mem: Number(setMem.value), net: setNet.checked, gpu: setGpu.checked, vk: VK_WHY ? settings.vk : setVk.checked, keep: setKeep.checked });
 		return;
 	}
 	// The boot deletes a saved session (a suspended one too).
-	settings = { ...settings, mem: Number(setMem.value), net: setNet.checked, gpu: setGpu.checked, keep: setKeep.checked };
+	settings = { ...settings, mem: Number(setMem.value), net: setNet.checked, gpu: setGpu.checked, vk: VK_WHY ? settings.vk : setVk.checked, keep: setKeep.checked };
 	saveSettings(settings);
 	setBusy(true);
 	await stopKernel("settings changed");

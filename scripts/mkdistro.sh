@@ -17,8 +17,14 @@
 # It carries wland's Wayland relay (PLAN.md section 3.13), /usr/libexec/wlandr
 # with rc.d/wlandr, cross-built in the colima container unkernel-build
 # (Zig 0.16) from the wland checkout at WLAND_REV, which is recorded in
-# distro/wlandr.rev for scripts/test-wlandr.sh.
+# distro/wlandr.rev for scripts/test-wlandr.sh. It carries guest Vulkan's
+# ICD (section 3.14), /usr/lib/kw/libvulkan_kw.so, built against the
+# world from unkernel's vk/icd at the commit checked out in unkernel/,
+# with the Vulkan headers unkernel pins (unkernel/vk/pins.sh); its
+# manifest is distro/usr/share/vulkan/icd.d/kw_icd.json.
 #   scripts/mkdistro.sh   -> /Volumes/Optaine/fbsd-unkernel/distro/minimal.uzip
+# (DISTRO_OUT names another directory, for a build beside the one in use;
+# runs are still one at a time: the build host's tree is shared)
 # Boot it from a kwblk disk:
 #   scripts/kboot.sh --disk .../minimal.uzip:ro \
 #       --append "vfs.root.mountfrom=ufs:/dev/kwblk0.uzip"
@@ -29,11 +35,11 @@ TOP=$(cd "$(dirname "$0")/.." && pwd)
 [ -f "$TOP/scripts/local.env" ] && . "$TOP/scripts/local.env"
 HOST=${KB_HOST:?set KB_HOST (user@host of the FreeBSD build host) or scripts/local.env}
 SSH="ssh -o BatchMode=yes${KB_SSH_KEY:+ -i $KB_SSH_KEY -o IdentitiesOnly=yes}"
-OUT=/Volumes/Optaine/fbsd-unkernel/distro
+OUT=${DISTRO_OUT:-/Volumes/Optaine/fbsd-unkernel/distro}
 LOG=/Volumes/Optaine/fbsd-unkernel/logs/mkdistro.log
 # The relay's commit in the wland fork; the pin moves when the relay should.
 WLAND=${WLAND:-$TOP/wland}
-WLAND_REV=${WLAND_REV:-a7f676bd3fa0c20c2b68bd3c7ec3fd50cddf0cca}
+WLAND_REV=${WLAND_REV:-79c8cbb6c9cc572af3ea88583afc9edfe99e05d4}
 mkdir -p "$OUT" "$(dirname "$LOG")"
 
 # The relay, from the commit (not the working tree), for the guest:
@@ -62,6 +68,28 @@ rsync -a -e "$SSH" "$OUT/wlandr" "$HOST:fbsd-unkernel/world/wlandr"
 rsync -a --delete --delete-excluded --exclude /patches/ -e "$SSH" \
     "$TOP/distro/" "$HOST:fbsd-unkernel/world/overlay/"
 rsync -a --delete -e "$SSH" "$TOP/guest/" "$HOST:fbsd-unkernel/world/guest/"
+# The ICD's sources and headers.
+eval "$(git -C "$TOP/unkernel" show HEAD:vk/pins.sh)"
+DL=/Volumes/Optaine/fbsd-unkernel/downloads
+VKH=$DL/vulkan-headers-$VULKAN_HEADERS_VERSION.tar.gz
+if [ ! -f "$VKH" ]; then
+	mkdir -p "$DL"
+	curl -fsSL -o "$VKH.tmp" "$VULKAN_HEADERS_URL"
+	echo "$VULKAN_HEADERS_SHA256  $VKH.tmp" | shasum -a 256 -c - > /dev/null ||
+	    { rm -f "$VKH.tmp"; echo "mkdistro: $VULKAN_HEADERS_URL is not the one unkernel/vk/pins.sh names" >&2; exit 1; }
+	mv "$VKH.tmp" "$VKH"
+fi
+echo "$VULKAN_HEADERS_SHA256  $VKH" | shasum -a 256 -c - > /dev/null ||
+    { echo "mkdistro: $VKH is not the one unkernel/vk/pins.sh names" >&2; exit 1; }
+KV=$OUT/kwvk
+rm -rf "$KV"
+mkdir -p "$KV/inc"
+tar -xzf "$VKH" -C "$KV/inc" --strip-components=2 \
+    "Vulkan-Headers-$VULKAN_HEADERS_VERSION/include/vulkan" \
+    "Vulkan-Headers-$VULKAN_HEADERS_VERSION/include/vk_video"
+git -C "$TOP/unkernel" archive "$(git -C "$TOP/unkernel" rev-parse --verify 'HEAD^{commit}')" vk/icd |
+    tar -xf - -C "$KV"
+rsync -a --delete -e "$SSH" "$KV/" "$HOST:fbsd-unkernel/world/kwvk/"
 if ! $SSH "$HOST" sh -s >> "$LOG" 2>&1 <<'EOT'
 set -eu
 B=$HOME/fbsd-unkernel/world
@@ -132,6 +160,17 @@ T=$W/obj$W/src/arm64.aarch64/tmp
     "$B/guest/kwtty/kwtty.c" -lutil
 sudo install -s -o root -g wheel -m 555 "$B/guest/kwtty/kwtty" \
     "$R/usr/libexec/kwtty"
+# Guest Vulkan's ICD, the same way, with the warnings and visibility of
+# unkernel's vk/icd/build.sh; -z defs makes a source file added upstream
+# fail here rather than leave an undefined symbol.
+K=$B/kwvk
+"$T/usr/bin/cc" -target aarch64-unknown-freebsd16.0 --sysroot="$T" \
+    -B"$T/usr/bin" -O2 -Wall -Wextra -Wno-unused-parameter -fPIC \
+    -fvisibility=hidden -I"$K/inc" -shared -Wl,-soname,libvulkan_kw.so \
+    -Wl,-z,defs -o "$K/libvulkan_kw.so" "$K/vk/icd/icd.c" \
+    "$K/vk/icd/link.c" "$K/vk/icd/wsi.c" -lpthread -lm
+sudo install -d -o root -g wheel -m 755 "$R/usr/lib/kw"
+sudo install -s -o root -g wheel -m 444 "$K/libvulkan_kw.so" "$R/usr/lib/kw/"
 # Mount points of the writable layer.
 sudo mkdir -p "$R/data" "$R/usr/local" "$R/home"
 # dhclient writes resolv.conf through the link, into /var (rc.d/kwdata).

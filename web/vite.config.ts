@@ -38,13 +38,15 @@ const files: Record<string, string> = {
 };
 const INSTANT = process.env.FBSD_INSTANT;
 // unkernel's GL renderer (virglrenderer for WebGL2: virgl.mjs and
-// virgl.wasm, scripts/mkvirgl.sh), for GPU acceleration (main.ts): served
+// virgl.wasm), for GPU acceleration, and guest Vulkan's translator
+// (kwvk-naga.wasm), for Vulkan (main.ts), from scripts/mkvirgl.sh: served
 // and copied into a build as they are (deploy-pages.sh moves them into a
 // directory named by their hash).
 const GL = process.env.FBSD_GL ?? `${W}/gl-wasm`;
 const glFiles: Record<string, string> = {
 	"/virgl.mjs": `${GL}/virgl.mjs`,
 	"/virgl.wasm": `${GL}/virgl.wasm`,
+	"/kwvk-naga.wasm": `${GL}/kwvk-naga.wasm`,
 };
 // Our package repository (scripts/mkpkgrepo.sh), served under /pkg/ as a
 // deploy publishes it (the guest's /etc/pkg/unkernel.conf names the

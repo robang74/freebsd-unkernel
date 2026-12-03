@@ -1665,7 +1665,7 @@ What follows from it:
   `scripts/mklibdrm.sh` cross-builds `libdrm.so.2` on the build host from
   the port's distfile and patches plus ours (clang against the world's
   sysroot, the ports' flags) and repacks the official aarch64 package
-  with it, one port revision up and annotated `kwgpu-libdrm`; its dynamic
+  with it, one port epoch up and annotated `kwgpu-libdrm`; its dynamic
   symbols and needed libraries must equal the official one's.
   `mkpkgcache.sh` puts it in the local repository in place of the
   official one. It is offered to libdrm upstream and to the port; ours
@@ -1675,8 +1675,13 @@ What follows from it:
   served beside the page, holding only our libdrm, which the image
   configures with a higher priority than FreeBSD's; a guest installing
   Mesa then takes our libdrm and everything else from FreeBSD's mirrors.
-  The higher priority makes the repository authoritative for every name
-  its catalog lists, so its catalog lists libdrm alone and is signed with
+  pkg resolves a dependency by version, not by repository priority (the
+  priority decides only a named `pkg install`), so ours is one port epoch
+  above FreeBSD's (`2.4.134,1` becomes `2.4.134,2`) and outranks every
+  later FreeBSD release at FreeBSD's epoch; `scripts/test-libdrm-pref.sh`,
+  run by `mkpkgrepo.sh`, checks that a dependent package takes ours over a
+  stand-in for FreeBSD's next release. Either way the repository wins for
+  every name its catalog lists, so its catalog lists libdrm alone and is signed with
   a key of ours whose public half is in the image (pkg checks it as it
   checks FreeBSD's); the guest trusts it no further than the page that
   served its kernel. *Built:* `scripts/mkpkgrepo.sh` fetches FreeBSD's
@@ -1703,7 +1708,15 @@ What follows from it:
   A guest that installed FreeBSD's libdrm before keeps it on `pkg upgrade`
   and on `pkg install -f libdrm` (CONSERVATIVE_UPGRADE);
   `pkg install -f -r unkernel libdrm` switches it to ours, as the entry's
-  comment says. All of this is in `scripts/test-kwgpu-mesa.sh`.
+  comment says, and `rc.d/kwlibdrm` prints that command on the console
+  and in the motd at each cold boot while the installed libdrm lacks the
+  `kwgpu-libdrm` annotation (the local package database only: no network,
+  no reinstall; a resumed session runs no rc; `kwlibdrm_enable=NO`
+  silences it). Ours outranks FreeBSD's libdrm also after a guest turns
+  the repository off: `pkg install -f -r FreeBSD-ports libdrm` goes back.
+  When our repository lags FreeBSD's libdrm, a Mesa that needs the newer
+  libdrm's symbols fails to load its driver instead of falling back to
+  llvmpipe (`TODO.md`). All of this is in `scripts/test-kwgpu-mesa.sh`.
 - **Kernel memory is flat (§3.3)**, so a command, its reply and a
   buffer's page list are each one contiguous `malloc(9)` block and one
   descriptor; the 256-entry control queue never needs a long chain.

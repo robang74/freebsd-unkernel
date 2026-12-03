@@ -6,11 +6,13 @@
 # boot page (scripts/deploy-pages.sh; the dev server for the tests) for the
 # image's distro/etc/pkg/unkernel.conf, whose priority is above
 # FreeBSD-ports': pkg takes libdrm from it and everything else from
-# FreeBSD's mirrors. The priority makes it authoritative for every name its
-# catalog lists, so the catalog lists libdrm alone.
+# FreeBSD's mirrors. The priority decides what `pkg install NAME` takes;
+# for a dependency (Mesa's libdrm) pkg takes the highest version, which
+# is why ours is one port epoch up. Either way a name its catalog lists
+# comes from it, so the catalog lists libdrm alone.
 # On the build host FreeBSD's current libdrm for the image's ABI is fetched,
 # scripts/mklibdrm.sh rebuilds it with distro/patches/libdrm one port
-# revision up, and `pkg repo --hash` makes the catalog (the package's file
+# epoch up, and `pkg repo --hash` makes the catalog (the package's file
 # name carries its hash, so two deploys' packages never share a name).
 # The catalog is signed with the RSA key at PKG_SIGNING_KEY (default
 # ~/.config/freebsd-unkernel/pkg-signing.key on this machine; made here,
@@ -21,7 +23,9 @@
 # host's pkg then checks the result as a guest would (the image's entry
 # with a file:// url): the signature, one package, libdrm, ours, fetched
 # with its checksum; here scripts/pkgrepo-verify.ts checks it as
-# deploy-pages.sh does before publishing it.
+# deploy-pages.sh does before publishing it, and
+# scripts/test-libdrm-pref.sh that pkg would take it over FreeBSD's next
+# libdrm release.
 #   scripts/mkpkgrepo.sh   -> .../pkgrepo/pkg/FreeBSD:16:aarch64/
 # Environment: KB_HOST, KB_SSH_KEY as for kbuild.sh, PKG_SIGNING_KEY
 # (scripts/local.env). Needs mkworld.sh's world and the build host's
@@ -120,6 +124,14 @@ then
 	tail -5 "$LOG" >&2
 	die "the build host's pkg refuses the repository ($LOG)"
 fi
-mkdir -p "$OUT"
-rsync -a --delete -e "$SSH" "$KB_HOST:fbsd-unkernel/pkgrepo/repo/" "$OUT/"
-node "$TOP/scripts/pkgrepo-verify.ts" "$OUT" "$PUB"
+# Checked in a directory of its own, and moved to $OUT (what
+# deploy-pages.sh publishes) only when both checks pass.
+NEW=$OUT.new
+rm -rf "$NEW"
+mkdir -p "$NEW"
+rsync -a --delete -e "$SSH" "$KB_HOST:fbsd-unkernel/pkgrepo/repo/" "$NEW/"
+node "$TOP/scripts/pkgrepo-verify.ts" "$NEW" "$PUB"
+sh "$TOP/scripts/test-libdrm-pref.sh" "$NEW" >> "$LOG" 2>&1 ||
+    die "pkg would take FreeBSD's next libdrm over ours ($W/logs/test-libdrm-pref.log)"
+rm -rf "$OUT"
+mv "$NEW" "$OUT"

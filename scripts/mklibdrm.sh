@@ -8,10 +8,11 @@
 # (PLAN.md section 3.13, part G). libdrm.so.2 is cross-built from the
 # port's distfile and patches plus ours, with clang against the sysroot
 # of the world mkworld.sh built, and replaces the library in the official
-# package, which is repacked one port revision above it so the official
-# one does not replace it, with the annotation kwgpu-libdrm (what the
-# tests check). It is compiled with the ports' flags (the stack
-# protector), and as only xf86drm.c changes, its dynamic symbols, defined
+# package, which is repacked one port epoch above it so that no official
+# libdrm of the same epoch, this one or a later release, replaces it or is
+# chosen over it, with the annotation kwgpu-libdrm (what the tests check).
+# It is compiled with the ports' flags (the stack protector), and as only
+# xf86drm.c changes, its dynamic symbols, defined
 # and imported, and its needed libraries must be the official one's.
 #   sh mklibdrm.sh OFFICIAL.pkg PATCHDIR OUTDIR   -> OUTDIR/libdrm-<version>.pkg
 set -eu
@@ -83,14 +84,14 @@ $LLVM/llvm-strip -o "$B/pkg/$lib" "$B/build/$(basename "$lib")"
 syms "$B/pkg/$lib" > "$B/syms.ours"
 cmp -s "$B/syms.official" "$B/syms.ours" ||
     { echo "mklibdrm: symbols differ:" >&2; diff "$B/syms.official" "$B/syms.ours" >&2; exit 1; }
-# One port revision above the official package (2.4.134,1 -> 2.4.134_1,1).
+# One port epoch above the official package (2.4.134,1 -> 2.4.134,2):
+# pkg resolves a dependency by version, not by repository priority, so
+# ours must outrank every libdrm FreeBSD-ports will offer at its epoch
+# (scripts/test-libdrm-pref.sh), not only the one it offers now.
 base=${ver%%,*}
-epoch=
-case $ver in *,*) epoch=,${ver#*,};; esac
-case $base in
-*_*) new=${base%_*}_$(( ${base##*_} + 1 ))$epoch;;
-*) new=${base}_1$epoch;;
-esac
+epoch=0
+case $ver in *,*) epoch=${ver#*,};; esac
+new=$base,$(( epoch + 1 ))
 sed "s/\"version\":\"$ver\"/\"version\":\"$new\"/; s/\"annotations\":{/&\"kwgpu-libdrm\":\"distro\/patches\/libdrm\",/" \
     "$B/pkg/+MANIFEST" > "$B/manifest"
 grep -q "\"version\":\"$new\".*kwgpu-libdrm" "$B/manifest" ||

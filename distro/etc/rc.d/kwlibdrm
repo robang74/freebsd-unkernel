@@ -1,0 +1,46 @@
+#!/bin/sh
+#
+# SPDX-License-Identifier: BSD-2-Clause
+#
+# Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com>
+#
+# PROVIDE: kwlibdrm
+# REQUIRE: kwdata motd
+# BEFORE: LOGIN
+# KEYWORD: nojail
+#
+# Mesa finds the GPU's render node only through our libdrm, from the
+# unkernel repository (/etc/pkg/unkernel.conf). A guest that installed
+# FreeBSD's libdrm before that repository existed keeps it on
+# `pkg upgrade`, and its GL and Vulkan programs render in software. When
+# the installed libdrm is not ours (no kwgpu-libdrm annotation,
+# scripts/mklibdrm.sh), say how to switch, on the console and in the motd.
+# It reads the local package database only: no network, and nothing is
+# reinstalled. It runs on a cold boot only (a resumed session runs no
+# rc); kwlibdrm_enable=NO silences it.
+
+. /etc/rc.subr
+
+name="kwlibdrm"
+desc="Say how to switch to unkernel's libdrm when another is installed"
+rcvar="kwlibdrm_enable"
+start_cmd="kwlibdrm_start"
+stop_cmd=":"
+
+kwlibdrm_start()
+{
+	local pkg msg
+
+	pkg=/usr/local/sbin/pkg-static
+	[ -x ${pkg} ] || return 0
+	${pkg} query %n libdrm > /dev/null 2>&1 || return 0
+	! ${pkg} query %At libdrm 2>/dev/null | grep -qx kwgpu-libdrm ||
+	    return 0
+	msg="libdrm is not unkernel's, so GL renders in software; to use the GPU: pkg install -f -r unkernel libdrm"
+	echo "${msg}"
+	[ ! -f /var/run/motd ] || printf '%s\n\n' "${msg}" >> /var/run/motd
+}
+
+load_rc_config $name
+: ${kwlibdrm_enable:="YES"}
+run_rc_command "$1"

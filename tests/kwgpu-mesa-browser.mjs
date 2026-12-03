@@ -12,7 +12,7 @@
 // a file:// url in place of the site's:
 //   * our repository's catalog altered after signing is refused, and so is
 //     its package altered (the same size);
-//   * installing Mesa takes libdrm from our repository, by its priority;
+//   * installing Mesa takes libdrm from our repository (one epoch up);
 //     the image's key checks it;
 //   * `eglinfo -B -p surfaceless` with no GALLIUM_DRIVER
 //     names virgl (without -p eglinfo tries every platform, and the
@@ -24,7 +24,8 @@
 //   * with the node removed eglinfo names llvmpipe, not virgl;
 //   * a guest that has FreeBSD's libdrm: what `pkg upgrade` and
 //     `pkg install -f` do is logged ("libdrm after ..."), and
-//     `pkg install -f -r unkernel libdrm` switches it to ours.
+//     `pkg install -f -r unkernel libdrm` switches it to ours;
+//     rc.d/kwlibdrm names that command before and is silent after.
 // The ioctls glread makes and those that fail are logged ("ioctls ...",
 // from truss), and the page's console errors are counted ("console ...").
 // With NOREPO=1 our repository is turned off (enabled: no, as a user
@@ -269,6 +270,9 @@ try {
 		const where = async () => (await guest("pkg query %v libdrm; pkg annotate -S libdrm repository")).slice(2).replace(/\s+/g, " ").trim();
 		await guest(`${PKG} install -f -r wlapps libdrm > /dev/null 2>&1`);
 		console.log(`libdrm after install -f -r wlapps: ${await where()}`);
+		// The boot's reminder (rc.d/kwlibdrm) names the switch.
+		const said = (await guest("/etc/rc.d/kwlibdrm start")).slice(2).trim();
+		check(/pkg install -f -r unkernel libdrm/.test(said), "rc.d/kwlibdrm names the switch for FreeBSD's libdrm", said);
 		await guest(`${PKG} upgrade > /dev/null 2>&1`);
 		console.log(`libdrm after upgrade: ${await where()}`);
 		await guest(`${PKG} install -f libdrm > /dev/null 2>&1`);
@@ -277,6 +281,8 @@ try {
 		const w = await where();
 		console.log(`libdrm after install -f -r unkernel: ${w}`);
 		check(/repository.*\bunkernel$/.test(w), "install -f -r unkernel switches FreeBSD's libdrm to ours", w);
+		const quiet = (await guest("/etc/rc.d/kwlibdrm start")).slice(2).trim();
+		check(quiet === "", "rc.d/kwlibdrm is silent for ours", quiet);
 	}
 } catch (e) {
 	fail("kwgpu-mesa", e?.stack ?? e);

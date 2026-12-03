@@ -6,9 +6,10 @@
 # geom_uzip on a read-only kwblk disk) multi-user through rc to the root
 # autologin, read every file on the root (clustered reads through
 # geom_uzip), fetch a file from an HTTP server on the host's loopback
-# (kwnet: DHCP, then TCP to the gateway 10.0.2.2) and power off. Passes if
-# every expected line appears, rc reports no failures and the kernel exits
-# through power-off.
+# (kwnet: DHCP, then TCP to the gateway 10.0.2.2), check
+# rc.d/kwlibdrm's reminder (with a stand-in pkg-static), and power off.
+# Passes if every expected line appears, rc reports no failures and the
+# kernel exits through power-off.
 #   scripts/test-distro.sh       (uses the last kernel built by kbuild.sh)
 # Environment: KB_NAME as for kbuild.sh/kboot.sh.
 set -eu
@@ -49,6 +50,13 @@ feed() {
 	await '^bytes=' 600
 	printf 'echo net-md5=$(fetch -qo - http://10.0.2.2:%s/blob | md5)\n' "$PORT"
 	await '^net-md5=' 120
+	# rc.d/kwlibdrm, with a stand-in pkg-static (the image has no pkg):
+	# silent for ours (annotated kwgpu-libdrm), a reminder for another.
+	printf 'p=/usr/local/sbin/pkg-static; mkdir -p ${p%%/*}; printf "#!/bin/sh\\necho \\$R\\n" > $p; chmod 755 $p\n'
+	printf 'echo libdrm-ours=$(R=kwgpu-libdrm /etc/rc.d/kwlibdrm start | wc -l | tr -d " ")\n'
+	await '^libdrm-ours=' 20
+	printf 'R=repository /etc/rc.d/kwlibdrm start | sed "s/^/libdrm-other: /"; grep -c "pkg install -f -r unkernel libdrm" /var/run/motd | sed "s/^/libdrm-motd=/"; rm $p\n'
+	await '^libdrm-motd=' 20
 	printf 'shutdown -p now\n'
 	await 'kernel exited' 120
 }
@@ -60,6 +68,8 @@ feed | KB_NET=1 timeout 1000 "$TOP/scripts/kboot.sh" --timeout 980 \
 fail=0
 for want in '^uname=FreeBSD 16' '^Welcome to FreeBSD unkernel' '/dev/kwblk0.uzip on / (ufs, local, read-only)' \
     'tmpfs on /data' '^boot-ok' '^bytes= *[1-9]' "^net-md5=$WANT" \
+    '^libdrm-ours=0' '^libdrm-other: .*pkg install -f -r unkernel libdrm' \
+    '^libdrm-motd=1' \
     'inet 10.0.2.15' 'All buffers synced' \
     'kernel exited: .*(code 0)'; do
 	if ! grep -aq -- "$want" "$LOG"; then

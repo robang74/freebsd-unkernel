@@ -557,20 +557,24 @@
   virglrenderer (tested there with Mesa 25.0), and that the package's
   vtest winsys works is read from Mesa's `meson.build`, not from a run.
   G0 settles both; G1 does not start before it.
-- [Medium] `scripts/mkpkgrepo.sh` (part G2) our libdrm must stay one port
-  revision above FreeBSD's: when FreeBSD's libdrm moves, run
-  `mkpkgrepo.sh` (it needs mkworld.sh's world and the build host's
-  /usr/ports at the catalog's libdrm version) and deploy, or guests
-  installing Mesa get a libdrm older than the one FreeBSD-ports offers
-  (which one pkg then takes, on install and on upgrade, is untested).
-  Nothing tells us when that happens; a check in
-  `deploy-pages.sh` against pkg.FreeBSD.org's catalog would. Offer the
-  patch to libdrm upstream and to graphics/libdrm; ours goes when the
-  official package has it.
+- [Medium] `scripts/mkpkgrepo.sh` (part G2) our libdrm, one port epoch
+  above FreeBSD's, stays pkg's choice when FreeBSD's libdrm moves, but
+  keeps the old release: a Mesa built against a newer libdrm may need
+  symbols ours lacks. When FreeBSD's libdrm moves, run `mkpkgrepo.sh` (it
+  needs mkworld.sh's world and the build host's /usr/ports at the
+  catalog's libdrm version) and deploy. Nothing tells us when that
+  happens, and the failure is worse than with FreeBSD's libdrm winning:
+  Mesa's driver fails to load instead of falling back to llvmpipe. A check
+  in `deploy-pages.sh` or `mkpkgrepo.sh` against pkg.FreeBSD.org's
+  catalog, refusing a repository whose libdrm is older, would. Offer the
+  patch to libdrm upstream and to graphics/libdrm; ours
+  goes when the official package has it (FreeBSD's epoch then has to
+  pass ours, or guests keep ours).
 - [Medium] `scripts/mkpkgrepo.sh` the signing key is in the build host's
   memory while `pkg repo` signs (its stdin; no file, no core dump), so
   root there could take it, and with it sign catalogs every guest trusts
-  above FreeBSD's. Sign on the owner's machine instead: an unsigned
+  above FreeBSD's (and a libdrm signed with it at a higher port epoch
+  stays installed after the key is replaced). Sign on the owner's machine instead: an unsigned
   `pkg repo` on the build host, then here RSA over the SHA-256 hex of
   `data` and `packagesite.yaml` and the two tzst archives repacked with
   `signature` (the inverse of `scripts/pkgrepo-verify.ts`'s `catalog()`).

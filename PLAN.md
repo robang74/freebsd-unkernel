@@ -2164,12 +2164,20 @@ FreeBSD forces it.
   (`desktop-<sha16>.uzip`), uploaded only when the hash is new and never
   deleted by a deploy (a running tab keeps its image), and `build.json`
   gets a `distros` list (`{ name, url, size, sha256, image }`; minimal's
-  entry is the Pages file). *Provisional:* the store is Vercel Blob,
-  pending a check that it answers range requests as the page's `HttpBase`
-  needs (200/206 with Content-Range, a strong ETag on both, CORS with
-  `Expose-Headers: Content-Range, ETag, Content-Length`,
-  `Cross-Origin-Resource-Policy: cross-origin`); if it does not, a caching
-  proxy that adds them (as unkernel's mirror does) serves it.
+  entry is the Pages file). The store is Vercel Blob (public store
+  `freebsd-unkernel`; its base URL and the upload token are in the
+  git-ignored `scripts/local.env`). Blob answers `Range: bytes=N-M` and
+  `bytes=N-` with 206 and the right bytes, cross-origin and without a
+  preflight (Range is CORS-safelisted; its OPTIONS answers 405, so the
+  page sends no other header), with `Access-Control-Allow-Origin: *` and
+  a CDN cache (`max-age=31536000`). It exposes no response headers, so
+  the page reads neither Content-Range nor ETag: `HttpBase.open()` takes
+  the image's size from `build.json` instead of the first response's
+  Content-Range, and the content-hashed URL stands in for the ETag as the
+  image's identity (an unkernel change: an optional `size` that skips
+  the Content-Range check). If Blob ever stops answering this way, a
+  caching proxy that adds the headers (as unkernel's mirror does) serves
+  the same file.
 
 ## 4. Phases
 

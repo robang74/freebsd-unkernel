@@ -7,7 +7,8 @@
  * G2), driven without Mesa; scripts/test-kwgpu.sh runs it under
  * tests/kwgpu-host.ts, whose renderer keeps each resource's texels so a
  * transfer to the host and back returns what was written.
- *   kwgputest all     every ioctl, and the stated errno of each refusal
+ *   kwgputest all     every ioctl, and the stated errno of each refusal;
+ *                     dmabufs (PRIME) between two files and over a socket
  *   kwgputest nobody  as uid/gid 65534 the node does not open (EACCES)
  *   kwgputest hold    hold a context and a resource until /tmp/hold.go
  *                     exists
@@ -22,6 +23,7 @@
 #include <sys/types.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
 
@@ -40,6 +42,8 @@ _Static_assert(DRM_IOCTL_VERSION == 0xc0406400, "VERSION");
 _Static_assert(DRM_IOCTL_GEM_CLOSE == 0x80086409, "GEM_CLOSE");
 _Static_assert(DRM_IOCTL_GET_CAP == 0xc010640c, "GET_CAP");
 _Static_assert(DRM_IOCTL_SET_CLIENT_CAP == 0x8010640d, "SET_CLIENT_CAP");
+_Static_assert(DRM_IOCTL_PRIME_HANDLE_TO_FD == 0xc00c642d, "HANDLE_TO_FD");
+_Static_assert(DRM_IOCTL_PRIME_FD_TO_HANDLE == 0xc00c642e, "FD_TO_HANDLE");
 _Static_assert(DRM_IOCTL_VIRTGPU_MAP == 0xc0106441, "MAP");
 _Static_assert(DRM_IOCTL_VIRTGPU_EXECBUFFER == 0xc0406442, "EXECBUFFER");
 _Static_assert(DRM_IOCTL_VIRTGPU_GETPARAM == 0xc0106443, "GETPARAM");
@@ -155,6 +159,76 @@ gemclose(int fd, uint32_t handle)
 	return (ioctl(fd, DRM_IOCTL_GEM_CLOSE, &gc));
 }
 
+static int
+export(int fd, uint32_t handle, uint32_t flags)
+{
+	struct drm_prime_handle ph = { .handle = handle, .flags = flags,
+	    .fd = -1 };
+
+	if (ioctl(fd, DRM_IOCTL_PRIME_HANDLE_TO_FD, &ph) == -1)
+		return (-1);
+	return (ph.fd);
+}
+
+/* The handle dmabuf has in fd, or 0 with errno set. */
+static uint32_t
+import(int fd, int dmabuf)
+{
+	struct drm_prime_handle ph = { .fd = dmabuf };
+
+	if (ioctl(fd, DRM_IOCTL_PRIME_FD_TO_HANDLE, &ph) == -1)
+		return (0);
+	return (ph.handle);
+}
+
+static uint32_t
+resource(int fd, uint32_t handle)
+{
+	struct drm_virtgpu_resource_info ri = { .bo_handle = handle };
+
+	if (ioctl(fd, DRM_IOCTL_VIRTGPU_RESOURCE_INFO, &ri) == -1)
+		return (0);
+	return (ri.res_handle);
+}
+
+/* Send fd over a unix socket pair and return the received descriptor. */
+static int
+passfd(int fd)
+{
+	char cbuf[CMSG_SPACE(sizeof(int))], c;
+	struct cmsghdr *cm;
+	struct msghdr mh;
+	struct iovec iov;
+	int sv[2], got;
+
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == -1)
+		return (-1);
+	got = -1;
+	c = 'x';
+	iov.iov_base = &c;
+	iov.iov_len = 1;
+	memset(&mh, 0, sizeof(mh));
+	mh.msg_iov = &iov;
+	mh.msg_iovlen = 1;
+	mh.msg_control = cbuf;
+	mh.msg_controllen = sizeof(cbuf);
+	cm = CMSG_FIRSTHDR(&mh);
+	cm->cmsg_level = SOL_SOCKET;
+	cm->cmsg_type = SCM_RIGHTS;
+	cm->cmsg_len = CMSG_LEN(sizeof(int));
+	memcpy(CMSG_DATA(cm), &fd, sizeof(int));
+	if (sendmsg(sv[0], &mh, 0) == 1) {
+		mh.msg_controllen = sizeof(cbuf);
+		if (recvmsg(sv[1], &mh, 0) == 1 &&
+		    (cm = CMSG_FIRSTHDR(&mh)) != NULL &&
+		    cm->cmsg_type == SCM_RIGHTS)
+			memcpy(&got, CMSG_DATA(cm), sizeof(int));
+	}
+	close(sv[0]);
+	close(sv[1]);
+	return (got);
+}
+
 static void
 t_generic(int fd)
 {
@@ -212,8 +286,9 @@ t_generic(int fd)
 	}
 
 	gc.capability = DRM_CAP_PRIME;
-	ok(ioctl(fd, DRM_IOCTL_GET_CAP, &gc) == 0 && gc.value == 0,
-	    "GET_CAP PRIME 0", errno);
+	ok(ioctl(fd, DRM_IOCTL_GET_CAP, &gc) == 0 && gc.value ==
+	    (DRM_PRIME_CAP_IMPORT | DRM_PRIME_CAP_EXPORT),
+	    "GET_CAP PRIME: import and export", errno);
 	gc.capability = DRM_CAP_SYNCOBJ;
 	ok(ioctl(fd, DRM_IOCTL_GET_CAP, &gc) == 0 && gc.value == 0,
 	    "GET_CAP SYNCOBJ 0", errno);
@@ -428,6 +503,87 @@ t_buffers(int fd)
 	munmap(m, W * H * 4);
 }
 
+/*
+ * Dmabufs: a buffer exported from one file is imported into another, also
+ * after passing over a socket, with one handle per file and buffer; a
+ * dmabuf keeps its buffer after the exporter's handle is gone; nothing but
+ * a dmabuf imports.
+ */
+static void
+t_prime(int fd)
+{
+	struct drm_virtgpu_resource_create rc, rc2;
+	struct stat st, st2;
+	uint32_t h, h2;
+	int d, d2, d3, fd2, mfd;
+
+	ok(create(fd, PIPE_TEXTURE_2D, W, H, W * H * 4, &rc) == 0,
+	    "RESOURCE_CREATE a buffer to export", errno);
+	ok(create(fd, PIPE_BUFFER, 4096, 1, 4096, &rc2) == 0,
+	    "RESOURCE_CREATE another", errno);
+	d = export(fd, rc.bo_handle, DRM_CLOEXEC | DRM_RDWR);
+	ok(d >= 0 && (fcntl(d, F_GETFD) & FD_CLOEXEC) != 0,
+	    "PRIME_HANDLE_TO_FD, close-on-exec", errno);
+	d2 = export(fd, rc.bo_handle, 0);
+	ok(d2 >= 0 && (fcntl(d2, F_GETFD) & FD_CLOEXEC) == 0,
+	    "PRIME_HANDLE_TO_FD again, without DRM_CLOEXEC", errno);
+	ok(export(fd, rc.bo_handle, 0x1) == -1 && errno == EINVAL,
+	    "PRIME_HANDLE_TO_FD with an unknown flag: EINVAL", errno);
+	ok(export(fd, 0x7fff, 0) == -1 && errno == ENOENT,
+	    "PRIME_HANDLE_TO_FD of a bad handle: ENOENT", errno);
+	d3 = export(fd, rc2.bo_handle, 0);
+	ok(fstat(d, &st) == 0 && fstat(d2, &st2) == 0 &&
+	    st.st_dev == st2.st_dev && st.st_ino == st2.st_ino &&
+	    st.st_size == W * H * 4, "two exports of a buffer: one identity, "
+	    "its size", errno);
+	ok(fstat(d3, &st2) == 0 && st2.st_ino != st.st_ino,
+	    "another buffer: another identity", errno);
+	ok(read(d, &h, sizeof(h)) == -1 && lseek(d, 0, SEEK_END) == -1 &&
+	    mmap(NULL, 4096, PROT_READ, MAP_SHARED, d, 0) == MAP_FAILED,
+	    "a dmabuf is not read, sought or mapped", 0);
+	ok(import(fd, d) == rc.bo_handle,
+	    "PRIME_FD_TO_HANDLE in the exporting file: its handle", errno);
+
+	fd2 = open(NODE, O_RDWR);
+	ok(fd2 >= 0, "open a second file", errno);
+	h = import(fd2, d);
+	ok(h != 0 && resource(fd2, h) == rc.res_handle,
+	    "PRIME_FD_TO_HANDLE in another file names the resource", errno);
+	ok(import(fd2, d) == h, "importing one dmabuf twice: one handle",
+	    errno);
+	ok(import(fd2, d2) == h, "importing another export of it: one handle",
+	    errno);
+	ok(xfer(fd2, DRM_IOCTL_VIRTGPU_TRANSFER_TO_HOST, h, 0, W, 0, 0) == 0,
+	    "TRANSFER_TO_HOST through the imported handle", errno);
+	h2 = import(fd2, d3);
+	ok(h2 != 0 && h2 != h, "another buffer: another handle", errno);
+	mfd = memfd_create("kwgputest", 0);
+	ok(mfd >= 0 && import(fd2, mfd) == 0 && errno == EINVAL,
+	    "PRIME_FD_TO_HANDLE of a memfd: EINVAL", errno);
+	ok(import(fd2, fd) == 0 && errno == EINVAL,
+	    "PRIME_FD_TO_HANDLE of the node: EINVAL", errno);
+	ok(import(fd2, 1000) == 0 && errno == EBADF,
+	    "PRIME_FD_TO_HANDLE of no descriptor: EBADF", errno);
+	close(mfd);
+
+	/* The dmabuf, not the exporter's handle, keeps the buffer. */
+	ok(gemclose(fd, rc.bo_handle) == 0 && gemclose(fd2, h) == 0,
+	    "GEM_CLOSE both handles", errno);
+	close(d2);
+	d2 = passfd(d);
+	close(d);
+	ok(d2 >= 0, "the dmabuf passes over a unix socket", errno);
+	h = import(fd2, d2);
+	ok(h != 0 && resource(fd2, h) == rc.res_handle,
+	    "the passed dmabuf imports, its buffer kept", errno);
+	ok(import(fd2, d2) == h, "and imports twice to one handle", errno);
+	close(d2);
+	close(d3);
+	ok(gemclose(fd, rc2.bo_handle) == 0, "GEM_CLOSE the other buffer",
+	    errno);
+	close(fd2);
+}
+
 static int
 t_all(void)
 {
@@ -441,6 +597,7 @@ t_all(void)
 		return (1);
 	t_generic(fd);
 	t_buffers(fd);
+	t_prime(fd);
 	close(fd);
 	ok(wired() == w0, "the wired total is back at its start", 0);
 	return (failed);

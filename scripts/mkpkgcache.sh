@@ -23,7 +23,7 @@ LOG=$W/logs/mkpkgcache.log
 : "${KB_HOST:?set KB_HOST (scripts/local.env)}"
 SSH="ssh -o BatchMode=yes${KB_SSH_KEY:+ -i $KB_SSH_KEY -o IdentitiesOnly=yes}"
 [ $# -gt 0 ] || set -- pkg foot dejavu gtk3 xwayland-satellite xeyes \
-    mesa-libs mesa-dri mesa-demos
+    mesa-libs mesa-dri mesa-demos vulkan-loader vulkan-tools glmark2
 for p; do
 	# The names pass through the build host's shell.
 	case $p in *[!A-Za-z0-9._+-]*|-*|'') echo "mkpkgcache: bad name: $p" >&2; exit 1;; esac

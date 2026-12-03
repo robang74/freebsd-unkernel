@@ -13,7 +13,7 @@
 # (tools/headless-e2e-test.ts, the fixture apps against wlandr's WebSocket
 # and wland/headless) with the relay and fixture built for it, then a smoke
 # run of that relay:
-#   1. wlandr --version lists no dmabuf mode;
+#   1. wlandr --version lists the dmabuf mode virtgpu (part G3);
 #   2. wlandr --link unix:L dials a listener on L, and an app (nc sending
 #      wl_display.get_registry) that connects to its wayland socket reaches
 #      the link (more bytes);
@@ -117,7 +117,7 @@ fail() { echo "SMOKE FAIL: $*"; rc=1; }
 echo "=== smoke: --version"
 v=$("$b/wlandr" --version) || fail "--version exited $?"
 echo "$v"
-case $v in *dmabuf*) fail "--version lists dmabuf" ;; esac
+case $v in *dmabuf:virtgpu*) ;; *) fail "--version lists no dmabuf:virtgpu" ;; esac
 # waits up to 5 s for a line in a file
 waitfor() {
 	i=0

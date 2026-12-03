@@ -151,6 +151,27 @@
   `pkg add` of a package whose directory is also in the image. Carrying
   `UF_OPAQUE` to the renamed directory would allow it.
 
+## Desktop image (`scripts/mkdesktop.sh`)
+
+- [Medium] `scripts/mkdistro.sh` the build host keeps the base system's
+  setuid and setgid aarch64 programs in `world/distro-root`, which any
+  local user can reach (`world` is 0755). They cannot run there (no
+  imgact_binmisc on the build host), but a build host that registers an
+  aarch64 emulator with binmiscctl(8) would make them root programs
+  another local user could start. Keep the tree in a root-only directory,
+  as mkdesktop.sh keeps `world/desktop` (whose stream sets setuid root on
+  `usr/local/bin/pkexec`, `usr/local/lib/polkit-1/polkit-agent-helper-1`
+  and `usr/local/libexec/dbus-daemon-launch-helper`).
+- [Medium] `scripts/test-desktop-unpack.sh` covers the first extraction
+  into an empty directory only. Add the second one (`desktop_extract`
+  over a non-empty tree with directories and symlinks, as mkdesktop.sh
+  runs it) and a pax sparse entry claiming a huge size; Python's tarfile
+  writes neither, so the stream needs crafting by hand.
+- [Low] `scripts/desktop-unpack.sh` bsdtar on the build host still
+  bids every format libarchive reads; the ustar check at offset 257
+  narrows that, but a crafted first name can still match a filter's
+  magic (p620's libarchive runs the external lz4 for one).
+
 ## Page (`web/`, `scripts/deploy-pages.sh`)
 
 - [Low] `web/src/main.ts` a session paused before a deploy that changed

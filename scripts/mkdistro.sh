@@ -23,6 +23,9 @@
 # with the Vulkan headers unkernel pins (unkernel/vk/pins.sh); its
 # manifest is distro/usr/share/vulkan/icd.d/kw_icd.json.
 #   scripts/mkdistro.sh   -> /Volumes/Optaine/fbsd-unkernel/distro/minimal.uzip
+#   scripts/mkdistro.sh desktop
+#                         -> minimal.uzip, then desktop.uzip from it
+#                            (scripts/mkdesktop.sh)
 # (DISTRO_OUT names another directory, for a build beside the one in use;
 # runs are still one at a time: the build host's tree is shared)
 # Boot it from a kwblk disk:
@@ -31,6 +34,10 @@
 # pkg and makefs run as root (sudo) on the build host, in
 # ~/fbsd-unkernel/world only.
 set -eu
+case ${1:-minimal} in
+minimal|desktop) ;;
+*) echo "usage: mkdistro.sh [minimal|desktop]" >&2; exit 1;;
+esac
 TOP=$(cd "$(dirname "$0")/.." && pwd)
 [ -f "$TOP/scripts/local.env" ] && . "$TOP/scripts/local.env"
 HOST=${KB_HOST:?set KB_HOST (user@host of the FreeBSD build host) or scripts/local.env}
@@ -63,9 +70,10 @@ fi
 docker exec unkernel-build cat /work/wland-distro/out/bin/wlandr > "$OUT/wlandr"
 rsync -a -e "$SSH" "$OUT/wlandr" "$HOST:fbsd-unkernel/world/wlandr"
 
-# distro/patches holds patches to ports (scripts/mklibdrm.sh), not files
-# of the image.
-rsync -a --delete --delete-excluded --exclude /patches/ -e "$SSH" \
+# distro/patches holds patches to ports (scripts/mklibdrm.sh) and
+# distro/desktop the desktop image's package list, not files of the image.
+rsync -a --delete --delete-excluded --exclude /patches/ --exclude /desktop/ \
+    -e "$SSH" \
     "$TOP/distro/" "$HOST:fbsd-unkernel/world/overlay/"
 rsync -a --delete -e "$SSH" "$TOP/guest/" "$HOST:fbsd-unkernel/world/guest/"
 # The ICD's sources and headers.
@@ -208,3 +216,4 @@ fi
 rsync -a -e "$SSH" "$HOST:fbsd-unkernel/world/minimal.uzip" "$OUT/"
 echo "$rev" > "$OUT/wlandr.rev"
 tail -3 "$LOG"
+[ "${1:-minimal}" = minimal ] || exec "$TOP/scripts/mkdesktop.sh"

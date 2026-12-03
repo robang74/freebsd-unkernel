@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com>
 #
-# A local package repository for the graphics apps test (test-wlapps.sh):
+# A local package repository for the desktop image (scripts/mkdesktop.sh)
+# and the graphics apps test (test-wlapps.sh):
 # the build host fetches the packages and their dependencies for the
 # image's ABI (FreeBSD:16:aarch64, the repository distro/etc/pkg names)
 # from pkg.FreeBSD.org, indexes them with `pkg repo` (no signature), and
@@ -22,8 +23,10 @@ LOG=$W/logs/mkpkgcache.log
 [ ! -f "$TOP/scripts/local.env" ] || . "$TOP/scripts/local.env"
 : "${KB_HOST:?set KB_HOST (scripts/local.env)}"
 SSH="ssh -o BatchMode=yes${KB_SSH_KEY:+ -i $KB_SSH_KEY -o IdentitiesOnly=yes}"
-[ $# -gt 0 ] || set -- pkg foot dejavu gtk3 xwayland-satellite xeyes \
-    mesa-libs mesa-dri mesa-demos vulkan-loader vulkan-tools glmark2
+# By default: the desktop image's packages (distro/desktop/packages) and
+# the ones only tests install.
+[ $# -gt 0 ] || set -- $(grep -v '^#' "$TOP/distro/desktop/packages") \
+    gtk3 mesa-libs glmark2
 for p; do
 	# The names pass through the build host's shell.
 	case $p in *[!A-Za-z0-9._+-]*|-*|'') echo "mkpkgcache: bad name: $p" >&2; exit 1;; esac

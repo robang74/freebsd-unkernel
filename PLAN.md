@@ -2138,27 +2138,55 @@ FreeBSD forces it.
   CONSERVATIVE_UPGRADE keeps libdrm from ours. The image's
   `/usr/local/etc/pkg.conf` sets AUTOCLEAN, so kwdata leaves it in the lower.
 - **Packages.** `pkg dejavu foot xwayland-satellite mesa-dri libglvnd
-  vulkan-loader` and our `libdrm`: 131 packages, 2651 MiB installed, of
-  which llvm19 is 1790 MiB (888 MiB static libraries; Mesa needs only
-  `libLLVM.so.19.1`, 111 MiB). FreeBSD's port does not split llvm19 as
-  Debian does; the image ships it whole, since reads are lazy, the
-  database stays truthful and `pkg check -s` clean.
+  vulkan-loader mesa-demos vulkan-tools xeyes` and our `libdrm`: 136
+  packages, 2651 MiB installed, of which llvm19 is 1790 MiB (888 MiB
+  static libraries; Mesa needs only `libLLVM.so.19.1`, 111 MiB). FreeBSD's
+  port does not split llvm19 as Debian does; the image ships it whole,
+  since reads are lazy, the database stays truthful and `pkg check -s`
+  clean.
 - **Build.** `scripts/mkpkgcache.sh` pins the package set (the list in
   `distro/desktop/packages`). `scripts/mkdistro.sh desktop` builds
-  minimal, boots it under Node (as unkernel's `vm-run.ts`) with a blank
-  data disk and the pinned repository as a tarfs disk, runs `pkg install`
-  offline and stops cleanly; on the build host it copies the upper (`etc`
-  minus identity files, `var/db/pkg`, `usr/local`) into the image tree and
-  writes `kw-distro`, `kw-packages` (sorted `pkg query '%n-%v'`) and
-  `kw-image` (`desktop-` and a hash of the tree). Installing in the guest
-  is forced by FreeBSD: `pkg -r` on the amd64 host cannot run the aarch64
-  post-install scripts and triggers (fc-cache, glib schemas, ldconfig
-  hints).
-- *Provisional (spike S2, the first build):* the image is ~2.7 GB of UFS
-  and ~450-550 MB as uzip, and the build takes about 10 minutes. If the
-  uzip is over 1 GB, the build prunes llvm19's static libraries, headers
-  and programs (~250 MB lighter) and accepts `pkg check -s` warnings for
-  llvm19, or Mesa is built without llvm (TODO.md).
+  minimal, then `scripts/mkdesktop.sh` boots it under Node (as unkernel's
+  `vm-run.ts`) with a blank data disk, the pinned repository and ours as
+  tarfs disks and a blank stream disk, and runs `pkg install` offline (our
+  catalog's signature checked against the image's key). The guest checks
+  that nothing changed in its `/etc` and `/var` but what is baked and the
+  boot's own state, checkpoints the database's write-ahead log, and writes
+  the baked set as one tar stream to the stream disk: `/usr/local`,
+  `/var/db/pkg` without the build's repository catalogs, the packages'
+  directories in `/var`, fontconfig's cache, the account files
+  (`master.passwd`, `passwd`, `group`, their databases and `shells`; no
+  other `/etc` file, so no identity) and `kw-packages` (sorted `pkg query
+  '%n-%v'`). Installing in the guest is forced by FreeBSD: `pkg -r` on the
+  amd64 host cannot run the aarch64 post-install scripts and triggers
+  (fc-cache, glib schemas, ldconfig hints).
+- **Build host boundary.** Everything the guest produces is untrusted
+  input to root on the build host. Nothing from its console reaches a host
+  command: the build's success is the emulator's exit status (power-off),
+  and the host identifies the minimal image by comparing its own
+  `minimal.uzip` with the one the guest ran. The host never mounts a
+  guest-written file system; it only extracts the stream with bsdtar
+  (`scripts/desktop-unpack.sh`): a tar only (the ustar magic), without
+  `-P`, so libarchive refuses absolute names, `..` and writes through
+  symlinks, with numeric owners and no file flags, ACLs or extended
+  attributes, first into an empty directory that must then hold only the
+  baked set (by path and type: no device nodes, no symlink for an account
+  file or `kw-packages`, no file over 4 GiB, no entry for the directory
+  itself or the ones above the set), and only then over a copy of the
+  minimal tree, after which it writes `kw-distro` and `kw-image`
+  (`desktop-` and a hash of the tree). Both trees live in a directory only
+  root can enter, since the stream sets owners and modes (the packages'
+  setuid programs among them).
+  `scripts/test-desktop-unpack.sh` feeds that extraction crafted streams;
+  `scripts/test-desktop.sh` checks the image.
+- **Size and build time** (spike S2: 136 packages, mesa 26.2.2, llvm19
+  19.1.7): 3548 MB of UFS (`makefs -b 10%`) and 778 MB as uzip (zstd -9,
+  64 KiB clusters), under the 1 GB at which the build would prune llvm19's
+  static libraries, headers and programs or Mesa be built without llvm
+  (TODO.md). `mkdesktop.sh` takes 412 s after the minimal build: 223 s for
+  the guest's boot, install and stream, 189 s on the build host (the stream's
+  transfer, the extraction, the tree's hash, makefs, mkuzip and the
+  image's transfer back).
 - **Hosting.** The image is over the 100 MB per-file limit of GitHub
   Pages, so it is a separate object with a content-hashed name
   (`desktop-<sha16>.uzip`), uploaded only when the hash is new and never

@@ -15,8 +15,8 @@
 //   Web Lock saves, resumes or deletes it (resumePlan()). A tab without the
 //   lock boots without the disk and leaves the record alone, since it may
 //   be the session of the tab that has the disk, suspended in place.
-// - A resume must match the memory size and the network setting
-//   (sessionMismatch()); the SDK refuses a snapshot of another kernel build,
+// - A resume must match the memory size, the network setting and GPU
+//   acceleration (sessionMismatch(); gpuOn()); the SDK refuses a snapshot of another kernel build,
 //   another root image (its URL, named by content hash, is its identity)
 //   and a data disk written since the save (createKernel({ restore })).
 //   Either way the record is deleted and the machine boots cold.
@@ -66,6 +66,31 @@ export interface SessionHere {
 	memoryMiB: number;
 	net: boolean;
 	gpu: boolean;
+}
+
+/** GPU acceleration's setting before the user sets it: on, as unkernel.dev's guest GL. */
+export const GPU_DEFAULT = true;
+
+/**
+ * Why this page cannot have GPU acceleration, or null (unkernel's
+ * glBlocker()): the renderer runs on a WebGL2 context of the page's thread
+ * (OffscreenCanvas); whether the browser then gives one shows at the
+ * guest's first GL use.
+ */
+export function gpuBlocker(g: object = globalThis): string | null {
+	const w = g as { OffscreenCanvas?: unknown; WebGL2RenderingContext?: unknown };
+	return typeof w.OffscreenCanvas === "function" && typeof w.WebGL2RenderingContext === "function" ? null :
+	    "this browser has no WebGL2 on the page's thread (OffscreenCanvas)";
+}
+
+/**
+ * GPU acceleration for this load: ?gpu=0 or ?gpu=1 (`param`), else the
+ * setting; never where blocked. A setting the user never set (null)
+ * follows the saved session (`saved`, its record's gpu), so a session
+ * saved under another default resumes; with none it is GPU_DEFAULT.
+ */
+export function gpuOn(setting: boolean | null, param: string | null, blocked: string | null, saved?: boolean): boolean {
+	return !blocked && (param === "0" ? false : param === "1" ? true : setting ?? saved ?? GPU_DEFAULT);
 }
 
 /** The terminals a snapshot can attach again: open tabs whose session the snapshot lists. */

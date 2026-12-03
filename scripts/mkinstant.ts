@@ -2,10 +2,10 @@
 // Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com>
 //
 // The instant-boot artifact (PLAN.md section 3.12, part 7): boot the page's
-// default machine under Node (1 GiB, network, vsock, the root image and a
-// blank data disk of the page's size), wait for the shell prompt, check
-// that nothing first-boot-generated that must stay private is on it, and
-// save the machine. OUTDIR gets
+// default machine under Node (1 GiB, network, vsock, GPU acceleration, the
+// root image and a blank data disk of the page's size), wait for the shell
+// prompt, check that nothing first-boot-generated that must stay private
+// is on it, and save the machine. OUTDIR gets
 //   instant-<hash>.snap.gz       the encoded snapshot, gzip
 //   instant-<hash>.kwsparse.gz   the data disk at the snapshot (a kwsparse
 //                                template, gzip)
@@ -18,11 +18,19 @@
 // --put copies a host file into the guest (mode 755) and --before runs a
 // command in it, both before the check: hooks for scripts/test-instant.sh.
 // Exits 1, writing nothing, if the check fails.
+//
+// GPU acceleration is kwgpu with the 3D side (VIRTIO_GPU_F_VIRGL), which
+// the device offers only with a backend. Node has no WebGL2, so the backend
+// here has a renderer that cannot load: the page's renderer loads on the
+// guest's first GL use, so a boot to the prompt never asks for one, and the
+// page restores the snapshot with its own. A boot that does ask fails the
+// check: the page would then fetch the renderer at every instant start.
 
 import { createHash } from "node:crypto";
 import { closeSync, ftruncateSync, mkdirSync, openSync, readFileSync, readSync, rmSync, writeFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { createKernel, directBackend, encodeKwsparse, encodeSnapshot, NetStack, openDisk } from "../unkernel/js/node.ts";
+import { GpuRenderer, inlineGpuLink, VirglGpuBackend } from "../unkernel/js/core/gl-gpu.ts";
 
 // The page's machine (web/src/main.ts): memory, data disk size, block size.
 const MEMORY_MIB = 1024;
@@ -68,8 +76,13 @@ closeSync(fd);
 
 let console_ = "";
 const decoder = new TextDecoder();
+let rendererAsked = false;
+const gpuBackend = new VirglGpuBackend(inlineGpuLink(new GpuRenderer(() => {
+	rendererAsked = true;
+	return Promise.reject(new Error("mkinstant: no GL renderer under Node"));
+})), (m) => say(`gpu: ${m}`));
 const vm = await createKernel({
-	kernel, initrd: null, memoryMiB: MEMORY_MIB, vsock: true,
+	kernel, initrd: null, memoryMiB: MEMORY_MIB, vsock: true, gpu: true, gpuBackend,
 	disks: [await openDisk(root, { readOnly: true }), await openDisk(data)],
 	net: new NetStack({ backend: directBackend() }),
 	cmdline: "vfs.root.mountfrom=ufs:/dev/kwblk0.uzip",
@@ -98,6 +111,10 @@ try {
 		say(`FAIL: the machine holds what must not be shared: ${found.split("\n").join(" ")}`);
 		process.exitCode = 1;
 	}
+	if (!(await sh("ls /dev/dri/renderD128 2>/dev/null || true"))) {
+		say("FAIL: no kwgpu render node: the machine has no GPU acceleration");
+		process.exitCode = 1;
+	}
 	// Every copy of the template is a new machine until kwfirstrun has
 	// given it its own identity and removed this (rc.d/kwfirstrun runs it
 	// on a cold boot that finds it).
@@ -114,6 +131,13 @@ if (process.exitCode) {
 }
 
 const snap = await vm.snapshot({ stop: true, dropCaches: true });
+// Checked once the machine has stopped, so nothing later can have asked.
+if (rendererAsked) {
+	say("FAIL: the boot asked for the GL renderer");
+	rmSync(data, { force: true });
+	rmSync(`${data}.kwsnap`, { force: true });
+	process.exit(1);
+}
 const screen = console_.slice(-SCREEN);
 const enc = encodeSnapshot(snap);
 const snapGz = gzipSync(enc, { level: 9 });
@@ -145,6 +169,7 @@ const manifest = {
 	root: sha256(new Uint8Array(readFileSync(root))),
 	memoryMiB: MEMORY_MIB,
 	net: true,
+	gpu: true,
 	dataDiskSize: DATA_DISK_SIZE,
 	snapshot: file(snapGz, "snap.gz"),
 	template: file(tplGz, "kwsparse.gz"),

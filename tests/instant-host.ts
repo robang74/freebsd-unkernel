@@ -22,6 +22,7 @@ import { gunzipSync } from "node:zlib";
 import {
 	createImageFromKwsparse, createKernel, decodeSnapshot, directBackend, NetStack, openDisk,
 } from "../unkernel/js/node.ts";
+import { GpuRenderer, inlineGpuLink, VirglGpuBackend } from "../unkernel/js/core/gl-gpu.ts";
 
 const [kpath, root, dir] = process.argv.slice(2);
 if (!kpath || !root || !dir) {
@@ -31,6 +32,12 @@ if (!kpath || !root || !dir) {
 const kernel = new Uint8Array(readFileSync(kpath));
 const man = JSON.parse(readFileSync(`${dir}/instant.json`, "utf8"));
 let failed = false;
+// The artifact's machine: with GPU acceleration, kwgpu with the 3D side,
+// whose renderer nothing here uses (scripts/mkinstant.ts).
+const gpu = () => man.gpu === true ? {
+	gpu: true,
+	gpuBackend: new VirglGpuBackend(inlineGpuLink(new GpuRenderer(() => Promise.reject(new Error("no GL renderer under Node"))))),
+} : {};
 const note = (msg: string) => process.stdout.write(`\ninstant-test: ${msg}\n`);
 function check(ok: boolean, what: string, why: string): void {
 	if (ok) note(`${what} ok`);
@@ -69,7 +76,7 @@ async function restore(n: number, adopt: boolean): Promise<Seen | string> {
 	let vm;
 	try {
 		vm = await createKernel({
-			kernel, initrd: null, memoryMiB: man.memoryMiB, vsock: true,
+			kernel, initrd: null, memoryMiB: man.memoryMiB, vsock: true, ...gpu(),
 			disks: [await openDisk(root, { readOnly: true }), await openDisk(data)],
 			net: new NetStack({ backend: directBackend() }),
 			restore: snap, adoptDisks: adopt,
@@ -113,7 +120,7 @@ async function interrupted(): Promise<void> {
 	const data = await newCopy(3);
 	try {
 		let vm = await createKernel({
-			kernel, initrd: null, memoryMiB: man.memoryMiB, vsock: true,
+			kernel, initrd: null, memoryMiB: man.memoryMiB, vsock: true, ...gpu(),
 			disks: [await openDisk(root, { readOnly: true }), await openDisk(data)],
 			net: new NetStack({ backend: directBackend() }),
 			restore: decodeSnapshot(gunzipSync(readFileSync(`${dir}/${man.snapshot.file}`))), adoptDisks: true,
@@ -132,7 +139,7 @@ async function interrupted(): Promise<void> {
 		let out = "";
 		const decoder = new TextDecoder();
 		vm = await createKernel({
-			kernel, initrd: null, memoryMiB: man.memoryMiB, vsock: true,
+			kernel, initrd: null, memoryMiB: man.memoryMiB, vsock: true, ...gpu(),
 			disks: [await openDisk(root, { readOnly: true }), await openDisk(data)],
 			net: new NetStack({ backend: directBackend() }),
 			cmdline: "vfs.root.mountfrom=ufs:/dev/kwblk0.uzip",

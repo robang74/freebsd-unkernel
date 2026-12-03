@@ -556,8 +556,29 @@
 - [Low] `freebsd-src/usr.sbin/pkg` the pkg(7) bootstrap tries the
   repositories in directory order, not by priority: a guest bootstrapping
   pkg may ask our site for `Latest/pkg.pkg` (404) before FreeBSD's.
-- [Medium] `web/` GPU acceleration is off by default: the owner decides
-  the default (and whether phones differ, see the G4 item below).
+- [High] `scripts/test-display.sh` the GL case fails on HEAD 9fb213d as
+  well (three runs, logs `test-display-baseline.log` and
+  `test-display-gpudefault-run{1,2}.log` under the scratch logs
+  directory): glmark2-es2-wayland on virgl prints its build scene's
+  header and never finishes (still running after 600 s), the page counts
+  0 commits while the link carried about 37 MB in, and the relay-copy
+  step that follows gets no answer. The G3 gate passed at 17:04 the
+  same day; the distro image was rebuilt after it (18:01), so look there
+  (wlandr, Mesa from the package cache) first.
+- [Medium] `web/` a profile that stored its settings while GPU
+  acceleration was off by default (any Settings apply, theme, auto-suspend
+  or leave-question change wrote the whole object) has `gpu: false`
+  stored and keeps the GPU off; it cannot be told from a user's choice.
+  Settings stores `gpu` only once the user changes the box. If such
+  profiles matter, clear a stored `gpu: false` once behind a settings
+  version.
+- [Low] `unkernel/js/core/virtio.ts` `restoreState` copies the saved
+  negotiated features (VIRGL included) without checking them against the
+  device's `features()`, and `snapshotDeviceMismatch` checks only that a
+  gpu device is there: a VIRGL snapshot restored onto a device without a
+  backend fails every 3D command instead of being refused. The page
+  always gives one with the GPU on (`main.ts`); a refusal upstream would
+  make it hold by construction.
 - [Low] `scripts/deploy-pages.sh` the site's file names now carry `$`, `,`,
   `~` and `:` (pkg's hashed package names under `pkg/FreeBSD:16:aarch64/`);
   that GitHub Pages serves them is unverified until the first deploy with

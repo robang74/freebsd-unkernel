@@ -18,6 +18,8 @@ export interface InstantManifest {
 	root: string;
 	memoryMiB: number;
 	net: boolean;
+	/** GPU acceleration (kwgpu with the 3D side): a manifest without it had none. */
+	gpu: boolean;
 	dataDiskSize: number;
 	snapshot: InstantFile;
 	template: InstantFile;
@@ -49,19 +51,29 @@ const isFile = (f: unknown): f is InstantFile => {
 	    typeof o.sha256 === "string" && HEX64.test(o.sha256) && Number.isSafeInteger(o.bytes) && o.bytes > 0;
 };
 
-/** build.json's instant entry if it is well formed, else null. */
 /** `n` if it is a file name in the site's directory (no path, no scheme), else undefined. */
 export function plainName(n: unknown): string | undefined {
 	return typeof n === "string" && NAME.test(n) ? n : undefined;
 }
 
+/** build.json's instant entry if it is well formed (gpu false where it is not given), else null. */
 export function instantManifest(b: BuildInfo | null): InstantManifest | null {
 	const m = b?.instant;
 	if (!m || typeof m !== "object")
 		return null;
 	return Number.isInteger(m.memoryMiB) && typeof m.net === "boolean" &&
+	    (m.gpu === undefined || typeof m.gpu === "boolean") &&
 	    Number.isSafeInteger(m.dataDiskSize) && typeof m.screen === "string" &&
-	    isFile(m.snapshot) && isFile(m.template) ? m : null;
+	    isFile(m.snapshot) && isFile(m.template) ? { ...m, gpu: m.gpu === true } : null;
+}
+
+/** This load's machine, as the shipped snapshot must match it. */
+export interface InstantHere { memoryMiB: number; net: boolean; gpu: boolean; dataDiskSize: number }
+
+/** The shipped snapshot restores onto this load's machine: the same memory, devices and data disk size. */
+export function instantFits(m: InstantManifest, here: InstantHere): boolean {
+	return m.memoryMiB === here.memoryMiB && m.net === here.net && m.gpu === here.gpu &&
+	    m.dataDiskSize === here.dataDiskSize;
 }
 
 async function fetchChecked(f: InstantFile, base: string): Promise<Uint8Array<ArrayBuffer>> {

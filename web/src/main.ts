@@ -42,15 +42,16 @@ import { webPlatform } from "../../unkernel/js/web/platform.ts";
 import { kwsparseHeader } from "../../unkernel/js/core/kwsparse.ts";
 import { dataDiskInfo, resetDataDisk } from "../../unkernel/js/web/disk.ts";
 import { ConsoleRouter } from "../../unkernel/js/core/console.ts";
+import { probeWebGl2 } from "../../unkernel/js/core/gl.ts";
 import { setupSystemPanel } from "./system-panel.ts";
 import { createTerminals, DISPLAY } from "./terminals.ts";
 import { APPLE, installShortcuts, PREFIX } from "./keys.ts";
 import { attachWayland, type Wayland } from "./wayland.ts";
 import { setTheme, THEME_CHOICES, type ThemeChoice } from "./theme.ts";
-import { clearSession, loadSession, resumePlan, saveSession, ScreenTail, sessionInfo, type SessionMeta } from "./session.ts";
+import { clearSession, GPU_DEFAULT, gpuBlocker, gpuOn, loadSession, resumePlan, saveSession, ScreenTail, sessionInfo, type SessionMeta } from "./session.ts";
 import { AutoSuspend, AUTO_SUSPEND_DELAY_S, AUTO_SUSPEND_HOLD_MS, autoSuspendChoice, autoSuspendDelay, isMobile, LEAVE_OFFER_MS,
     LEAVE_STAYED_MS, Pause, SuspendSaveError, wantLeavePrompt, type SuspendFacts } from "./autosuspend.ts";
-import { instantManifest, plainName, loadInstant, type BuildInfo } from "./instant.ts";
+import { instantFits, instantManifest, plainName, loadInstant, type BuildInfo } from "./instant.ts";
 
 // A deployed site's build.json (scripts/deploy-pages.sh): its sources, the
 // kernel's and the root's file names (named by content hash), and the
@@ -75,15 +76,17 @@ async function images(): Promise<{ kernel: URL; root: URL; renderer: URL; vkShad
 // The settings dialog's choices, kept in the browser and applied at the next
 // boot, but for the theme, suspending a hidden tab and the question on
 // closing, applied at once; ?net=0 turns the network off for one load,
-// ?gpu=1 GPU acceleration on, ?vk=0 or ?vk=1 Vulkan off or on.
+// ?gpu=0 or ?gpu=1 GPU acceleration off or on, ?vk=0 or ?vk=1 Vulkan off
+// or on.
 // index.html reads the theme before the page draws. autoSuspend is null
-// until the user sets the switch: the device's default (autosuspend.ts).
-interface Settings { mem: number; net: boolean; gpu: boolean; vk: boolean; keep: boolean; theme: ThemeChoice; autoSuspend: boolean | null; askLeave: boolean }
+// until the user sets the switch: the device's default (autosuspend.ts);
+// gpu too: the saved session's, else GPU_DEFAULT (session.ts gpuOn()).
+interface Settings { mem: number; net: boolean; gpu: boolean | null; vk: boolean; keep: boolean; theme: ThemeChoice; autoSuspend: boolean | null; askLeave: boolean }
 const SETTINGS_KEY = "fbsd-unkernel-settings";
 const MEMORY_CHOICES = [512, 1024, 2048, 3072];
 const MOBILE = isMobile();
 function loadSettings(): Settings {
-	const d: Settings = { mem: 1024, net: true, gpu: false, vk: true, keep: true, theme: "system", autoSuspend: null, askLeave: true };
+	const d: Settings = { mem: 1024, net: true, gpu: null, vk: true, keep: true, theme: "system", autoSuspend: null, askLeave: true };
 	try {
 		const s = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}") as Partial<Settings> & { auto?: unknown };
 		return {
@@ -121,8 +124,11 @@ const WISP = "wss://wisp.deglitch.com/";
 const NET_OFF = new URLSearchParams(location.search).get("net") === "0";
 const WAYLAND_OFF = new URLSearchParams(location.search).get("wayland") === "0";
 // Guest GL through kwgpu and unkernel's renderer (virgl.mjs and virgl.wasm,
-// on WebGL2): Settings, or ?gpu=1 for one load (the tests).
-const GPU_ON = new URLSearchParams(location.search).get("gpu") === "1";
+// on WebGL2), which nothing loads before the guest's first GL use. On by
+// default where the page has WebGL2, as unkernel.dev's guest GL; ?gpu=0 or
+// ?gpu=1 for one load.
+const GPU_PARAM = new URLSearchParams(location.search).get("gpu");
+const GPU_WHY = gpuBlocker();
 // Guest Vulkan (unkernel's kwvk): the image's ICD talks over vsock port
 // 1018 to a renderer on the page's WebGPU, which nothing loads before the
 // guest's first VkInstance. On by default where the page has WebGPU.
@@ -171,7 +177,7 @@ let up = false;
 // The running kernel has the data disk, the network, and the GPU.
 let bootOwned = false;
 let bootNet = false;
-let bootGpu = false;
+let bootGpu = GPU_DEFAULT;
 // Worth keeping when the tab is hidden: typed into since it booted, or resumed.
 let interacted = false;
 // A deploy replaced the site under this tab (siteUpdated()).
@@ -341,16 +347,6 @@ async function boot(resume = false, note = "") {
 	setStatus("Downloading");
 	const t0 = performance.now();
 	const { kernel, root, renderer, vkShader } = await images();
-	const gpu = settings.gpu || GPU_ON;
-	const vk = vkOn();
-	const platform = webPlatform(kernel, gpu ? { module: renderer } : undefined, vk ? {
-		shaderWasm: vkShader,
-		load: async () => {
-			const [host, shader] = await Promise.all([import("../../unkernel/js/core/vk-host.ts"),
-			    import("../../unkernel/js/core/vk-shader.ts")]);
-			return { VkRenderer: host.VkRenderer, loadVkShader: shader.loadVkShader as (wasm: never) => Promise<unknown> };
-		},
-	} : undefined);
 	const had = diskOwned;
 	const owned = settings.keep && await ownDataDisk();
 	const net = settings.net && !NET_OFF;
@@ -360,8 +356,9 @@ async function boot(resume = false, note = "") {
 		resume = true;
 	let meta: SessionMeta | null = null;
 	let snap: KernelSnapshot | null = null;
+	const saved = diskOwned && resume ? await sessionInfo().catch(() => null) : null;
+	const gpu = gpuOn(settings.gpu, GPU_PARAM, GPU_WHY, saved?.gpu);
 	if (diskOwned) {
-		const saved = resume ? await sessionInfo().catch(() => null) : null;
 		const plan = resumePlan(saved, { owned, memoryMiB: settings.mem, net, gpu });
 		if (plan.resume) {
 			meta = saved;
@@ -381,12 +378,16 @@ async function boot(resume = false, note = "") {
 	// from the deploy's snapshot (instant.ts), on a disk made from the
 	// snapshot's: a saved session wins, and a disk that exists fits no
 	// shipped snapshot. Once the disk exists this is not tried again. The
-	// snapshot's machine has no GPU (scripts/mkinstant.ts): with one this
-	// boots cold, and the saved session takes over from then on.
+	// snapshot's machine is the default one, GPU acceleration on
+	// (scripts/mkinstant.ts): any other boots cold, and the saved session
+	// takes over from then on.
 	let instant: Awaited<ReturnType<typeof loadInstant>> | null = null;
 	const im = instantManifest(await buildInfo);
-	if (resume && !snap && owned && !gpu && im && net === im.net && settings.mem === im.memoryMiB &&
-	    im.dataDiskSize === DATA_DISK_SIZE &&
+	// The SDK probes for a WebGL2 context at a cold boot only: where the
+	// browser gives none (WebGL off, a blocklisted GPU) a cold boot's
+	// device has no 3D side, so the snapshot's would not be that machine.
+	if (resume && !snap && owned && im &&
+	    instantFits(im, { memoryMiB: settings.mem, net, gpu: gpu && probeWebGl2() === "", dataDiskSize: DATA_DISK_SIZE }) &&
 	    !(await dataDiskInfo({ name: DATA_DISK, backend: "opfs" }).catch(() => ({ exists: true }))).exists) {
 		setStatus("Downloading the snapshot");
 		instant = await loadInstant(im, location.href).catch((e: unknown) => {
@@ -394,6 +395,15 @@ async function boot(resume = false, note = "") {
 			return null;
 		});
 	}
+	const vk = vkOn();
+	const platform = webPlatform(kernel, gpu ? { module: renderer } : undefined, vk ? {
+		shaderWasm: vkShader,
+		load: async () => {
+			const [host, shader] = await Promise.all([import("../../unkernel/js/core/vk-host.ts"),
+			    import("../../unkernel/js/core/vk-shader.ts")]);
+			return { VkRenderer: host.VkRenderer, loadVkShader: shader.loadVkShader as (wasm: never) => Promise<unknown> };
+		},
+	} : undefined);
 	const unkept = !settings.keep ? "Changes are not kept (Settings)." :
 	    !owned ? "Another tab has the data disk: changes made here are not kept." : "";
 	if (unkept)
@@ -1033,6 +1043,10 @@ const setMem = $("set-mem") as HTMLSelectElement;
 const setNet = $("set-net") as HTMLInputElement;
 const setGpu = $("set-gpu") as HTMLInputElement;
 const setVk = $("set-vk") as HTMLInputElement;
+if (GPU_WHY) {
+	setGpu.disabled = true;
+	setGpu.parentElement!.title = GPU_WHY;
+}
 if (VK_WHY) {
 	setVk.disabled = true;
 	setVk.parentElement!.title = VK_WHY;
@@ -1059,11 +1073,18 @@ setAskLeave.addEventListener("change", () => {
 	settings = { ...settings, askLeave };
 	saveSettings({ ...loadSettings(), askLeave });
 });
+// The GPU switch as the dialog opened, and what Apply keeps: the box as
+// applied, but a setting not set yet (null) stays so while the box shows
+// GPU_DEFAULT unchanged, so it follows the default.
+let gpuShown = false;
+const gpuSetting = () => GPU_WHY ? settings.gpu :
+    settings.gpu === null && setGpu.checked === gpuShown && setGpu.checked === GPU_DEFAULT ? null : setGpu.checked;
 $("settings-open").addEventListener("click", () => {
 	setThemeSel.value = settings.theme;
 	setMem.value = String(settings.mem);
 	setNet.checked = settings.net;
-	setGpu.checked = settings.gpu;
+	setGpu.checked = (settings.gpu ?? bootGpu) && !GPU_WHY;
+	gpuShown = setGpu.checked;
 	setVk.checked = settings.vk && !VK_WHY;
 	setKeep.checked = settings.keep;
 	setAuto.checked = autoSuspendDelay(settings.autoSuspend, MOBILE) !== null;
@@ -1079,11 +1100,11 @@ settingsDialog.addEventListener("close", async () => {
 		return;
 	if (saving) {
 		// Kept for the next boot; a session being saved now will not match.
-		saveSettings({ ...settings, mem: Number(setMem.value), net: setNet.checked, gpu: setGpu.checked, vk: VK_WHY ? settings.vk : setVk.checked, keep: setKeep.checked });
+		saveSettings({ ...settings, mem: Number(setMem.value), net: setNet.checked, gpu: gpuSetting(), vk: VK_WHY ? settings.vk : setVk.checked, keep: setKeep.checked });
 		return;
 	}
 	// The boot deletes a saved session (a suspended one too).
-	settings = { ...settings, mem: Number(setMem.value), net: setNet.checked, gpu: setGpu.checked, vk: VK_WHY ? settings.vk : setVk.checked, keep: setKeep.checked };
+	settings = { ...settings, mem: Number(setMem.value), net: setNet.checked, gpu: gpuSetting(), vk: VK_WHY ? settings.vk : setVk.checked, keep: setKeep.checked };
 	saveSettings(settings);
 	setBusy(true);
 	await stopKernel("settings changed");

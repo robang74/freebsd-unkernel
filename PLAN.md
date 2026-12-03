@@ -1020,9 +1020,11 @@ kwfirstrun has the marker, and its cold boot has a new hostuuid and
 hostid and no marker (without `rc.d/kwfirstrun` it kept the restored
 machine's hostuuid); mkinstant refuses a machine with an ssh host key; in
 headless Chromium (`tests/instant-browser.mjs`) a fresh profile starts
-from it on a disk made from the template, a saved session resumes
-instead, 2 GiB of memory and a snapshot whose SHA-256 does not match boot
-cold.
+from it on a disk made from the template with GPU acceleration on (the
+GL renderer is fetched only at the first GL use, and a context then runs
+on the snapshot made under Node), a saved session resumes instead, 2 GiB
+of memory, GPU acceleration off and a snapshot whose SHA-256 does not
+match boot cold.
 
 **Security.**
 
@@ -1820,9 +1822,18 @@ visit that runs no GL program fetches nothing and pays nothing. wland
 gets `vm.gl.gpu.image(id)` as its resolver for commits that name a
 resource, so a GL frame goes from the renderer's texture to the Display
 canvas without passing through the guest. Settings gains one switch,
-"GPU acceleration", read at boot and off by default until the owner
-decides the default (TODO.md); off means neither option is passed and
-the guest has no node. The renderer is built by `scripts/mkvirgl.sh`
+"GPU acceleration", read at boot and on by default, as unkernel.dev's
+guest GL (owner's decision): `?gpu=0` or `?gpu=1` sets it for one load
+(a saved session of the other setting is then deleted, as with
+`?net=0`). Until the user sets the switch it follows the saved session,
+so a session saved under another default resumes (and keeps that
+setting while it is saved again); Apply in Settings stores the box as
+shown unless it shows the default unchanged. Off means neither option is passed and the guest has no node. As on
+unkernel.dev (`glBlocker()`), a page whose thread has no
+`OffscreenCanvas` or `WebGL2RenderingContext` cannot have it: the box is
+unticked and disabled with the reason as its tooltip, as the Vulkan box
+is without `navigator.gpu`, and the saved choice is kept
+(`session.ts` `gpuBlocker()`, `gpuOn()`). The renderer is built by `scripts/mkvirgl.sh`
 and ships in a directory named by its hash (`gl-<hash>/`, named in
 build.json with the unkernel commit it was built from). A lost WebGL
 context ends the GL programs that used it; the next one loads a new
@@ -1835,9 +1846,16 @@ and the page does not work around it (no `GSK_RENDERER=cairo`). So:
 - a machine that never used GL, or whose GL programs have all exited,
   saves as before; a snapshot resumes only on a machine with the same GPU
   setting (a saved session records it; one of the other setting is
-  deleted, as for memory and the network), so the instant boot artifact,
-  made without the GPU, is used only with the setting off, and a first
-  load with it on boots cold;
+  deleted, as for memory and the network). The instant boot artifact is
+  made with the default machine, GPU acceleration on (`mkinstant.ts`
+  boots it under Node with kwgpu's 3D side and a renderer that cannot
+  load; it fails if the boot asks for one), so a default first load
+  starts from it and fetches the renderer only at its first GL use; a
+  first load with the setting off boots cold (`instant.ts`
+  `instantFits()`), as does one whose browser gives no WebGL2 context
+  (the page probes as the SDK does at a cold boot, whose device then has
+  no 3D side). One artifact is shipped: a second, for the setting
+  off, would double the deploy's instant download for a minority choice;
 - **any open GL client blocks saving**, and GTK 4 draws with GL by
   default, so every GTK 4 window does. Pause and the closing question say
   "close the GL apps first" in place of offering the save; the hidden-tab

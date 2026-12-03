@@ -4,10 +4,13 @@
 // The page's saved-session decisions without a browser: the record's
 // contents (web/src/session.ts), whether a load resumes, boots cold or
 // deletes it, and Suspend when the tab is hidden, Pause and the question
-// on closing (web/src/autosuspend.ts) with fake timers. Run by scripts/test-session.sh before the browser test.
+// on closing (web/src/autosuspend.ts) with fake timers; GPU acceleration's
+// default and when the shipped snapshot fits this load (web/src/instant.ts).
+// Run by scripts/test-session.sh before the browser test.
 //   node tests/session-logic.ts   -> "session-logic: PASS"
 import assert from "node:assert/strict";
-import { checkMeta, resumePlan, savedTerminals, ScreenTail, sessionMeta } from "../web/src/session.ts";
+import { checkMeta, GPU_DEFAULT, gpuBlocker, gpuOn, resumePlan, savedTerminals, ScreenTail, sessionMeta } from "../web/src/session.ts";
+import { instantFits, instantManifest, type InstantManifest } from "../web/src/instant.ts";
 import { AutoSuspend, AUTO_SUSPEND_DELAY_S, AUTO_SUSPEND_HOLD_MS, AUTO_SUSPEND_SAVE_FAILURES, AUTO_SUSPEND_TRIES, autoSuspendBlocker, autoSuspendChoice,
     autoSuspendDelay, LEAVE_OFFER_MS, LEAVE_STAYED_MS, Pause, SuspendSaveError, wantLeavePrompt, type SuspendFacts } from "../web/src/autosuspend.ts";
 import type { KernelSnapshot } from "../unkernel/js/core/snapshot.ts";
@@ -43,6 +46,55 @@ await check("record shape", () => {
 	    { ...m, net: undefined }, { ...m, gpu: "yes" }, { ...m, shown: 10 }, { ...m, shown: 1.5 }, { ...m, bytes: Infinity },
 	    { ...m, screen: "x".repeat(65537) }])
 		assert.equal(checkMeta(bad), null, JSON.stringify(bad));
+});
+
+await check("GPU acceleration default", () => {
+	// On by default, as unkernel.dev's guest GL; ?gpu=0 or ?gpu=1 for one load.
+	assert.equal(GPU_DEFAULT, true);
+	assert.equal(gpuOn(GPU_DEFAULT, null, null), true);
+	assert.equal(gpuOn(true, "0", null), false);
+	assert.equal(gpuOn(false, "1", null), true);
+	assert.equal(gpuOn(false, null, null), false);
+	assert.equal(gpuOn(true, "yes", null), true);
+	// No WebGL2 on the page's thread: off, whatever was asked, with the reason.
+	const fn = () => {};
+	assert.equal(gpuBlocker({ OffscreenCanvas: fn, WebGL2RenderingContext: fn }), null);
+	assert.match(gpuBlocker({ OffscreenCanvas: fn }) ?? "", /no WebGL2/);
+	assert.match(gpuBlocker({ WebGL2RenderingContext: fn }) ?? "", /no WebGL2/);
+	assert.match(gpuBlocker({ OffscreenCanvas: 1, WebGL2RenderingContext: 1 }) ?? "", /no WebGL2/);
+	assert.equal(gpuOn(true, null, "no WebGL2"), false);
+	assert.equal(gpuOn(true, "1", "no WebGL2"), false);
+	// A switch the user never set (null) follows the saved session, so a
+	// record saved under another default still resumes; else the default.
+	const old = sessionMeta(snap, 1, { net: true, gpu: false, screen: "", terminals: [], shown: 0 });
+	const here = (gpu: boolean) => ({ owned: true, memoryMiB: 1024, net: true, gpu });
+	assert.equal(gpuOn(null, null, null), GPU_DEFAULT);
+	assert.equal(gpuOn(null, null, null, old.gpu), false);
+	assert.equal(resumePlan(old, here(gpuOn(null, null, null, old.gpu))).resume, true);
+	assert.equal(gpuOn(null, null, null, true), true);
+	// A switch the user set, or the URL, wins over the record (which is then deleted).
+	assert.equal(gpuOn(true, null, null, false), true);
+	assert.equal(gpuOn(false, null, null, true), false);
+	assert.equal(gpuOn(null, "1", null, false), true);
+	assert.equal(gpuOn(null, null, "no WebGL2", true), false);
+});
+
+await check("instant snapshot fits", () => {
+	const f = { file: "instant-0123456789abcdef.snap.gz", sha256: "a".repeat(64), bytes: 10 };
+	const m = { kernel: "k", root: "r", memoryMiB: 1024, net: true, gpu: true, dataDiskSize: 8 * 2 ** 30, snapshot: f, template: f, screen: "" };
+	assert.equal(instantManifest({ instant: m })?.gpu, true);
+	// A manifest that does not say was made without the GPU.
+	assert.equal(instantManifest({ instant: { ...m, gpu: undefined } as unknown as InstantManifest })?.gpu, false);
+	assert.equal(instantManifest({ instant: { ...m, gpu: "yes" } as unknown as InstantManifest }), null);
+	// The default machine (GPU on) starts from the default snapshot.
+	const here = { memoryMiB: 1024, net: true, gpu: gpuOn(GPU_DEFAULT, null, null), dataDiskSize: 8 * 2 ** 30 };
+	assert.equal(instantFits(instantManifest({ instant: m })!, here), true);
+	// Any other machine boots cold: a snapshot restores only onto its own devices.
+	assert.equal(instantFits(m, { ...here, gpu: false }), false);
+	assert.equal(instantFits({ ...m, gpu: false }, here), false);
+	assert.equal(instantFits(m, { ...here, net: false }), false);
+	assert.equal(instantFits(m, { ...here, memoryMiB: 2048 }), false);
+	assert.equal(instantFits(m, { ...here, dataDiskSize: 4 * 2 ** 30 }), false);
 });
 
 await check("resume plan", () => {

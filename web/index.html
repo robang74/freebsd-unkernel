@@ -191,10 +191,10 @@
 		with HTTP range requests as the kernel reads it.</p>
 		<p>Your changes go to a second disk, kept in the browser's private file
 		system (OPFS). On first boot <code>rc.d/kwdata</code> formats it and
-		mounts it on <code>/data</code>; <code>/usr/local</code>,
-		<code>/root</code>, <code>/home</code> and <code>/var</code> live there
-		(nullfs), and <code>/etc</code> is a union of the image's files and the
-		ones you changed (unionfs). They survive reloads; <b>Reset the data
+		mounts it on <code>/data</code>; <code>/root</code> and
+		<code>/home</code> live there (nullfs), and <code>/etc</code>,
+		<code>/usr/local</code> and <code>/var</code> are unions of the image's
+		files and the ones you changed (unionfs). They survive reloads; <b>Reset the data
 		disk</b> (in the menu) erases them. One browser tab at a time owns the
 		disk.</p>
 	</section>

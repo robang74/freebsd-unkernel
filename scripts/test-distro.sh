@@ -9,23 +9,48 @@
 # (kwnet: DHCP, then TCP to the gateway 10.0.2.2), check the console's
 # SDL audio driver (dummy: the guest has no sound device) and
 # rc.d/kwlibdrm's reminder (with a stand-in pkg-static), and power off.
+# Then the writable layer (rc.d/kwdata) on a data disk, a copy of OLD, made
+# by an image from before /usr/local and /var were unions (nullfs; pkg and
+# /root/keep-old on it; the one in use was made with the image of commit
+# e71699d): boot 1 sees its files and package through the
+# unions and adds a package (indexinfo, served with pkg from
+# pkgcache/repo.tar by the host), boot 2 sees it kept, and two image
+# changes (the recorded id and package list edited on the disk) check that
+# a changed database is kept with a note (boot 3, console and motd) and an
+# unchanged one is dropped for the image's (boot 4).
 # Passes if every expected line appears, rc reports no failures and the
 # kernel exits through power-off.
 #   scripts/test-distro.sh       (uses the last kernel built by kbuild.sh)
+#   scripts/test-distro.sh --old-disk IMAGE
+#                                (makes OLD with IMAGE, a nullfs-layout one)
 # Environment: KB_NAME as for kbuild.sh/kboot.sh.
 set -eu
 TOP=$(cd "$(dirname "$0")/.." && pwd)
 W=/Volumes/Optaine/fbsd-unkernel
 IMG=${FBSD_ROOT:-$W/distro/minimal.uzip}
 LOG=$W/logs/test-distro-${KB_NAME:-main}.log
+OLD=$W/test-distro-old-layout.img
+DATA=$W/test-distro-data.img
+REPO=$W/pkgcache/repo.tar
 mkdir -p "$W/logs"
+if [ "${1:-}" = --old-disk ]; then
+	IMG=$2
+	rm -f "$OLD"
+fi
 [ -f "$IMG" ] || { echo "no $IMG: run scripts/mkdistro.sh" >&2; exit 1; }
+[ -f "$OLD" ] || [ "${1:-}" = --old-disk ] ||
+    { echo "no $OLD: make it with --old-disk and an image from before the unions" >&2; exit 1; }
+[ -f "$REPO" ] || { echo "no $REPO: run scripts/mkpkgcache.sh" >&2; exit 1; }
 : > "$LOG"
 
 # A random file served on the host's loopback, for the guest to fetch.
 SRV=$(mktemp -d "$W/test-distro.XXXXXX")
 dd if=/dev/urandom of="$SRV/blob" bs=64k count=64 2>/dev/null
 WANT=$(md5 -q "$SRV/blob")
+for p in pkg indexinfo; do
+	f=$(tar -tf "$REPO" | grep -m 1 "/$p-[0-9][^/]*[.]pkg\$")
+	tar -xOf "$REPO" "$f" > "$SRV/$p.pkg"
+done
 PORT=$((20000 + $$ % 20000))
 python3 -m http.server -b 127.0.0.1 -d "$SRV" "$PORT" >/dev/null 2>&1 &
 SRVPID=$!
@@ -33,10 +58,11 @@ sleep 1
 kill -0 $SRVPID 2>/dev/null || { echo "http server on port $PORT failed" >&2; exit 1; }
 trap 'rc=$?; kill $SRVPID 2>/dev/null; wait $SRVPID 2>/dev/null || true; rm -rf "$SRV"; exit $rc' EXIT
 
-# Wait (at most $2 seconds) until the log has a line matching $1.
+# Wait (at most $2 seconds) until the log ($3, else LOG) has a line
+# matching $1.
 await() {
 	i=0
-	while ! grep -aq -- "$1" "$LOG"; do
+	while ! grep -aq -- "$1" "${3:-$LOG}"; do
 		i=$((i + 1))
 		[ $i -le $(($2 * 2)) ] || return 0
 		sleep 0.5
@@ -64,13 +90,55 @@ feed() {
 	await 'kernel exited' 120
 }
 
+# boot N COMMANDS: boot with the data disk, run COMMANDS, power off.
+boot() {
+	log=$W/logs/test-distro-${KB_NAME:-main}-disk$1.log
+	: > "$log"
+	{
+		await 'root@freebsd-unkernel:~ # ' 300 "$log"
+		printf '%s; echo cmds-done\n' "$2"
+		await '^cmds-done' 300 "$log"
+		printf 'shutdown -p now\n'
+		await 'kernel exited' 120 "$log"
+	} | KB_NET=1 timeout 1000 "$TOP/scripts/kboot.sh" --timeout 980 \
+	    --disk "$IMG:ro" --disk "$DATA" \
+	    --append "vfs.root.mountfrom=ufs:/dev/kwblk0.uzip" >> "$log" 2>&1 ||
+	    true
+}
+U="http://10.0.2.2:$PORT"
+PS=/usr/local/sbin/pkg-static
+ST=/data/distros/minimal
+ADD="env ASSUME_ALWAYS_YES=yes IGNORE_OSVERSION=yes $PS add"
+
+if [ "${1:-}" = --old-disk ]; then
+	mkfile -n 1g "$DATA"
+	boot 0 "fetch -qo /tmp/pkg.pkg $U/pkg.pkg && mkdir /tmp/pk && tar -xf /tmp/pkg.pkg -C /tmp/pk && env ASSUME_ALWAYS_YES=yes IGNORE_OSVERSION=yes /tmp/pk$PS add /tmp/pkg.pkg > /dev/null; echo add-rc=\$?; echo old > /root/keep-old; mount | grep -c 'on /usr/local (nullfs' | sed s/^/nullfs=/; ls -d /data/distros 2>&1 | sed 's/^/distros: /'"
+	l=$W/logs/test-distro-${KB_NAME:-main}-disk0.log
+	grep -aq '^add-rc=0' "$l" && grep -aq '^nullfs=1' "$l" &&
+	    grep -aq '^distros: .*No such file' "$l" &&
+	    grep -aq 'kernel exited: .*(code 0)' "$l" ||
+	    { echo "FAIL: making $OLD: $l"; rm -f "$DATA"; exit 1; }
+	mv "$DATA" "$OLD"
+	echo "made $OLD"
+	exit 0
+fi
+
 feed | KB_NET=1 timeout 1000 "$TOP/scripts/kboot.sh" --timeout 980 \
     --disk "$IMG:ro" --append "vfs.root.mountfrom=ufs:/dev/kwblk0.uzip" \
     >> "$LOG" 2>&1 || true
 
+rm -f "$DATA"
+cp "$OLD" "$DATA"
+chmod 644 "$DATA"
+boot 1 "mount | grep unionfs | sed 's/^/mnt: /'; echo keep-old=\$(cat /root/keep-old); echo old-pkg=\$($PS query %n pkg); echo lower=\$(head -n 1 $ST/lower); ls -ld /data | sed 's/^/data: /'; fetch -qo /tmp/i.pkg $U/indexinfo.pkg && $ADD /tmp/i.pkg > /dev/null; echo add-rc=\$?"
+boot 2 "echo kept=\$($PS query %n indexinfo) \$(ls /usr/local/bin/indexinfo); printf 'minimal-old\\npkg-2.9.0\\n' > $ST/lower"
+boot 3 "echo still=\$($PS query %n indexinfo); echo motd-note=\$(grep -c 'pkg upgrade' /var/run/motd); ls /var/db/kwdata.notice 2>&1 | sed 's/^/notice: /'; { echo minimal-old; $PS query %n-%v | sort; } > $ST/lower"
+boot 4 "echo left=\$($PS query %n-%v | wc -l | tr -d ' '); echo history=\$(wc -l < $ST/history | tr -d ' '); echo motd-note=\$(grep -c 'pkg upgrade' /var/run/motd)"
+
 fail=0
 for want in '^uname=FreeBSD 16' '^Welcome to FreeBSD unkernel' '/dev/kwblk0.uzip on / (ufs, local, read-only)' \
-    'tmpfs on /data' '^boot-ok' '^bytes= *[1-9]' "^net-md5=$WANT" \
+    'tmpfs on /data' '/data/usr/local on /usr/local (unionfs' \
+    '/data/var on /var (unionfs' '^boot-ok' '^bytes= *[1-9]' "^net-md5=$WANT" \
     '^libdrm-ours=0' '^libdrm-other: .*pkg install -f -r unkernel libdrm' \
     '^libdrm-motd=1' '^sdl-audio=dummy,dummy' \
     'inet 10.0.2.15' 'All buffers synced' \
@@ -80,12 +148,55 @@ for want in '^uname=FreeBSD 16' '^Welcome to FreeBSD unkernel' '/dev/kwblk0.uzip
 		fail=1
 	fi
 done
-if grep -aq -e 'panic:' -e 'wasm trap' -e 'g_vfs_done' -e 'failed to start' \
-    "$LOG"; then
+# check N PATTERN: boot N's log has a line matching PATTERN.
+check() {
+	if ! grep -aq -- "$2" "$W/logs/test-distro-${KB_NAME:-main}-disk$1.log"; then
+		echo "FAIL: boot $1: missing: $2"
+		fail=1
+	fi
+}
+# refute N PATTERN: boot N's log has no line matching PATTERN.
+refute() {
+	if grep -aq -- "$2" "$W/logs/test-distro-${KB_NAME:-main}-disk$1.log"; then
+		echo "FAIL: boot $1: unexpected: $2"
+		fail=1
+	fi
+}
+check 1 '^mnt: .*/data/usr/local on /usr/local (unionfs'
+check 1 '^mnt: .*/data/var on /var (unionfs'
+check 1 '^mnt: .*/data/etc on /etc (unionfs'
+check 1 '^keep-old=old'
+check 1 '^old-pkg=pkg'
+check 1 '^lower=minimal-[0-9a-f]\{16\}'
+check 1 '^add-rc=0'
+check 1 '^data: drwx------ '
+refute 1 'image updated'
+check 2 '^kept=indexinfo /usr/local/bin/indexinfo'
+check 3 '^minimal image updated: minimal-[0-9a-f]\{16\}'
+check 3 "packages changed .*: pkg upgrade"
+check 3 '^still=indexinfo'
+check 3 '^motd-note=1'
+check 3 '^notice: .*No such file'
+check 4 '^minimal image updated: minimal-[0-9a-f]\{16\}'
+check 4 "kwdata: the minimal image's package database replaces the data disk's"
+check 4 '^left=0'
+check 4 '^history=3'
+check 4 '^motd-note=0'
+for n in 1 2 3 4; do
+	check $n 'kwdata: changes persist on /dev/kwblk1'
+	check $n 'kernel exited: .*(code 0)'
+	for e in 'cannot record the image' 'names no image' 'holds no image id' \
+	    'cannot keep the note' "cannot set pkg's AUTOCLEAN"; do
+		refute $n "kwdata: $e"
+	done
+done
+if cat "$LOG" "$W/logs/test-distro-${KB_NAME:-main}"-disk[1-4].log |
+    grep -aq -e 'panic:' -e 'wasm trap' -e 'g_vfs_done' -e 'failed to start'; then
 	echo "FAIL: errors:"
-	grep -a -e 'panic:' -e 'wasm trap' -e 'g_vfs_done' -e 'failed to start' \
-	    "$LOG" | sort | uniq -c | head
+	cat "$LOG" "$W/logs/test-distro-${KB_NAME:-main}"-disk[1-4].log |
+	    grep -a -e 'panic:' -e 'wasm trap' -e 'g_vfs_done' -e 'failed to start' |
+	    sort | uniq -c | head
 	fail=1
 fi
-[ $fail = 0 ] && echo "PASS ($LOG)" || echo "log: $LOG"
+[ $fail = 0 ] && echo "PASS ($LOG)" || echo "logs: $LOG, $W/logs/test-distro-${KB_NAME:-main}-disk[1-4].log"
 exit $fail

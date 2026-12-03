@@ -89,9 +89,9 @@ UFS with 4 KiB blocks, compressed by mkuzip with zstd. Boot it with
 
 `data.img` is the data disk (`mkfile -n 4g data.img` makes a blank one):
 `kwdata` formats a blank disk (4 KiB blocks) and mounts it on `/data`,
-with `/usr/local`, `/root`, `/home` and `/var` on it (nullfs) and `/etc`
-a union of the image's files and the changed ones (unionfs). Without it
-`/var` is a tmpfs and nothing persists. `KB_NET=1` adds the network, for
+with `/root` and `/home` on it (nullfs) and `/etc`, `/usr/local` and
+`/var` unions of the image's files and the changed ones (unionfs). Without
+it `/var` is a tmpfs and nothing persists. `KB_NET=1` adds the network, for
 `pkg install`; `scripts/test-pkg.sh` installs python3 and checks that it
 persists across a reboot.
 

@@ -224,12 +224,30 @@ FreeBSD has no initramfs, and no erofs or overlayfs. The candidates:
   (sector-aligned bounce reads), which a kwblk disk uses later too.
   Compressed (zstd) archives are supported only on a regular file. `/rescue/rescue` is a static
   FreeBSD/aarch64 binary that provides `sh`, `ls`, `mount` and the rest.
-- **Distro root.** A read-only base image on kwblk (tarfs, or UFS made
-  with `makefs -b 4096`), plus a writable layer. The writable layer is
-  either unionfs over a UFS data disk, or plain mounts: UFS for `/var`,
-  `/usr/local`, `/root` and `/etc`, and tmpfs for `/tmp`. The plain mounts
-  are simpler and avoid unionfs's history of bugs. unkernel's overlay plus
-  data disk plus safe mode (`data-disk.md`) is the model to follow.
+- **Distro root.** A read-only base image on kwblk (UFS made with
+  `makefs -b 4096`, in geom_uzip), plus a writable layer on a UFS data
+  disk (`rc.d/kwdata`), as unkernel's overlay plus data disk
+  (`data-disk.md`): `/etc`, `/usr/local` and `/var` are unionfs (FreeBSD
+  has no overlayfs), the image the lower layer and a directory on the data
+  disk the upper; `/root` and `/home` are nullfs from the data disk, and
+  `/tmp` is tmpfs. Without a usable data disk the same layout is on a
+  tmpfs. Each image keeps its own upper: `minimal`, the default, at
+  `/data/{etc,var,usr/local,root,home}` (where every data disk made before
+  there were other images has it), any other image at
+  `/data/distros/NAME/`. kwdata reads the image's name, id and package
+  list from `/usr/lib/kw-distro`, `kw-image` and `kw-packages` on the
+  read-only root (`scripts/mkdistro.sh` writes them) and records them in
+  `/data/distros/NAME/` (`lower`, `packages`, and a `history` line per id).
+  Root's pkg opens the package database for writing, even to query it,
+  and unionfs copies a file up on an open for writing or a lock, so the
+  database is in the upper from the first boot (`rc.d/kwlibdrm` queries
+  it as root) and would hide a new image's. When the id changes and the
+  image's package list with it, kwdata removes the upper's database if it
+  still lists exactly the old image's packages, so the new image's shows
+  through; otherwise it says, on the console and in the motd, to run
+  `pkg upgrade`. Files that were copied up (edited configuration,
+  `pkg check -s` as root, which copies up every file it checks) keep
+  their contents across image changes, as under unkernel's overlayfs.
   The data disk is UFS without soft updates, and the host stops without
   a shutdown whenever a visitor closes the tab, so the image's
   `sysctl.conf` cuts the syncer's delays (`kern.filedelay`, `dirdelay`,
@@ -2088,6 +2106,70 @@ would have fallen back without a device; `GSK_RENDERER=gl` or the
 setting off are the workarounds (TODO.md).
 
 ---
+
+### 3.15 Desktop image
+
+An optional second root image, `desktop`, boots with the Wayland and X
+stack and Mesa installed, so `foot`, `xeyes` and GL/Vulkan programs run
+without the minutes-long `pkg install` the motd gives and without its
+~2.6 GB on the data disk. `minimal` stays the default and keeps the
+instant boot. The model is unkernel's Linux page, which offers two images
+(Alpine, Debian) under one overlay root; the design deviates only where
+FreeBSD forces it.
+
+- **Choice on the page.** As unkernel: `?distro=minimal|desktop` and a
+  Distro pair of radios in Settings (`#opt-distro-<name>`), saved with the
+  other settings and applied at the next boot; an unknown name boots
+  `minimal` with a warning line. The note under the radio says the image
+  is fetched only as programs are used and its changes are kept apart
+  from Minimal's. A session's root URL is its identity
+  (`web/src/session.ts`), so a session saved on the other image is not
+  resumed. Instant boot stays minimal-only: it applies only to a data disk
+  that does not exist yet, and a visitor who picks Desktop nearly always
+  has one from the default boot.
+- **Layout.** The writable layer of section 3.5: `/etc`, `/usr/local` and
+  `/var` are unions over the image, so the packages baked into
+  `/usr/local` and their database in `/var/db/pkg` show through, and the
+  desktop image's upper is `/data/distros/desktop/`. An image change is
+  handled as section 3.5 says (the database dropped when the user's
+  package list still equals the old image's, else a `pkg upgrade` note).
+  The build installs from repositories named as the guest's are
+  (`FreeBSD-ports`, and `unkernel` for our libdrm), so `pkg upgrade` under
+  CONSERVATIVE_UPGRADE keeps libdrm from ours. The image's
+  `/usr/local/etc/pkg.conf` sets AUTOCLEAN, so kwdata leaves it in the lower.
+- **Packages.** `pkg dejavu foot xwayland-satellite mesa-dri libglvnd
+  vulkan-loader` and our `libdrm`: 131 packages, 2651 MiB installed, of
+  which llvm19 is 1790 MiB (888 MiB static libraries; Mesa needs only
+  `libLLVM.so.19.1`, 111 MiB). FreeBSD's port does not split llvm19 as
+  Debian does; the image ships it whole, since reads are lazy, the
+  database stays truthful and `pkg check -s` clean.
+- **Build.** `scripts/mkpkgcache.sh` pins the package set (the list in
+  `distro/desktop/packages`). `scripts/mkdistro.sh desktop` builds
+  minimal, boots it under Node (as unkernel's `vm-run.ts`) with a blank
+  data disk and the pinned repository as a tarfs disk, runs `pkg install`
+  offline and stops cleanly; on the build host it copies the upper (`etc`
+  minus identity files, `var/db/pkg`, `usr/local`) into the image tree and
+  writes `kw-distro`, `kw-packages` (sorted `pkg query '%n-%v'`) and
+  `kw-image` (`desktop-` and a hash of the tree). Installing in the guest
+  is forced by FreeBSD: `pkg -r` on the amd64 host cannot run the aarch64
+  post-install scripts and triggers (fc-cache, glib schemas, ldconfig
+  hints).
+- *Provisional (spike S2, the first build):* the image is ~2.7 GB of UFS
+  and ~450-550 MB as uzip, and the build takes about 10 minutes. If the
+  uzip is over 1 GB, the build prunes llvm19's static libraries, headers
+  and programs (~250 MB lighter) and accepts `pkg check -s` warnings for
+  llvm19, or Mesa is built without llvm (TODO.md).
+- **Hosting.** The image is over the 100 MB per-file limit of GitHub
+  Pages, so it is a separate object with a content-hashed name
+  (`desktop-<sha16>.uzip`), uploaded only when the hash is new and never
+  deleted by a deploy (a running tab keeps its image), and `build.json`
+  gets a `distros` list (`{ name, url, size, sha256, image }`; minimal's
+  entry is the Pages file). *Provisional:* the store is Vercel Blob,
+  pending a check that it answers range requests as the page's `HttpBase`
+  needs (200/206 with Content-Range, a strong ETag on both, CORS with
+  `Expose-Headers: Content-Range, ETag, Content-Length`,
+  `Cross-Origin-Resource-Policy: cross-origin`); if it does not, a caching
+  proxy that adds them (as unkernel's mirror does) serves it.
 
 ## 4. Phases
 

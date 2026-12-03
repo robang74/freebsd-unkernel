@@ -454,6 +454,18 @@
   reboots), so only listing and tools that copy whiteouts (`tar`, `dump`)
   are affected. Find where `DT_WHT` entries are dropped (the kernel's
   `ufs_readdir` path or kwemu's `getdirentries`).
+- [Low] `distro/etc/rc.d/kwdata` `pkg check -s` as root copies every file
+  it checks into the upper of `/usr/local` (spike S1: 290 files for `-a`
+  on a small image; `cat` and `sha256` of the same files copy nothing),
+  so on the desktop image it fills the data disk with copies of the
+  image's packages and freezes them across image changes. Not identified
+  what pkg does to the files (ktrace is not in the kernel). Say it in the
+  desktop motd, or find the open and ask pkg to make it read-only.
+- [Low] `distro/etc/rc.d/kwdata` the `pkg upgrade` note after an image
+  change reaches the motd only through `/var/db/kwdata.notice`, which
+  rc.d/kwlibdrm appends (so `kwlibdrm_enable=NO` drops it), and is lost if
+  the host stops between kwdata's record and kwlibdrm. Keep the note in
+  `/data/distros/NAME/` until it is in the motd, if users miss it.
 
 ## Graphics (PLAN.md section 3.13)
 

@@ -18,6 +18,10 @@
 # It reads the local package database only: no network, and nothing is
 # reinstalled. It runs on a cold boot only (a resumed session runs no
 # rc); kwlibdrm_enable=NO silences it.
+#
+# It also puts rc.d/kwdata's note of the boot (/var/db/kwdata.notice: the
+# image's packages changed under the data disk's package database) into
+# the motd, which rc.d/motd writes after kwdata, and removes the note.
 
 . /etc/rc.subr
 
@@ -29,8 +33,14 @@ stop_cmd=":"
 
 kwlibdrm_start()
 {
-	local pkg msg
+	local note pkg msg
 
+	note=/var/db/kwdata.notice
+	if [ -f ${note} ]; then
+		[ ! -f /var/run/motd ] ||
+		    { cat ${note}; echo; } >> /var/run/motd
+		rm -f ${note}
+	fi
 	pkg=/usr/local/sbin/pkg-static
 	[ -x ${pkg} ] || return 0
 	${pkg} query %n libdrm > /dev/null 2>&1 || return 0

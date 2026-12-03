@@ -181,6 +181,17 @@ sudo install -s -o root -g wheel -m 444 "$K/libvulkan_kw.so" "$R/usr/lib/kw/"
 sudo mkdir -p "$R/data" "$R/usr/local" "$R/home"
 # dhclient writes resolv.conf through the link, into /var (rc.d/kwdata).
 sudo ln -sf ../var/run/resolv.conf "$R/etc/resolv.conf"
+# The image's name, package list (none: the image's packages are base's,
+# outside pkg's local database) and id, the name and a hash of the tree,
+# for rc.d/kwdata.
+sudo sh -c "echo minimal > $R/usr/lib/kw-distro"
+sudo install -o root -g wheel -m 444 /dev/null "$R/usr/lib/kw-packages"
+M=$(sudo mtree -c -n -k type,mode,uid,gid,flags,link,sha256digest -p "$R")
+[ -n "$M" ]
+ID=minimal-$(echo "$M" | grep -v '^#' | sha256 -q | cut -c 1-16)
+sudo sh -c "echo $ID > $R/usr/lib/kw-image"
+sudo chmod 444 "$R/usr/lib/kw-distro" "$R/usr/lib/kw-image"
+echo "image id: $ID"
 
 cd "$B"
 sudo makefs -t ffs -B little -Z -o version=2,bsize=4096,fsize=4096 \

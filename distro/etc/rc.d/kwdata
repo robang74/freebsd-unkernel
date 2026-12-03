@@ -10,9 +10,29 @@
 # KEYWORD: nojail
 #
 # The writable layer of the unkernel distro image, whose root is read-only.
-# /data is the data disk (kwdata_dev, the second host disk), and /usr/local,
-# /root, /home and /var are directories on it (nullfs); /etc is a union of
-# the image's files and the changed ones, kept in /data/etc (unionfs).
+# /data is the data disk (kwdata_dev, the second host disk).  /etc,
+# /usr/local and /var are unions (unionfs) of the image's files (the lower
+# layer) and the changed ones, kept on the data disk (the upper); /root and
+# /home are directories on it (nullfs).
+#
+# Each image has its own upper: the image named in /usr/lib/kw-distro
+# (scripts/mkdistro.sh writes it) keeps its layer in /data/distros/NAME,
+# except minimal, the default image, whose layer is /data itself
+# ({etc,var,usr/local,root,home}).  /data/distros/NAME also holds kwdata's
+# record of the image the upper was last used with, `lower`: its id
+# (/usr/lib/kw-image) and its package list (/usr/lib/kw-packages: sorted
+# `pkg query '%n-%v'` lines, none when the image has no packages), and
+# `history`, a line per change of id.  /data is root's only (0700): users
+# reach their files through the mounts, never another image's upper or an
+# upper behind its union.
+#
+# When the id changes and the image's package list with it, the package
+# database in the upper (root's pkg opens it for writing, which copies it
+# up, on the first boot already) would hide the new image's: kwdata removes
+# it if it still lists exactly the old image's packages, so the new
+# image's shows through, and otherwise says to run `pkg upgrade` (on the
+# console, and in the motd through /var/db/kwdata.notice and
+# rc.d/kwlibdrm).  Files that were copied up keep their contents.
 #
 # A blank disk (zeros up to the end of the last place a UFS superblock is
 # looked for) gets a new file system with 4 KiB blocks (docs/design-kva.md);
@@ -21,9 +41,10 @@
 # data disk /data is a tmpfs: the same layout, writable, but nothing
 # persists.
 #
-# pkg's configuration lives on the layer (/usr/local/etc): kwdata adds
-# AUTOCLEAN to it unless it is set, so downloaded packages are removed once
-# installed (the cache takes a large share again of what pkg installs).
+# pkg's configuration is /usr/local/etc/pkg.conf: kwdata adds AUTOCLEAN to
+# it (in the upper, a copy of the image's if there is one) unless either
+# layer sets it, so downloaded packages are removed once installed (the
+# cache takes a large share again of what pkg installs).
 
 . /etc/rc.subr
 
@@ -96,36 +117,133 @@ kwdata_disk()
 	kwdata_mount -o rw "${dev}" /data
 }
 
+# The image's name and id, from the read-only root.  Anything but a plain
+# name is minimal (the name is a path component); an unreadable id leaves
+# the record alone.
+kwdata_image()
+{
+	kwdata_name=$(cat /usr/lib/kw-distro 2>/dev/null) || kwdata_name=minimal
+	case ${kwdata_name} in
+	minimal)
+		;;
+	""|-*|*[!a-z0-9-]*)
+		warn "kwdata: /usr/lib/kw-distro names no image; using minimal"
+		kwdata_name=minimal
+		;;
+	esac
+	kwdata_id=$(cat /usr/lib/kw-image 2>/dev/null) || kwdata_id=""
+	case ${kwdata_id} in
+	-*|*[!A-Za-z0-9._-]*)
+		warn "kwdata: /usr/lib/kw-image holds no image id"
+		kwdata_id=""
+		;;
+	esac
+}
+
+# The image's package list changed from the old image's, file $2: remove
+# the package database in upper $1 if it lists exactly the old image's
+# packages, else leave a note (kwdata_note).  The database is read in the
+# upper itself (PKG_DBDIR), before /var is a union, so the union never
+# caches it.
+kwdata_pkgdb()
+{
+	local db have old
+
+	db=$1/var/db/pkg
+	old=$2
+	[ -f "${db}/local.sqlite" ] || return 0
+	if have=$(PKG_DBDIR="${db}" /usr/local/sbin/pkg-static query '%n-%v' \
+	    2>/dev/null) &&
+	    [ "$(echo "${have}" | sort)" = "$(sort "${old}")" ]; then
+		rm -f "${db}"/local.sqlite-* && rm -f "${db}/local.sqlite" ||
+		    return 1
+		echo "kwdata: the ${kwdata_name} image's package database replaces the data disk's"
+	else
+		kwdata_note="The ${kwdata_name} image's packages changed and the data disk keeps its own package database; to update the packages: pkg upgrade"
+		echo "${kwdata_note}"
+	fi
+}
+
+# Record the image in state dir $2 (upper $1) when its id is new, and handle
+# a change from the one recorded.  The record, `lower`, is the id on its
+# first line and the image's package list after it, replaced in one
+# durable rename: a host that stops before it repeats the change on the
+# next boot.
+kwdata_record()
+{
+	local up st was
+
+	up=$1
+	st=$2
+	[ -n "${kwdata_id}" ] || return 0
+	was=$(head -n 1 "${st}/lower" 2>/dev/null) || was=""
+	[ "${was}" != "${kwdata_id}" ] || return 0
+	if [ -n "${was}" ]; then
+		echo "${kwdata_name} image updated: ${kwdata_id}"
+		tail -n +2 "${st}/lower" > "${st}/packages.old" || return 1
+		cmp -s /usr/lib/kw-packages "${st}/packages.old" ||
+		    kwdata_pkgdb "${up}" "${st}/packages.old" || return 1
+	fi
+	{ { echo "${kwdata_id}" && cat /usr/lib/kw-packages; } \
+	    > "${st}/lower.new" &&
+	    fsync "${st}/lower.new" &&
+	    mv -f "${st}/lower.new" "${st}/lower" &&
+	    fsync "${st}" &&
+	    echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) ${kwdata_id}" >> "${st}/history" &&
+	    fsync "${st}/history"; } || return 1
+}
+
 # Put the layer on the mounted /data.
 kwdata_layer()
 {
-	mkdir -p /data/etc /data/var /data/usr/local /data/root /data/home ||
-	    return 1
+	local up st
+
+	st=/data/distros/${kwdata_name}
+	up=${st}
+	[ "${kwdata_name}" != minimal ] || up=/data
+	chmod 0700 /data &&
+	mkdir -p "${up}/etc" "${up}/var" "${up}/usr/local" "${up}/root" \
+	    "${up}/home" "${st}" || return 1
 	# The first use seeds root's home from the image.  The copies are
 	# durable before the marker that says they are there: the kernel has
 	# no soft updates, so a host that stops within the syncer's delay (a
 	# browser tab closed) would leave the marker over files of zeros, and
 	# root without its .profile (and prompt) for good.
-	if [ ! -e /data/root/.kwdata ]; then
-		cp -Rp /root/. /data/root/ &&
+	if [ ! -e "${up}/root/.kwdata" ]; then
+		cp -Rp /root/. "${up}/root/" &&
 		    (cd /root && find . \( -type f -o -type d \) -print0) |
-		    (cd /data/root && xargs -0 fsync) &&
-		    touch /data/root/.kwdata &&
-		    fsync /data/root/.kwdata /data/root || return 1
+		    (cd "${up}/root" && xargs -0 fsync) &&
+		    touch "${up}/root/.kwdata" &&
+		    fsync "${up}/root/.kwdata" "${up}/root" || return 1
 	fi
 	# The pkg package installs a pkg.conf of comments: add AUTOCLEAN
-	# unless the user set it either way (fsynced, as root's home is).
-	if ! grep -qs '^[[:space:]]*AUTOCLEAN' /data/usr/local/etc/pkg.conf; then
-		{ mkdir -p /data/usr/local/etc &&
-		    echo 'AUTOCLEAN = true;' >> /data/usr/local/etc/pkg.conf &&
-		    fsync /data/usr/local/etc/pkg.conf; } ||
+	# unless the user (the upper) or the image (the lower, before the
+	# union) set it either way (fsynced, as root's home is).
+	if ! grep -qs '^[[:space:]]*AUTOCLEAN' "${up}/usr/local/etc/pkg.conf" \
+	    /usr/local/etc/pkg.conf; then
+		{ mkdir -p "${up}/usr/local/etc" &&
+		    { [ -e "${up}/usr/local/etc/pkg.conf" ] ||
+		    [ ! -e /usr/local/etc/pkg.conf ] ||
+		    cp -p /usr/local/etc/pkg.conf "${up}/usr/local/etc/"; } &&
+		    echo 'AUTOCLEAN = true;' >> "${up}/usr/local/etc/pkg.conf" &&
+		    fsync "${up}/usr/local/etc/pkg.conf"; } ||
 		    warn "kwdata: cannot set pkg's AUTOCLEAN"
 	fi
-	kwdata_mount -t nullfs /data/usr/local /usr/local &&
-	kwdata_mount -t nullfs /data/root /root &&
-	kwdata_mount -t nullfs /data/home /home &&
-	kwdata_mount -t nullfs /data/var /var &&
-	kwdata_mount -t unionfs /data/etc /etc
+	kwdata_note=""
+	# The record runs pkg-static from the /usr/local union and edits the
+	# upper of /var directly, before its union.
+	kwdata_mount -t unionfs "${up}/usr/local" /usr/local || return 1
+	kwdata_record "${up}" "${st}" ||
+	    warn "kwdata: cannot record the image in ${st}"
+	kwdata_mount -t nullfs "${up}/root" /root &&
+	kwdata_mount -t nullfs "${up}/home" /home &&
+	kwdata_mount -t unionfs "${up}/var" /var &&
+	kwdata_mount -t unionfs "${up}/etc" /etc || return 1
+	if [ -n "${kwdata_note}" ]; then
+		echo "${kwdata_note}" > /var/db/kwdata.notice ||
+		    warn "kwdata: cannot keep the note for the motd"
+	fi
+	return 0
 }
 
 kwdata_start()
@@ -134,6 +252,7 @@ kwdata_start()
 	then
 		return 0
 	fi
+	kwdata_image
 	if kwdata_disk "${kwdata_dev}" && kwdata_layer; then
 		echo "kwdata: changes persist on ${kwdata_dev}"
 	else

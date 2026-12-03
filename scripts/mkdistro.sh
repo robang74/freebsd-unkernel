@@ -139,11 +139,14 @@ sudo chmod 555 "$R/etc/rc.d/kwdata" "$R/etc/rc.d/kwfirstrun" "$R/etc/rc.d/kwlibd
 sudo install -o root -g wheel -m 555 "$B/wlandr" "$R/usr/libexec/wlandr"
 # The console's login (getty, login(1)) gets what kwtty gives its sessions
 # (account_env()): XDG_RUNTIME_DIR, where rc.d/wlandr puts root's Wayland
-# socket (`$` is the user's name), and DISPLAY (`\c` is a colon).
+# socket (`$` is the user's name), DISPLAY (`\c` is a colon), and SDL's
+# audio driver, dummy (SDL 2's name and SDL 3's): the guest has no sound
+# device, and an SDL program that needs audio with its video exits
+# without one.
 LC=$R/etc/login.conf
 grep -q '^	:setenv=BLOCKSIZE=K:\\$' "$LC"
-sudo sed -i '' 's|^	:setenv=BLOCKSIZE=K:\\$|	:setenv=BLOCKSIZE=K,XDG_RUNTIME_DIR=/var/run/xdg/$,DISPLAY=\\c0:\\|' "$LC"
-grep -q 'XDG_RUNTIME_DIR' "$LC"
+sudo sed -i '' 's|^	:setenv=BLOCKSIZE=K:\\$|	:setenv=BLOCKSIZE=K,XDG_RUNTIME_DIR=/var/run/xdg/$,DISPLAY=\\c0,SDL_AUDIODRIVER=dummy,SDL_AUDIO_DRIVER=dummy:\\|' "$LC"
+grep -q 'SDL_AUDIO_DRIVER=dummy' "$LC"
 sudo cap_mkdb "$LC"
 # pam_xdg's `linger`: the end of the console's last session leaves
 # /var/run/xdg/root while root has processes (the relay always), instead

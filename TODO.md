@@ -127,11 +127,13 @@
 
 ## Distro image (`scripts/mkdistro.sh`)
 
-- [Low] `distro/` no audio device: SDL programs that start audio with
-  video (neverball: "Failure to initialize SDL (dsp: No such audio
-  device)") exit. `SDL_AUDIODRIVER=dummy` should run them silent
-  (untried). Set it in the image's login environment, or give the guest
-  a sound device.
+- [Medium] `scripts/mkdistro.sh`, `guest/kwtty/kwtty.c` (account_env())
+  SDL's audio driver is `dummy` for every login and kwtty session: the
+  guest has no sound device. When kwsnd (PLAN.md phase 4) gives it one,
+  drop `SDL_AUDIODRIVER`/`SDL_AUDIO_DRIVER` from both, or SDL programs
+  stay silent. snd_dummy(4) would cover every audio client (cron, rc.d,
+  `su` without `-`, OpenAL) without the variables; it needs the sound(4)
+  pcm core built for wasm, which kwsnd needs too.
 - [Low] the minimal set includes `/rescue` (18 MB uncompressed, of a
   339 MB root); kwbox covers it.
 

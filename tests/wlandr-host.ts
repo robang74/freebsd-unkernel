@@ -125,6 +125,8 @@ note("console relogin ok");
 // kwtty's sessions (account_env()).
 let r = await sh('echo "$XDG_RUNTIME_DIR,$DISPLAY"');
 if (r.stdout.trim() !== "/var/run/xdg/root,:0") fail(`kwtty's environment: ${show(r)}`);
+r = await sh('echo "$SDL_AUDIODRIVER,$SDL_AUDIO_DRIVER"');
+if (r.stdout.trim() !== "dummy,dummy") fail(`kwtty's SDL audio driver: ${show(r)}`);
 r = await sh('echo "$XDG_RUNTIME_DIR"', { user: "nobody" });
 if (r.stdout.trim() !== "/var/run/xdg/nobody") fail(`kwtty's environment for nobody: ${show(r)}`);
 note("kwtty env ok");

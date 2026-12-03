@@ -1237,7 +1237,11 @@ Our machine is one user of it.
   environment it builds for every session and `vm.exec` (`account_env()`),
   and `DISPLAY=:0`; the console's login gets the same from `login.conf`'s
   `setenv` (`$` is the user's name). `WAYLAND_DISPLAY` is left unset:
-  `wayland-0` is libwayland's default.
+  `wayland-0` is libwayland's default. Both also set SDL's audio driver
+  to `dummy` (`SDL_AUDIODRIVER`, SDL 2's name, and `SDL_AUDIO_DRIVER`,
+  SDL 3's): the guest has no sound device, and an SDL program that opens
+  audio with its video exits without one; with it the program runs
+  silent.
 - **Who can reach the page.** Apps reach the relay only through a socket
   in a 0700 directory, so they are the desktop user's. X's socket,
   `/tmp/.X11-unix/X0`, is in a shared directory and is root's by the

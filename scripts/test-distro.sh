@@ -6,7 +6,8 @@
 # geom_uzip on a read-only kwblk disk) multi-user through rc to the root
 # autologin, read every file on the root (clustered reads through
 # geom_uzip), fetch a file from an HTTP server on the host's loopback
-# (kwnet: DHCP, then TCP to the gateway 10.0.2.2), check
+# (kwnet: DHCP, then TCP to the gateway 10.0.2.2), check the console's
+# SDL audio driver (dummy: the guest has no sound device) and
 # rc.d/kwlibdrm's reminder (with a stand-in pkg-static), and power off.
 # Passes if every expected line appears, rc reports no failures and the
 # kernel exits through power-off.
@@ -55,6 +56,8 @@ feed() {
 	printf 'p=/usr/local/sbin/pkg-static; mkdir -p ${p%%/*}; printf "#!/bin/sh\\necho \\$R\\n" > $p; chmod 755 $p\n'
 	printf 'echo libdrm-ours=$(R=kwgpu-libdrm /etc/rc.d/kwlibdrm start | wc -l | tr -d " ")\n'
 	await '^libdrm-ours=' 20
+	printf 'echo sdl-audio=$SDL_AUDIODRIVER,$SDL_AUDIO_DRIVER\n'
+	await '^sdl-audio=' 20
 	printf 'R=repository /etc/rc.d/kwlibdrm start | sed "s/^/libdrm-other: /"; grep -c "pkg install -f -r unkernel libdrm" /var/run/motd | sed "s/^/libdrm-motd=/"; rm $p\n'
 	await '^libdrm-motd=' 20
 	printf 'shutdown -p now\n'
@@ -69,7 +72,7 @@ fail=0
 for want in '^uname=FreeBSD 16' '^Welcome to FreeBSD unkernel' '/dev/kwblk0.uzip on / (ufs, local, read-only)' \
     'tmpfs on /data' '^boot-ok' '^bytes= *[1-9]' "^net-md5=$WANT" \
     '^libdrm-ours=0' '^libdrm-other: .*pkg install -f -r unkernel libdrm' \
-    '^libdrm-motd=1' \
+    '^libdrm-motd=1' '^sdl-audio=dummy,dummy' \
     'inet 10.0.2.15' 'All buffers synced' \
     'kernel exited: .*(code 0)'; do
 	if ! grep -aq -- "$want" "$LOG"; then

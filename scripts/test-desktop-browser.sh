@@ -15,6 +15,9 @@
 # scripts/mkwarm.sh) unless WARM=0.
 # FOOT_ONLY=1 stops after the foot window (timing runs); RANGES_OUT=FILE
 # writes the image ranges served until then (tests/desktop-browser.mjs).
+# AFTER_FOOT=CMD: after the foot window, time CMD in the guest.
+# DISTRO_OUT: the images' directory, as for mkdistro.sh (default
+# $W/distro).
 # Needs the kernel (scripts/kboot.sh), distro/minimal.uzip and
 # distro/desktop.uzip with their .id files (scripts/mkdistro.sh desktop),
 # and playwright-core in $W/pw.
@@ -29,7 +32,7 @@ BLOB_PORT=${BLOB_PORT:-5298}
 PART_SIZE=${PART_SIZE-67108864}
 PART_SIZE=${PART_SIZE:-0}
 DELAY_MS=${DELAY_MS-150}
-D=$W/distro
+D=${DISTRO_OUT:-$W/distro}
 LOG=$W/logs/test-desktop-browser-$NAME.log
 SHOTS=$W/shots/desktop
 mkdir -p "$W/logs" "$W/shots" "$W/test-desktop"
@@ -70,7 +73,7 @@ JSON
 
 # The page takes an off-site image from FBSD_IMAGE_STORE only: here the
 # second origin, as a deploy's is its Blob store.
-FBSD_DISTROS=$DISTROS FBSD_IMAGE_STORE=http://127.0.0.1:$BLOB_PORT "$TOP/scripts/web.sh" --port "$PORT" --strictPort > "$W/logs/test-desktop-browser-web.log" 2>&1 &
+FBSD_DISTROS=$DISTROS FBSD_ROOT=$D/minimal.uzip FBSD_IMAGE_STORE=http://127.0.0.1:$BLOB_PORT "$TOP/scripts/web.sh" --port "$PORT" --strictPort > "$W/logs/test-desktop-browser-web.log" 2>&1 &
 WEB=$!
 stop() { kill $WEB 2>/dev/null || true; pkill -P $WEB 2>/dev/null || true; }
 trap stop EXIT
@@ -81,7 +84,7 @@ until curl -sf "http://localhost:$PORT/" > /dev/null; do
 	[ $i -lt 60 ] || { echo "FAIL: the page server did not start" >&2; exit 1; }
 	sleep 1
 done
-PW=$PW PART_SIZE=$PART_SIZE DELAY_MS=$DELAY_MS FOOT_ONLY=${FOOT_ONLY:-} RANGES_OUT=${RANGES_OUT:-} timeout 3600 node "$TOP/tests/desktop-browser.mjs" \
+PW=$PW PART_SIZE=$PART_SIZE DELAY_MS=$DELAY_MS FOOT_ONLY=${FOOT_ONLY:-} AFTER_FOOT=${AFTER_FOOT:-} RANGES_OUT=${RANGES_OUT:-} timeout 3600 node "$TOP/tests/desktop-browser.mjs" \
     "http://localhost:$PORT/?net=0" "$SHOTS" "$D/desktop.uzip" "$BLOB_PORT" "$DNAME" >> "$LOG" 2>&1 || true
 
 fail=0
@@ -102,7 +105,7 @@ for want in "$@"; do
 		fail=1
 	fi
 done
-grep -a '^time \|^served \|^request sizes' "$LOG" || true
+grep -a '^time \|^served \|^request sizes\|^after foot' "$LOG" || true
 if [ $fail -ne 0 ]; then
 	grep -a 'FAILED\|Error' "$LOG" | head -8
 	echo "FAIL ($LOG)"

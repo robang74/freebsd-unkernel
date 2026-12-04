@@ -392,6 +392,16 @@
 
 ## Snapshots (PLAN.md section 3.12)
 
+- [High] `unkernel/js/core/gl-gpu.ts` `blocker()` / the guest's
+  virtio-gpu DRM: once a GL client has run and exited, the Desktop
+  session cannot be saved. After `eglinfo -B` (virgl on the page) returns,
+  Suspend is refused with "snapshot: virtio-gpu contexts in flight (a
+  program holds them)", and the 60 s wait for Paused times out
+  (`AFTER_FOOT='eglinfo -B' scripts/test-desktop-browser.sh`, without
+  FOOT_ONLY; it passes without AFTER_FOOT). Either the guest does not
+  destroy the client's context when its file closes, or the host keeps a
+  destroyed context in `#submitted`; find which, and make the test run
+  a GL client before it suspends.
 - [Medium] `sys/sys/kpark.h` each park point repeats its loop's sleep
   channel and lock by hand (`KPARK_MSLEEP(chan, lock, ...)` followed by
   `msleep(chan, lock, ...)`), and nothing checks that the two match: a

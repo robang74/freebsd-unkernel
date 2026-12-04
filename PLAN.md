@@ -2231,6 +2231,19 @@ FreeBSD forces it.
   the guest's boot, install and stream, 189 s on the build host (the stream's
   transfer, the extraction, the tree's hash, makefs, mkuzip and the
   image's transfer back).
+  Larger clusters make a smaller image but buy Desktop no time, so it
+  keeps 64 KiB (Minimal's instant boot restores a snapshot and reads
+  little of its image). Measured 2026-12-03 as the warm set below (local server,
+  `test-desktop-browser.sh FOOT_ONLY=1`, each image with its own warm
+  set, mean of two runs), with `AFTER_FOOT='eglinfo -B'` for reads
+  beyond the warm set (Mesa and LLVM): 64, 128 and 256 KiB clusters make
+  a 742, 710 and 676 MiB image and a 49.8, 49.5 and 49.2 MiB warm set;
+  boot to a foot window took 16.9, 17.5 and 17.5 s at 100 ms per request
+  and 17.3, 17.5 and 17.8 s at 150 ms; eglinfo then took 17.7, 18.0 and
+  20.0 s at 100 ms and 23.2, 23.4 and 25.8 s at 150 ms (127, 124 and 138
+  requests, 77, 72 and 76 MiB). A lazy read costs a request per 256 KiB
+  chunk whatever the cluster, so the requests, not the bytes saved, set
+  the time.
 - **Hosting.** The image is over the 100 MB per-file limit of GitHub
   Pages, so it is published elsewhere, in 64 MiB parts named by the whole
   image's hash, the part size and their index

@@ -27,7 +27,9 @@
 //   deploy-pages.sh does; DELAY_MS: the second origin answers each request
 //   that much later, as Blob's edge does; FOOT_ONLY=1: stop after the foot
 //   window, for timing runs; RANGES_OUT=FILE: write the image ranges served
-//   until then, "OFFSET LENGTH" per request in the order asked, to FILE)
+//   until then, "OFFSET LENGTH" per request in the order asked, to FILE;
+//   AFTER_FOOT=CMD: then run CMD in the guest and time it, with the
+//   requests served meanwhile)
 import { createReadStream, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
@@ -119,7 +121,12 @@ await ctx.addInitScript(() => {
 
 const status = () => page.evaluate(() => document.getElementById("status").textContent);
 const waitStatus = (re, timeout = BOOT_MS) =>
-	page.waitForFunction((src) => new RegExp(src).test(document.getElementById("status").textContent), re.source, { timeout });
+	page.waitForFunction((src) => new RegExp(src).test(document.getElementById("status").textContent), re.source, { timeout })
+	    .catch(async (e) => {
+		const now = await page.evaluate(() => `${document.getElementById("status").textContent}; notice: ` +
+		    document.getElementById("notice-text")?.textContent).catch(() => "no page");
+		throw new Error(`no status ${re} (${e.message.split("\n")[0]}): ${now}`);
+	    });
 const klog = () => page.evaluate(() => document.getElementById("klog-view").textContent);
 const guest = (cmd) => page.evaluate(async (cmd) => {
 	const x = await globalThis.fbsd.kernel().exec("sh", ["-c", cmd]);
@@ -177,6 +184,14 @@ try {
 	if (served.bytes > size / 2)
 		throw new Error("the image was not read lazily");
 	ok("lazy reads, no preflight");
+	if (process.env.AFTER_FOOT) {
+		const [g, b] = [served.gets, served.bytes], t1 = Date.now();
+		const r = await guest(process.env.AFTER_FOOT);
+		if (!/^0( |$)/.test(r))
+			throw new Error(`after foot: ${process.env.AFTER_FOOT}: ${r.slice(0, 400)}`);
+		time("after foot", Date.now() - t1);
+		console.log(`after foot served ${served.gets - g} GETs, ${((served.bytes - b) / 1048576).toFixed(1)} MiB`);
+	}
 	if (process.env.FOOT_ONLY)
 		throw new Stop();
 

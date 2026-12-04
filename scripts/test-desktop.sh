@@ -6,8 +6,8 @@
 # (scripts/mkdistro.sh desktop) under Node on a blank data disk, with no
 # network, and check that the image names itself desktop and its layer is
 # at /data/distros/desktop; that pkg lists the baked packages (foot,
-# mesa-dri, our libdrm from the unkernel repository) and `pkg check -d`
-# finds nothing; that rc.d/kwlibdrm stays silent; that libEGL loads Mesa
+# mesa-dri, and FreeBSD's libdrm) and `pkg check -d`
+# finds nothing; that rc.d/kwnotice stays silent; that libEGL loads Mesa
 # (eglinfo; there is no display or GPU under Node); that foot runs; and
 # that a package installs on top (SMALL, default glmark2, from pkgcache/repo.tar on a
 # tarfs disk) into the layer's database. The checks run from a script on a
@@ -46,7 +46,7 @@ $PKG info -e foot && $PKG info -e mesa-dri && echo pkg-info-ok
 echo "libdrm=$($PKG query '%n-%v %At=%Av' libdrm | grep -m 1 ' repository=')"
 out=$($PKG check -d -n -a -q 2>&1) && rc=0 || rc=$?
 echo "pkg-check-rc=$rc lines=$(printf '%s' "$out" | grep -c .)"
-echo "kwlibdrm-lines=$(/etc/rc.d/kwlibdrm start 2>&1 | grep -c .)"
+echo "kwnotice-lines=$(/etc/rc.d/kwnotice start 2>&1 | grep -c .)"
 echo "motd-libdrm=$(grep -c libdrm /var/run/motd)"
 # No display under Node: the platforms without one (surfaceless, device).
 env -u DISPLAY -u WAYLAND_DISPLAY eglinfo -B 2>&1 |
@@ -88,8 +88,8 @@ feed | timeout 3000 "$TOP/scripts/kboot.sh" --timeout 2800 \
 fail=0
 for want in '^distro=desktop' \
     '^usrlocal: .*/data/distros/desktop/usr/local on /usr/local (unionfs' \
-    '^pkg-info-ok' '^libdrm=libdrm-2.4.134,2 repository=unkernel' \
-    '^pkg-check-rc=0 lines=0' '^kwlibdrm-lines=0' '^motd-libdrm=0' \
+    '^pkg-info-ok' '^libdrm=libdrm-[0-9._]*,1 repository=FreeBSD-ports' \
+    '^pkg-check-rc=0 lines=0' '^kwnotice-lines=0' '^motd-libdrm=0' \
     '^egl: EGL vendor string: Mesa Project' '^foot: foot version: ' \
     '^small-rc=0' '^small-in-layer-ok' '^baked-still-ok' \
     'kernel exited: .*(code 0)'; do
@@ -98,8 +98,8 @@ for want in '^distro=desktop' \
 		fail=1
 	fi
 done
-if grep -aq -e 'panic' -e 'wasm trap' -e 'Failed' -e "libdrm is not unkernel's" "$LOG"; then
-	grep -a -e 'panic' -e 'wasm trap' -e 'Failed' -e "libdrm is not unkernel's" "$LOG" | head -5
+if grep -aq -e 'panic' -e 'wasm trap' -e 'Failed' -e "libdrm is unkernel's" "$LOG"; then
+	grep -a -e 'panic' -e 'wasm trap' -e 'Failed' -e "libdrm is unkernel's" "$LOG" | head -5
 	fail=1
 fi
 if [ $fail -ne 0 ]; then

@@ -5,7 +5,8 @@
 // scripts/test-display.sh: the page with ?gpu=1 boots with kwgpu's render
 // node, so rc.d/wlandr starts the relay with --dmabuf virtgpu; Mesa and
 // glmark2 are installed from the local repository of scripts/mkpkgcache.sh
-// with libdrm from ours (as tests/kwgpu-mesa-browser.mjs does); then
+// and our repository configured as the image has it (as
+// tests/kwgpu-mesa-browser.mjs does); then
 //   * glmark2-es2-wayland's build scene shows in a wland window with a
 //     picture (many colours, not one), every commit names a resource
 //     (the page's gpuCommits) and the link carries only messages (bytes

@@ -1,0 +1,56 @@
+#!/bin/sh
+#
+# SPDX-License-Identifier: BSD-2-Clause
+#
+# Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com>
+#
+# PROVIDE: kwnotice
+# REQUIRE: kwdata motd
+# BEFORE: LOGIN
+# KEYWORD: nojail
+#
+# The boot's notices, on the console and in the motd (rc.d/motd writes
+# /var/run/motd after kwdata, so they are appended here):
+#
+#  - rc.d/kwdata's note of the boot (/var/db/kwdata.notice: the image's
+#    packages changed under the data disk's package database), which is
+#    then removed;
+#  - while the installed libdrm is unkernel's former build (annotated
+#    kwgpu-libdrm), how to go back to FreeBSD's. It is one port epoch above
+#    FreeBSD's, so `pkg upgrade` never replaces it, and FreeBSD's libdrm
+#    works with the GPU's render node as it is. Only the local package
+#    database is read: no network, and nothing is reinstalled.
+#
+# It runs on a cold boot only (a resumed session runs no rc);
+# kwnotice_enable=NO silences it.
+
+. /etc/rc.subr
+
+name="kwnotice"
+desc="Put the boot's notices on the console and in the motd"
+rcvar="kwnotice_enable"
+start_cmd="kwnotice_start"
+stop_cmd=":"
+
+kwnotice_start()
+{
+	local note pkg msg
+
+	note=/var/db/kwdata.notice
+	if [ -f ${note} ]; then
+		[ ! -f /var/run/motd ] ||
+		    { cat ${note}; echo; } >> /var/run/motd
+		rm -f ${note}
+	fi
+	pkg=/usr/local/sbin/pkg-static
+	[ -x ${pkg} ] || return 0
+	${pkg} query %At libdrm 2>/dev/null | grep -qx kwgpu-libdrm ||
+	    return 0
+	msg="libdrm is unkernel's former build, which pkg upgrade keeps; to go back to FreeBSD's: pkg install -f -r FreeBSD-ports libdrm"
+	echo "${msg}"
+	[ ! -f /var/run/motd ] || printf '%s\n\n' "${msg}" >> /var/run/motd
+}
+
+load_rc_config $name
+: ${kwnotice_enable:="YES"}
+run_rc_command "$1"

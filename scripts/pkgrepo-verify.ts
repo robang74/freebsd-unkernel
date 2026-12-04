@@ -6,10 +6,10 @@
 // the two catalog archives pkg reads (data.pkg, packagesite.pkg) and the
 // packages they list; each archive's signature verifies with PUBKEY, the
 // image's key (pkg's "pubkey" scheme: RSA with SHA-256 over the SHA-256, in
-// hex, of the archive's catalog file); both catalogs list libdrm and
-// xwayland-satellite alone, annotated kwgpu-libdrm (scripts/mklibdrm.sh)
-// and kw-xwayland-satellite (scripts/mksatellite.sh), each at a path
-// under All/Hashed/ that is the package file, of the listed size. A
+// hex, of the archive's catalog file); both catalogs list
+// xwayland-satellite alone, annotated kw-xwayland-satellite
+// (scripts/mksatellite.sh), at a path under All/Hashed/ that is the
+// package file, of the listed size. A
 // package's checksum is pkg's own encoding: mkpkgrepo.sh has the build
 // host's pkg fetch it, and a guest's pkg checks it.
 //   node scripts/pkgrepo-verify.ts DIR PUBKEY   -> exit 1 naming the failure
@@ -71,7 +71,7 @@ function catalog(archive: string, name: string): string {
 
 type Pkg = { name?: unknown; repopath?: unknown; pkgsize?: unknown; annotations?: Record<string, unknown> };
 // The packages the catalogs list, and each one's annotation.
-const ours = new Map([["libdrm", "kwgpu-libdrm"], ["xwayland-satellite", "kw-xwayland-satellite"]]);
+const ours = new Map([["xwayland-satellite", "kw-xwayland-satellite"]]);
 function each(list: Pkg[], what: string): Map<string, Pkg> {
 	const names = list.map((p) => String(p.name));
 	if (names.length !== ours.size || names.some((n) => !ours.has(n)) || new Set(names).size !== names.length)

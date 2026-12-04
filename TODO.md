@@ -607,8 +607,8 @@
   desktop motd, or find the open and ask pkg to make it read-only.
 - [Low] `distro/etc/rc.d/kwdata` the `pkg upgrade` note after an image
   change reaches the motd only through `/var/db/kwdata.notice`, which
-  rc.d/kwlibdrm appends (so `kwlibdrm_enable=NO` drops it), and is lost if
-  the host stops between kwdata's record and kwlibdrm. Keep the note in
+  rc.d/kwnotice appends (so `kwnotice_enable=NO` drops it), and is lost if
+  the host stops between kwdata's record and kwnotice. Keep the note in
   `/data/distros/NAME/` until it is in the motd, if users miss it.
 
 ## Graphics (PLAN.md section 3.13)
@@ -765,44 +765,32 @@
   virglrenderer (tested there with Mesa 25.0), and that the package's
   vtest winsys works is read from Mesa's `meson.build`, not from a run.
   G0 settles both; G1 does not start before it.
-- [Medium] `scripts/mkpkgrepo.sh` (part G2) our libdrm, one port epoch
-  above FreeBSD's, stays pkg's choice when FreeBSD's libdrm moves, but
-  keeps the old release: a Mesa built against a newer libdrm may need
-  symbols ours lacks. When FreeBSD's libdrm moves, run `mkpkgrepo.sh` (it
-  needs mkworld.sh's world and the build host's /usr/ports at the
-  catalog's libdrm version) and deploy. Nothing tells us when that
-  happens, and the failure is worse than with FreeBSD's libdrm winning:
-  Mesa's driver fails to load instead of falling back to llvmpipe. A check
-  in `deploy-pages.sh` or `mkpkgrepo.sh` against pkg.FreeBSD.org's
-  catalog, refusing a repository whose libdrm is older, would. Offer the
-  patch to libdrm upstream and to graphics/libdrm; ours
-  goes when the official package has it (FreeBSD's epoch then has to
-  pass ours, or guests keep ours).
 - [Medium] `scripts/mkpkgrepo.sh` the signing key is in the build host's
   memory while `pkg repo` signs (its stdin; no file, no core dump), so
   root there could take it, and with it sign catalogs every guest trusts
-  above FreeBSD's (and a libdrm signed with it at a higher port epoch
+  above FreeBSD's (and a package signed with it at a higher port epoch
   stays installed after the key is replaced). Sign on the owner's machine instead: an unsigned
   `pkg repo` on the build host, then here RSA over the SHA-256 hex of
   `data` and `packagesite.yaml` and the two tzst archives repacked with
   `signature` (the inverse of `scripts/pkgrepo-verify.ts`'s `catalog()`).
-- [Medium] Packages: retire our patched packages so the guest runs
-  FreeBSD's own, and the repository, its signing key and the epoch
-  games above go with them.
-  - libdrm: stock libdrm assumes every DRM node is on PCI (it reads
-    `hw.dri.N.busid`, then asks `/dev/pci` with `PCIOCGETCONF`). Have
-    `sys/wasm/dev/kwgpu` give the answer a virtio-gpu on a VM would:
-    `hw.dri.0.busid = pci:0000:00:01.0` and a minimal `/dev/pci` that
-    lists one device, vendor 0x1af4 device 0x1050. First confirm in
-    `xf86drm.c` that these are all its FreeBSD path asks. Then drop
-    `distro/patches/libdrm`, `scripts/mklibdrm.sh` and `rc.d/kwlibdrm`.
-  - xwayland-satellite: offer `distro/patches/xwayland-satellite` (the
-    XFixes disconnect mode TERMINATE) upstream. Separately, the root cause
-    is that Suspend refuses while any GPU context exists, even an idle
-    one: a Suspend that saves an idle context and rebuilds it on resume
-    would let Xwayland stay up, cover other long-lived GL programs too,
-    and make the patch unnecessary. Drop `scripts/mksatellite.sh` when
-    either lands.
+- [Medium] Packages: retire our patched xwayland-satellite so the guest
+  runs FreeBSD's own, and the repository, its signing key and the epoch
+  games above go with it. Offer `distro/patches/xwayland-satellite` (the
+  XFixes disconnect mode TERMINATE) upstream. Separately, the root cause
+  is that Suspend refuses while any GPU context exists, even an idle one:
+  a Suspend that saves an idle context and rebuilds it on resume would
+  let Xwayland stay up, cover other long-lived GL programs too, and make
+  the patch unnecessary. Drop `scripts/mksatellite.sh` when either lands.
+- [Low] `distro/etc/rc.d/kwnotice` the notice for our former libdrm
+  (`2.4.134,2`, annotated `kwgpu-libdrm`) stays while guests may have it;
+  nothing tells us when none does. Such a guest misses FreeBSD's libdrm
+  updates, and a later Mesa may need symbols it lacks, until its user
+  switches. Its package, which `scripts/test-kwgpu-mesa.sh` installs to
+  check the switch back, is kept only at
+  `/Volumes/Optaine/fbsd-unkernel/old-libdrm/` (no longer in our
+  repository); move it to the data repository, or drop the clause, the
+  test's former-libdrm part and `test-distro.sh`'s `libdrm-former` check
+  together.
 - [Medium] `scripts/mksatellite.sh` cargo runs the build scripts and
   proc-macros of every crate in xwayland-satellite's `Cargo.lock` (and
   fetches them from crates.io) as the build host's user, who has sudo and
@@ -813,11 +801,10 @@
   vendored crates (`make extract patch` with `WRKDIRPREFIX`, then `cargo
   build --offline`), which would also follow the port's `post-patch` and
   any `CARGO_FEATURES` / `CARGO_ENV` instead of only its `files/patch-*`.
-- [Low] `scripts/mklibdrm.sh`, `scripts/mksatellite.sh` the repacked
-  packages keep the official package's provenance (`built_by`,
-  `port_git_hash`, `ports_top_*` annotations and
-  `share/sbom/pc/*.pc`), which describe FreeBSD's build, not ours: drop
-  them or record our commit, in one repack helper both scripts share.
+- [Low] `scripts/mksatellite.sh` the repacked package keeps the official
+  package's provenance (`built_by`, `port_git_hash`, `ports_top_*`
+  annotations), which describe FreeBSD's build, not ours: drop them or
+  record our commit.
 - [Low] `scripts/pkgrepo-verify.ts` does not check the package against the
   catalog's `sum` (pkg's own encoding; the build host's pkg and the guest's
   do), ignores pax long names, and does not require `groups` to be empty.

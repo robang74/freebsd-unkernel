@@ -165,7 +165,7 @@ async function main(): Promise<void> {
 	try {
 		check(m.out().includes("kwgpu0: <VirtIO GPU> on kwvirtio0"), "kwgpu0 attached", "not in the boot log");
 		check((await sh(m.vm, "tar xf /dev/kwblk1 -C /tmp && echo untar-ok")) === "untar-ok", "kwgputest unpacked", "tar failed");
-		const node = await sh(m.vm, "ls -l /dev/dri/renderD128 2>&1");
+		const node = await sh(m.vm, "ls -lL /dev/dri/renderD128 2>&1");
 		check(/^crw-rw----\s+\d+\s+root\s+video\b/.test(node), "the node is root:video 0660", node);
 		check(host.loads() === 0, "the renderer is not loaded before a program asks", `${host.loads()} loads`);
 

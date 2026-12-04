@@ -13,8 +13,9 @@
 # a new window fills the panel. With the listener off (?wayland=0) there
 # is no tab and the client is refused.
 # The GL case (part G3, tests/display-gl-browser.mjs, ?gpu=1): Mesa and
-# glmark2 from scripts/mkpkgcache.sh's repository and libdrm from ours
-# (scripts/mkpkgrepo.sh) as in test-kwgpu-mesa.sh; glmark2-es2-wayland
+# glmark2 from scripts/mkpkgcache.sh's repository, with ours
+# (scripts/mkpkgrepo.sh) configured, as in test-kwgpu-mesa.sh;
+# glmark2-es2-wayland
 # shows in a window by GPU resource, no pixel over the link, and with the
 # relay restarted without --dmabuf its frames' bytes cross the link. Its
 # frames per second are printed. NOGL=1 skips it.

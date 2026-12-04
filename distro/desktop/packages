@@ -1,7 +1,7 @@
 # The desktop image's packages (PLAN.md section 3.15), one name per line;
 # scripts/mkdistro.sh desktop installs them with their dependencies, and
-# scripts/mkpkgcache.sh fetches them. libdrm and xwayland-satellite are ours
-# (scripts/mkpkgrepo.sh): the unkernel repository's priority takes them
+# scripts/mkpkgcache.sh fetches them. xwayland-satellite is ours
+# (scripts/mkpkgrepo.sh): the unkernel repository's priority takes it
 # over FreeBSD's.
 pkg
 dejavu
@@ -9,7 +9,6 @@ foot
 xwayland-satellite
 mesa-dri
 libglvnd
-libdrm
 vulkan-loader
 mesa-demos
 vulkan-tools

@@ -25,7 +25,7 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSy
 import { dirname, join, sep } from "node:path";
 
 const FIXED = new Set(["build.json", "index.html", "CNAME", ".nojekyll"]);
-// Package files have pkg's characters: libdrm-2.4.134_1,1~2$f8jpjxq7.pkg.
+// Package files have pkg's characters: xwayland-satellite-0.8.3_1,1~2$xnk1amm5.pkg.
 const NAME = /^((assets|gl-[0-9a-f]{16})\/[A-Za-z0-9_][A-Za-z0-9._-]*|[A-Za-z0-9_][A-Za-z0-9._-]*|pkg\/FreeBSD:[0-9]+:[a-z0-9]+\/(All\/Hashed\/)?[A-Za-z0-9_][A-Za-z0-9._,~$+-]*)$/;
 // What a deploy before `shipped` built: the hashed files and vite's assets.
 const HASHED = /^((kernel|minimal|instant)-[0-9a-f]{16}\.[a-z.]+|assets\/.*)$/;

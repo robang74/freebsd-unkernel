@@ -7,19 +7,24 @@
 # ?gpu=1 boots with virtio-gpu on unkernel's renderer (virgl.wasm on
 # SwiftShader's WebGL2), our package repository (scripts/mkpkgrepo.sh,
 # served by the page's server as a deploy serves it) refuses a tampered
-# catalog and package, Mesa is installed from the local repository of
-# scripts/mkpkgcache.sh (FreeBSD's packages) with libdrm from ours through
-# the image's /etc/pkg/unkernel.conf, eglinfo names virgl with no
-# GALLIUM_DRIVER, tests/gl/glread.c passes (and fails expecting another
-# colour), a snapshot while glread holds its context is refused naming
-# virtio-gpu, with the node removed eglinfo names llvmpipe, and a guest
-# with FreeBSD's libdrm switches to ours with pkg install -f -r unkernel.
+# catalog and package, the render node has the PCI identity FreeBSD's
+# libdrm asks for (hw.dri.0.busid, /dev/pci), Mesa and libdrm are
+# installed from the local repository of scripts/mkpkgcache.sh (FreeBSD's
+# packages, unpatched), eglinfo names virgl with no GALLIUM_DRIVER (the
+# surfaceless platform, through EGL's device list), tests/gl/glread.c passes (and fails
+# expecting another colour), a snapshot while glread holds its context is
+# refused naming virtio-gpu, with the node removed eglinfo names llvmpipe,
+# and a guest with our former libdrm is told how to switch back to
+# FreeBSD's, and the switch works.
 # glread is built on the build host against the world's sysroot and the
 # repository's libglvnd. The renderer is scripts/mkvirgl.sh's, in
 # $FBSD_GL (default .../gl-wasm).
 #   scripts/test-kwgpu-mesa.sh   -> PASS or FAIL; log in .../logs/test-kwgpu-mesa-*.log
-# NOREPO=1 turns our repository off in the guest (Mesa gets FreeBSD's
-# libdrm): the must-fail run, in which the virgl checks fail. The kernel
+# OLD_LIBDRM names our former libdrm package (libdrm-2.4.134,2, annotated
+# kwgpu-libdrm) for the switch back, by default the one kept in
+# .../old-libdrm/ (TODO.md); without it FreeBSD's, annotated so, stands in
+# and the downgrade goes unchecked. FBSD_KERNEL naming a kernel without the node's PCI identity
+# is the must-fail run, in which the identity and virgl checks fail. The kernel
 # is built from the tree first (kbuild.sh, which rebuilds only what changed);
 # KB_NOBUILD=1 tests kernel-$KB_NAME.wasm as it is, FBSD_KERNEL another one.
 # Environment: KB_NAME, KB_HOST, KB_SSH_KEY as for kbuild.sh; PW names
@@ -30,9 +35,15 @@ W=/Volumes/Optaine/fbsd-unkernel
 NAME=${KB_NAME:-main}
 PW=${PW:-$W/pw/node_modules/playwright-core}
 PORT=${PORT:-5295}
-LOG=$W/logs/test-kwgpu-mesa-$NAME${NOREPO:+-norepo}.log
+LOG=$W/logs/test-kwgpu-mesa-$NAME.log
 D=$W/test-kwgpu-mesa-$NAME
 REPO=$W/pkgcache/repo.tar
+if [ -z "${OLD_LIBDRM:-}" ]; then
+	for f in "$W"/old-libdrm/libdrm-2.4.134,2*.pkg; do
+		[ ! -f "$f" ] || OLD_LIBDRM=$f
+	done
+fi
+export OLD_LIBDRM=${OLD_LIBDRM:-}
 export FBSD_GL=${FBSD_GL:-$W/gl-wasm}
 mkdir -p "$W/logs" "$W/shots" "$D"
 [ -d "$PW" ] || { echo "no $PW: install playwright-core there" >&2; exit 1; }
@@ -93,21 +104,24 @@ PW=$PW timeout 7200 node "$TOP/tests/kwgpu-mesa-browser.mjs" \
     "$D/glread" "$PKGFILES" >> "$LOG" 2>&1 || true
 
 fail=0
-for want in 'boot ok' 'render node ok' 'a tampered catalog is refused ok' \
-    'a tampered package is refused ok' 'mesa installed ok' 'is ours ok' \
-    'eglinfo names virgl ok' 'glread passes ok' 'glread renders on virgl ok' \
+for want in 'boot ok' 'render node ok' "the node's PCI identity ok" \
+    'a tampered catalog is refused ok' 'a tampered package is refused ok' \
+    'mesa installed ok' "is FreeBSD's ok" 'eglinfo names virgl ok' \
+    'glread passes ok' 'glread renders on virgl ok' \
     'glread expecting 00ff00 fails ok' 'only the native-context probe fails ok' \
     'snapshot refused while glread holds its context ok' \
     'snapshot taken after glread exits ok' \
     'without the node eglinfo names llvmpipe ok' \
-    "install -f -r unkernel switches FreeBSD's libdrm to ours ok" \
+    'rc.d/kwnotice names the switch for our former libdrm ok' \
+    "install -f -r FreeBSD's repository switches back ok" \
+    "rc.d/kwnotice is silent for FreeBSD's ok" \
     'kwgpu-mesa-browser: PASS'; do
 	if ! grep -aqF -- "$want" "$LOG"; then
 		echo "FAIL: missing: $want"
 		fail=1
 	fi
 done
-grep -a '^time \|^eglinfo\|^ioctls\|^held\|^after\|^snapshot while\|^motd\|^console\|^tampered\|^libdrm after\|^our repository' "$LOG" | cut -c1-300 || true
+grep -a '^time \|^identity\|^eglinfo\|^ioctls\|^held\|^after\|^snapshot while\|^motd\|^console\|^tampered\|^libdrm \|^our repository' "$LOG" | cut -c1-300 || true
 if [ $fail -ne 0 ]; then
 	grep -a 'FAILED\|Error' "$LOG" | head -8 | cut -c1-400
 	echo "FAIL ($LOG)"

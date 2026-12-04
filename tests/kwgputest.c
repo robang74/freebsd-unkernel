@@ -3,7 +3,8 @@
  *
  * Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com>
  *
- * kwgpu's render node, /dev/dri/renderD128 (PLAN.md section 3.13, part
+ * kwgpu's render node, /dev/dri/renderD128 (a link to /dev/drm/128;
+ * PLAN.md section 3.13, part
  * G2), driven without Mesa; scripts/test-kwgpu.sh runs it under
  * tests/kwgpu-host.ts, whose renderer keeps each resource's texels so a
  * transfer to the host and back returns what was written.

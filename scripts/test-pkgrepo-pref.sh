@@ -2,12 +2,12 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com>
 #
-# Our packages (scripts/mkpkgrepo.sh's repository: libdrm from
-# scripts/mklibdrm.sh, xwayland-satellite from scripts/mksatellite.sh)
-# must stay pkg's choice after FreeBSD-ports moves to a newer release of
-# them. pkg resolves a dependency by version, not by repository priority:
-# Mesa from FreeBSD-ports that needs libdrm gets the highest version
-# either repository offers. On the build host, with pkg-static and a
+# Our packages (scripts/mkpkgrepo.sh's repository: xwayland-satellite
+# from scripts/mksatellite.sh) must stay pkg's choice after FreeBSD-ports
+# moves to a newer release of them. pkg resolves a dependency by version,
+# not by repository priority: a package from FreeBSD-ports that needs one
+# of them gets the highest version either repository offers. On the
+# build host, with pkg-static and a
 # scratch database (nothing is installed), a stand-in for FreeBSD-ports
 # offers each package one release above the ports tree's (same
 # PORTEPOCH) and a package that depends on it; ours, unchanged, are in a
@@ -29,8 +29,7 @@ SSH="ssh -o BatchMode=yes${KB_SSH_KEY:+ -i $KB_SSH_KEY -o IdentitiesOnly=yes}"
 mkdir -p "$W/logs"
 REPO=${1:-$W/pkgrepo/pkg/$ABI}
 # name, port
-PKGS="libdrm graphics/libdrm
-xwayland-satellite x11/xwayland-satellite"
+PKGS="xwayland-satellite x11/xwayland-satellite"
 PRIO=$(sed -n 's/^ *priority: *\([0-9]*\),*$/\1/p' "$TOP/distro/etc/pkg/unkernel.conf")
 [ -n "$PRIO" ] || { echo "no priority in distro/etc/pkg/unkernel.conf" >&2; exit 1; }
 
@@ -73,7 +72,7 @@ while read -r name port; do
 	ours=$($PS query -F $T/ours/$name.pkg %v)
 	echo "$name: ports tree: $(make -C $PORT -V PKGVERSION); FreeBSD's next: $next; ours: $ours"
 	fake $name "$next" ""
-	# Ours depends on what FreeBSD's does (libdrm's libpciaccess): stand-ins for them.
+	# Ours depends on what FreeBSD's does: stand-ins for them.
 	$PS query -F $T/ours/$name.pkg '%dn %dv' | while read -r n v; do
 		[ -f $T/ports/repo/$n-$v.pkg ] || fake "$n" "$v" ""
 	done

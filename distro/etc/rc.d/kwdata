@@ -32,7 +32,7 @@
 # it if it still lists exactly the old image's packages, so the new
 # image's shows through, and otherwise says to run `pkg upgrade` (on the
 # console, and in the motd through /var/db/kwdata.notice and
-# rc.d/kwlibdrm).  Files that were copied up keep their contents.
+# rc.d/kwnotice).  Files that were copied up keep their contents.
 #
 # A blank disk (zeros up to the end of the last place a UFS superblock is
 # looked for) gets a new file system with 4 KiB blocks (docs/design-kva.md);

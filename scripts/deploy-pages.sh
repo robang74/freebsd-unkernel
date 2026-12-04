@@ -21,7 +21,7 @@
 # Vulkan (another) its translator, which ship in a directory named by
 # their hash (gl-<hash>/virgl.mjs, virgl.wasm and kwvk-naga.wasm, from
 # scripts/mkvirgl.sh; build.json records the unkernel
-# commit it was built from, which must be public), and our libdrm and
+# commit it was built from, which must be public), and our
 # xwayland-satellite, which guests take from our package repository at
 # pkg/FreeBSD:16:aarch64/ (scripts/mkpkgrepo.sh; the image's
 # /etc/pkg/unkernel.conf). The deploy
@@ -53,9 +53,8 @@
 # image from that store only: the build fixes its BLOB_BASE_URL in the page (FBSD_IMAGE_STORE,
 # web/vite.config.ts). The desktop image's packages (GPL ones among them) are
 # FreeBSD's official packages, whose source is the public ports tree and
-# its distfiles; our libdrm's is distro/patches/libdrm and
-# scripts/mklibdrm.sh over the port's distfile, and our
-# xwayland-satellite's (MPL 2.0) distro/patches/xwayland-satellite and
+# its distfiles; our xwayland-satellite's (MPL 2.0)
+# distro/patches/xwayland-satellite and
 # scripts/mksatellite.sh over the port's distfile and the crates its
 # Cargo.lock pins.
 #   DESKTOP=0 scripts/deploy-pages.sh
@@ -171,7 +170,7 @@ PKGPUB=$TOP/distro/usr/share/keys/unkernel/pkg.pub
 [ -n "$PAGES_DOMAIN" ] ||
     die "PAGES_DOMAIN is empty: distro/etc/pkg/unkernel.conf needs the site's own domain"
 grep -qF "url: \"https://$PAGES_DOMAIN/pkg/\${ABI}\"," "$TOP/distro/etc/pkg/unkernel.conf" ||
-    die "distro/etc/pkg/unkernel.conf does not name https://$PAGES_DOMAIN/pkg/: guests would not find our libdrm"
+    die "distro/etc/pkg/unkernel.conf does not name https://$PAGES_DOMAIN/pkg/: guests would not find our packages"
 
 # The store the page takes the desktop image from: its public base URL,
 # read and checked by deploy/blob/env.ts as publish.ts reads it (the token

@@ -8,7 +8,8 @@
 # geom_uzip), fetch a file from an HTTP server on the host's loopback
 # (kwnet: DHCP, then TCP to the gateway 10.0.2.2), check the console's
 # environment (no SDL audio driver named), /dev/dsp and kwsnd in
-# /dev/sndstat (with no host audio), rc.d/kwlibdrm's reminder (with a stand-in pkg-static), and power off.
+# /dev/sndstat (with no host audio), rc.d/kwnotice's libdrm notice (with a
+# stand-in pkg-static), and power off.
 # Then the writable layer (rc.d/kwdata) on a data disk, a copy of OLD, made
 # by an image from before /usr/local and /var were unions (nullfs; pkg and
 # /root/keep-old on it; the one in use was made with the image of commit
@@ -78,17 +79,18 @@ feed() {
 	await '^bytes=' 600
 	printf 'echo net-md5=$(fetch -qo - http://10.0.2.2:%s/blob | md5)\n' "$PORT"
 	await '^net-md5=' 120
-	# rc.d/kwlibdrm, with a stand-in pkg-static (the image has no pkg):
-	# silent for ours (annotated kwgpu-libdrm), a reminder for another.
+	# rc.d/kwnotice, with a stand-in pkg-static (the image has no pkg):
+	# silent for FreeBSD's libdrm, a notice for our former one (annotated
+	# kwgpu-libdrm).
 	printf 'p=/usr/local/sbin/pkg-static; mkdir -p ${p%%/*}; printf "#!/bin/sh\\necho \\$R\\n" > $p; chmod 755 $p\n'
-	printf 'echo libdrm-ours=$(R=kwgpu-libdrm /etc/rc.d/kwlibdrm start | wc -l | tr -d " ")\n'
-	await '^libdrm-ours=' 20
+	printf 'echo libdrm-freebsd=$(R=repository /etc/rc.d/kwnotice start | wc -l | tr -d " ")\n'
+	await '^libdrm-freebsd=' 20
 	printf 'echo sdl-audio=$SDL_AUDIODRIVER,$SDL_AUDIO_DRIVER\n'
 	await '^sdl-audio=' 20
 	# kwsnd: /dev/dsp with or without the host's audio (none here).
 	printf 'echo dsp=$(ls /dev/dsp); grep -c "^pcm0: <kwsnd " /dev/sndstat | sed "s/^/sndstat-kwsnd=/"\n'
 	await '^sndstat-kwsnd=' 20
-	printf 'R=repository /etc/rc.d/kwlibdrm start | sed "s/^/libdrm-other: /"; grep -c "pkg install -f -r unkernel libdrm" /var/run/motd | sed "s/^/libdrm-motd=/"; rm $p\n'
+	printf 'R=kwgpu-libdrm /etc/rc.d/kwnotice start | sed "s/^/libdrm-former: /"; grep -c "pkg install -f -r FreeBSD-ports libdrm" /var/run/motd | sed "s/^/libdrm-motd=/"; rm $p\n'
 	await '^libdrm-motd=' 20
 	printf 'shutdown -p now\n'
 	await 'kernel exited' 120
@@ -148,7 +150,7 @@ fail=0
 for want in '^uname=FreeBSD 16' '^Welcome to FreeBSD unkernel' '/dev/kwblk0.uzip on / (ufs, local, read-only)' \
     'tmpfs on /data' '/data/usr/local on /usr/local (unionfs' \
     '/data/var on /var (unionfs' '^boot-ok' '^bytes= *[1-9]' "^net-md5=$WANT" \
-    '^libdrm-ours=0' '^libdrm-other: .*pkg install -f -r unkernel libdrm' \
+    '^libdrm-freebsd=0' '^libdrm-former: .*pkg install -f -r FreeBSD-ports libdrm' \
     '^libdrm-motd=1' '^sdl-audio=,[[:space:]]*$' '^dsp=/dev/dsp[[:space:]]*$' '^sndstat-kwsnd=1' \
     'inet 10.0.2.15' 'All buffers synced' \
     'kernel exited: .*(code 0)'; do

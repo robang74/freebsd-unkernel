@@ -9,11 +9,11 @@
 # and triggers (fc-cache, glib schemas) are aarch64 programs: the minimal
 # image boots under Node on a blank data disk, with the pinned packages of
 # scripts/mkpkgcache.sh (pkgcache/repo.tar) and our repository
-# (scripts/mkpkgrepo.sh, libdrm and xwayland-satellite) on two read-only
+# (scripts/mkpkgrepo.sh, xwayland-satellite) on two read-only
 # tarfs disks, and runs `pkg install` from them with no network. The
 # repositories have the names the image's /etc/pkg gives them
 # (FreeBSD-ports, unkernel), so the database's records match the guest's
-# configuration and `pkg upgrade` keeps our libdrm and xwayland-satellite.
+# configuration and `pkg upgrade` keeps our xwayland-satellite.
 # Our catalog's signature is checked against the image's key; the
 # FreeBSD-ports one is mkpkgcache.sh's local, unsigned catalog of
 # packages the build host fetched with FreeBSD's signature checked.
@@ -111,15 +111,14 @@ step="check the dependencies"
 out=$(pkg check -d -n -a -q 2>&1) || :
 [ -z "$out" ] || { echo "$out"; exit 1; }
 # Every package recorded from one of the guest's repositories (the
-# repository annotation), libdrm and xwayland-satellite from ours.
+# repository annotation), xwayland-satellite from ours.
 step="check the repositories"
 bad=$(pkg query '%n %At %Av' | awk '$2 == "repository" { r[$1] = $3 }
     END { for (n in r) if (r[n] != "FreeBSD-ports" &&
-        !((n == "libdrm" || n == "xwayland-satellite") && r[n] == "unkernel")) print n }')
+        !(n == "xwayland-satellite" && r[n] == "unkernel")) print n }')
 [ "$(pkg query '%n' | wc -l)" -eq "$(pkg query '%n %At' | awk '$2 == "repository"' | wc -l)" ] ||
     { echo "packages without a repository"; exit 1; }
 [ -z "$bad" ] || { echo "packages from elsewhere: $bad"; exit 1; }
-pkg query %At libdrm | grep -qx kwgpu-libdrm
 pkg query %At xwayland-satellite | grep -qx kw-xwayland-satellite
 grep -q '^[[:space:]]*AUTOCLEAN' /usr/local/etc/pkg.conf
 # The build changes nothing in /etc and /var (the upper, /data, against

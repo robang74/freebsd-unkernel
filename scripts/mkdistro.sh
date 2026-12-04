@@ -71,7 +71,7 @@ fi
 docker exec unkernel-build cat /work/wland-distro/out/bin/wlandr > "$OUT/wlandr"
 rsync -a -e "$SSH" "$OUT/wlandr" "$HOST:fbsd-unkernel/world/wlandr"
 
-# distro/patches holds patches to ports (scripts/mklibdrm.sh) and
+# distro/patches holds patches to ports (scripts/mksatellite.sh) and
 # distro/desktop the desktop image's package list, not files of the image.
 rsync -a --delete --delete-excluded --exclude /patches/ --exclude /desktop/ \
     -e "$SSH" \
@@ -135,7 +135,7 @@ sudo pkg -o ABI=FreeBSD:16:aarch64 -o REPOS_DIR="$P/repos" \
 # The configuration (distro/ in the repository): fstab, rc.conf, ttys,
 # the pkg repositories and our repository's key, rc.d/kwdata, the writable layer, rc.d/kwtty,
 # kwfirstrun (rc.d and /usr/libexec), the instant-boot copy's new identity,
-# rc.d/kwlibdrm, the boot's reminder to switch to our libdrm,
+# rc.d/kwnotice, the boot's notices in the motd,
 # rc.d/wlandr and the program it runs for X clients (/usr/libexec/wlandr-x11,
 # with the Xwayland it runs, /usr/libexec/wlandr-xwayland),
 # download (the page's host command kw-download for each file),
@@ -145,7 +145,7 @@ sudo pkg -o ABI=FreeBSD:16:aarch64 -o REPOS_DIR="$P/repos" \
 	sudo install -d -o root -g wheel -m 755 "$R/$(dirname "$f")"
 	sudo install -o root -g wheel -m 644 "$B/overlay/$f" "$R/$f"
 done
-sudo chmod 555 "$R/etc/rc.d/kwdata" "$R/etc/rc.d/kwfirstrun" "$R/etc/rc.d/kwlibdrm" "$R/etc/rc.d/kwtty" \
+sudo chmod 555 "$R/etc/rc.d/kwdata" "$R/etc/rc.d/kwfirstrun" "$R/etc/rc.d/kwnotice" "$R/etc/rc.d/kwtty" \
     "$R/etc/rc.d/wlandr" "$R/usr/libexec/kwfirstrun" \
     "$R/usr/libexec/wlandr-x11" "$R/usr/libexec/wlandr-xwayland/Xwayland" \
     "$R/usr/bin/download"

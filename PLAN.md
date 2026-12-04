@@ -240,7 +240,7 @@ FreeBSD has no initramfs, and no erofs or overlayfs. The candidates:
   `/data/distros/NAME/` (`lower`, `packages`, and a `history` line per id).
   Root's pkg opens the package database for writing, even to query it,
   and unionfs copies a file up on an open for writing or a lock, so the
-  database is in the upper from the first boot (`rc.d/kwlibdrm` queries
+  database is in the upper from the first boot (`rc.d/kwnotice` queries
   it as root) and would hide a new image's. When the id changes and the
   image's package list with it, kwdata removes the upper's database if it
   still lists exactly the old image's packages, so the new image's shows
@@ -1290,8 +1290,9 @@ Our machine is one user of it.
 - **Who can reach the page.** Root and the members of group video: the
   relay's socket and X's are root:video 0770, and the image's
   `/etc/adduser.conf` (`defaultgroups=video`) puts each user made with
-  adduser(8) in video, which also opens `/dev/dri/renderD128` (root:video
-  0660). Other users (`nobody`, the guest's daemons) are refused at
+  adduser(8) in video, which also opens the render node `/dev/drm/128`
+  (root:video 0660; `/dev/dri/renderD128` links to it). Other users
+  (`nobody`, the guest's daemons) are refused at
   `connect(2)`. The members share the one display: the page shows all
   their windows, and the selection passes between their apps. X keeps
   no client from another: the X clients of root and of every member
@@ -1556,7 +1557,9 @@ virtgpu` needs three of these (below).
 - **`kwgpu`** (`sys/wasm/dev/kwgpu`, 1500 to 2000 lines; the two drivers
   about 40 to 80 kB of wasm, *provisional* until built): a virtio child
   for device type 16 that attaches only when `VIRGL` is negotiated and
-  creates `/dev/dri/renderD128`. Everything it holds hangs from an open
+  creates the render node `/dev/drm/128` with the link
+  `/dev/dri/renderD128`, as drm-kmod names it. Everything it holds hangs
+  from an open
   file or from a buffer:
   - **A buffer** is a `vm_object` (`OBJT_PHYS`) with all its pages
     allocated zeroed and wired at `RESOURCE_CREATE`, a kernel-allocated
@@ -1686,17 +1689,19 @@ The capsets' information is read again at the first `GETPARAM` or
 `GET_CAPS` after a restore. A mapping keeps the object, not the buffer:
 after `GEM_CLOSE` the pages stay mapped and the host no longer has them.
 *Settled (G2b):* `scripts/test-kwgpu-mesa.sh` passes with Mesa 26.2.2
-from the local repository of `scripts/mkpkgcache.sh` (FreeBSD's packages)
-and libdrm from ours (below; the install takes about 310 s on the page). With no
-`GALLIUM_DRIVER`, `eglinfo -B -p surfaceless` names virgl on
+and FreeBSD's libdrm, unpatched, from the local repository of
+`scripts/mkpkgcache.sh` (FreeBSD's packages; the install takes about
+320 s on the page). With no `GALLIUM_DRIVER`, `eglinfo -B -p
+surfaceless` names virgl on
 SwiftShader's WebGL2 (`eglinfo -B` without `-p` also walks platforms the
 image has no server for and ends with no status; it is logged, not
 checked); `tests/gl/glread.c` draws and reads back its colours on virgl and
 fails when told to expect another; with the node removed `eglinfo` names
-llvmpipe. With the official libdrm first in the library path the virgl
-checks fail (the must-fail run). The ioctls glread makes, from truss:
-`VERSION` 10, `GETPARAM` 7, `GET_CAP` 1, `GET_CAPS` 2, `RESOURCE_CREATE`
-2, `MAP` 2, `EXECBUFFER` 3, `TRANSFER_TO_HOST` 1, `TRANSFER_FROM_HOST` 1,
+llvmpipe. On a kernel without the node's PCI identity (below) the
+identity and virgl checks fail and `eglinfo` names llvmpipe (the
+must-fail run). The ioctls glread makes, from truss: `PCIOCGETCONF` 4 on
+`/dev/pci`, and on the node `VERSION` 6, `GETPARAM` 7, `GET_CAP` 1,
+`GET_CAPS` 2, `RESOURCE_CREATE` 2, `MAP` 2, `EXECBUFFER` 3, `TRANSFER_TO_HOST` 1, `TRANSFER_FROM_HOST` 1,
 `WAIT` 2, `GEM_CLOSE` 2. One fails, as it must: the Gallium loader's
 native-context probe asks `GET_CAPS` for capset 6
 (`VIRTGPU_DRM_CAPSET_DRM`) and gets `EINVAL`; virgl's own `GET_CAPS` of
@@ -1720,80 +1725,95 @@ What follows from it:
   ioctls. Ioctl numbers come from libdrm's own `drm.h` and
   `virtgpu_drm.h` (MIT; copied into the driver), encoded by FreeBSD's
   `_IOW`/`_IOWR`, which is what a Mesa built on FreeBSD issues.
-- **libdrm needs one patch.** On FreeBSD `xf86drm.c` reports every DRM
-  node as a PCI device and asks `hw.dri.N.busid` and `/dev/pci` about it,
-  so `drmGetDevice2`, `drmGetDevices2` and `drmGetDeviceFromDevId` fail
-  for our node; EGL's device list and its Wayland platform (which finds
-  the node from the compositor's `dev_t`) go through them. No sysctl of
-  ours can stand in, because there is no PCI bus to ask. The patch reports
-  a node whose bus id is not `pci:` as a platform device. *Decision:* it
-  lives in `distro/patches/libdrm/` (excluded from the image overlay);
-  `scripts/mklibdrm.sh` cross-builds `libdrm.so.2` on the build host from
-  the port's distfile and patches plus ours (clang against the world's
-  sysroot, the ports' flags) and repacks the official aarch64 package
-  with it, one port epoch up and annotated `kwgpu-libdrm`; its dynamic
-  symbols and needed libraries must equal the official one's.
-  `mkpkgcache.sh` puts it in the local repository in place of the
-  official one. It is offered to libdrm upstream and to the port; ours
-  goes when the official package has it. Mesa's surfaceless EGL needs
-  nothing else (G2b). *Decision (owner):* a guest that installs Mesa
-  from pkg.FreeBSD.org gets ours from a small pkg repository of ours
-  served beside the page, holding only our libdrm, which the image
-  configures with a higher priority than FreeBSD's; a guest installing
-  Mesa then takes our libdrm and everything else from FreeBSD's mirrors.
-  pkg resolves a dependency by version, not by repository priority (the
-  priority decides only a named `pkg install`), so ours is one port epoch
-  above FreeBSD's (`2.4.134,1` becomes `2.4.134,2`) and outranks every
-  later FreeBSD release at FreeBSD's epoch; `scripts/test-pkgrepo-pref.sh`,
-  run by `mkpkgrepo.sh`, checks that a dependent package takes ours over a
-  stand-in for FreeBSD's next release. Either way the repository wins for
-  every name its catalog lists, so its catalog lists only our builds
-  (libdrm, and xwayland-satellite below) and is signed with
-  a key of ours whose public half is in the image (pkg checks it as it
-  checks FreeBSD's); the guest trusts it no further than the page that
-  served its kernel. The same repository carries xwayland-satellite with
-  `distro/patches/xwayland-satellite` (the X client path above):
-  `scripts/mksatellite.sh` builds it on the build host with the host's
-  Rust (std for aarch64 built by `-Z build-std`, crates as the port's
-  `Cargo.lock` pins them), links it against the world's sysroot and
-  FreeBSD's aarch64 X libraries, and repacks the official package with
-  it, one port epoch up (`0.8.3_1` becomes `0.8.3_1,1`) and annotated
+- **libdrm finds the node as it finds a virtio-gpu on a VM.** On FreeBSD
+  `xf86drm.c` takes every DRM node for a PCI device, as drm-kmod's are:
+  from the node's devfs name (`drm/N`; drm-kmod links `dri/renderD128` and
+  the like to it) it reads drm-kmod's `hw.dri.M.busid` (`M` is `N` less
+  128 for a render node; `pci:%04x:%02x:%02x.%u`), then asks `/dev/pci`
+  (`PCIOCGETCONF`, one pattern naming that domain, bus, slot and function)
+  for the vendor, device, subsystem and revision ids. `drmGetDevice2`,
+  `drmGetDevices2` and `drmGetDeviceFromDevId` drop a node where any of
+  that fails; EGL's device list and its Wayland platform (which finds the
+  node from the compositor's `dev_t`) go through them, and Mesa's loader
+  picks `virtio_gpu` from 0x1af4:0x1050 (`pci_id_driver_map.h`; without
+  ids it takes the `VERSION` name, the same driver). No sysctl alone can
+  stand in, since libdrm asks `/dev/pci` too, so the driver gives the node
+  the identity QEMU's virtio-gpu-pci has (`sys/wasm/dev/kwgpu/kwgpu_pci.c`):
+  the node is `/dev/drm/128` with the link `/dev/dri/renderD128`,
+  `hw.dri.0.busid` is `pci:0000:00:01.0`, and a `/dev/pci` (root:wheel
+  0644, as pci(4)'s) answers `PCIOCGETCONF` with pci(4)'s semantics for
+  that one device: vendor 0x1af4, device 0x1050, subsystem 0x1af4:0x1100,
+  revision 1, class display/other (0x0380); `pciconf -l` lists it as
+  `kwgpu0@pci0:0:1:0`. Every other ioctl is `ENOTTY`: there is no
+  configuration space, BAR or VPD to read, and libdrm asks for none.
+  (pci(4) refuses a pattern list as long as its device list, so on one
+  device it would refuse libdrm's one pattern; ours takes up to 16.)
+  Venus takes a PCI virtio-gpu with these ids as it took the platform
+  device, and declines the node (no `CONTEXT_INIT`). FreeBSD's libdrm
+  package works unpatched; Mesa's surfaceless EGL needs nothing else
+  (G2b).
+- **Our package repository.** *Decision (owner):* a package we patch
+  comes from a small pkg repository of ours served beside the page, which
+  the image configures with a higher priority than FreeBSD's; a guest
+  takes it from there and everything else from FreeBSD's mirrors. It
+  holds xwayland-satellite with `distro/patches/xwayland-satellite` (the
+  X client path above). pkg resolves a dependency by version, not by
+  repository priority (the priority decides only a named `pkg install`),
+  so ours is one port epoch above FreeBSD's (`0.8.3_1` becomes
+  `0.8.3_1,1`) and outranks every later FreeBSD release at FreeBSD's
+  epoch; `scripts/test-pkgrepo-pref.sh`, run by `mkpkgrepo.sh`, checks
+  that a dependent package takes ours over a stand-in for FreeBSD's next
+  release. Either way the repository wins for every name its catalog
+  lists, so its catalog lists only our builds and is signed with a key of
+  ours whose public half is in the image (pkg checks it as it checks
+  FreeBSD's); the guest trusts it no further than the page that served
+  its kernel. `scripts/mksatellite.sh` builds xwayland-satellite on the
+  build host with the host's Rust (std for aarch64 built by
+  `-Z build-std`, crates as the port's `Cargo.lock` pins them), links it
+  against the world's sysroot and FreeBSD's aarch64 X libraries, and
+  repacks the official package with it, one port epoch up and annotated
   `kw-xwayland-satellite`; its needed libraries are the official one's
   plus `libxcb-xfixes` (the patch's request). *Built:*
-  `scripts/mkpkgrepo.sh` fetches FreeBSD's libdrm and xwayland-satellite
-  on the build host, `mklibdrm.sh` and `mksatellite.sh` rebuild them,
-  and `pkg repo
-  --hash` signs the catalog with our RSA key (the private half on the
-  owner's machine at `PKG_SIGNING_KEY`, default
-  `~/.config/freebsd-unkernel/pkg-signing.key`, mode 0600, outside git;
-  it reaches the build host only as `pkg repo`'s stdin). The public half
-  is `/usr/share/keys/unkernel/pkg.pub` and the entry
-  `/etc/pkg/unkernel.conf` (priority 10, `signature_type: pubkey`, url
-  `https://freebsd.deglitch.com/pkg/${ABI}`), both on the read-only root,
-  so each deploy's image carries the current ones; the guest reaches the
-  site through the relay (port 443 to public addresses). A user turns it
-  off with `unkernel: { enabled: no }` in
+  `scripts/mkpkgrepo.sh` fetches FreeBSD's xwayland-satellite on the
+  build host, `mksatellite.sh` rebuilds it, and `pkg repo --hash` signs
+  the catalog with our RSA key (the private half on the owner's machine
+  at `PKG_SIGNING_KEY`, default `~/.config/freebsd-unkernel/pkg-signing.key`,
+  mode 0600, outside git; it reaches the build host only as `pkg repo`'s
+  stdin). The public half is `/usr/share/keys/unkernel/pkg.pub` and the
+  entry `/etc/pkg/unkernel.conf` (priority 10, `signature_type: pubkey`,
+  url `https://freebsd.deglitch.com/pkg/${ABI}`), both on the read-only
+  root, so each deploy's image carries the current ones; the guest
+  reaches the site through the relay (port 443 to public addresses). A
+  user turns it off with `unkernel: { enabled: no }` in
   `/usr/local/etc/pkg/repos/unkernel.conf`. The build host's pkg reads
   the result through that entry before it is taken, and
   `scripts/pkgrepo-verify.ts` checks it again before `deploy-pages.sh`
   publishes it at `pkg/FreeBSD:16:aarch64/` (both archives' signatures,
-  libdrm alone, ours, the one package file and nothing else); the package's
-  file name carries its hash, so the previous deploy's package stays
-  beside it for one deploy as the other files do. pkg itself refuses a
-  catalog altered after signing (`pkg update` drops the repository and
-  still exits 0) and a package altered at the same size (its checksum).
-  A guest that installed FreeBSD's libdrm before keeps it on `pkg upgrade`
-  and on `pkg install -f libdrm` (CONSERVATIVE_UPGRADE);
-  `pkg install -f -r unkernel libdrm` switches it to ours, as the entry's
-  comment says, and `rc.d/kwlibdrm` prints that command on the console
-  and in the motd at each cold boot while the installed libdrm lacks the
-  `kwgpu-libdrm` annotation (the local package database only: no network,
-  no reinstall; a resumed session runs no rc; `kwlibdrm_enable=NO`
-  silences it). Ours outranks FreeBSD's libdrm also after a guest turns
-  the repository off: `pkg install -f -r FreeBSD-ports libdrm` goes back.
-  When our repository lags FreeBSD's libdrm, a Mesa that needs the newer
-  libdrm's symbols fails to load its driver instead of falling back to
-  llvmpipe (`TODO.md`). All of this is in `scripts/test-kwgpu-mesa.sh`.
+  xwayland-satellite alone, ours, the one package file and nothing else);
+  the package's file name carries its hash, so the previous deploy's
+  package stays beside it for one deploy as the other files do. pkg
+  itself refuses a catalog altered after signing (`pkg update` drops the
+  repository and still exits 0) and a package altered at the same size
+  (its checksum).
+- **Guests with our former libdrm.** Some guests have libdrm from our
+  repository: FreeBSD's rebuilt with a patch that took a node without a
+  `pci:` bus id for a platform device, `2.4.134,2`, one port epoch above
+  FreeBSD's and annotated `kwgpu-libdrm`. Such a guest keeps it, since
+  `pkg upgrade` never takes a lower version.
+  It still works (its patch takes the node's `pci:` bus id for PCI, and
+  then asks what FreeBSD's does), but it never takes FreeBSD's updates,
+  and a later Mesa may need symbols it lacks. `rc.d/kwnotice` says so on
+  the console and in the motd at each cold boot while the installed
+  libdrm carries that annotation, with the way back, `pkg install -f -r
+  FreeBSD-ports libdrm` (the local package database only: no network, no
+  reinstall; a resumed session runs no rc; `kwnotice_enable=NO` silences
+  it). The boot does not reinstall it itself: that needs the network,
+  which an offline boot lacks, FreeBSD's catalog, which takes minutes to
+  read on the page, and pkg's lock, which the user's own pkg may hold. A
+  desktop-image guest whose package list is still the old image's gets
+  the new image's database (FreeBSD's libdrm) through `rc.d/kwdata`; one
+  with packages of its own keeps the old database and gets the notice.
+  All of this is in `scripts/test-kwgpu-mesa.sh`.
 - **Kernel memory is flat (§3.3)**, so a command, its reply and a
   buffer's page list are each one contiguous `malloc(9)` block and one
   descriptor; the 256-entry control queue never needs a long chain.
@@ -2050,7 +2070,7 @@ exit test.
 | W4b | the relay's `--buffers kwshm` on FreeBSD; the page's `handleSource` | `test-display.sh` in both modes | link bytes per frame fall from the frame's size to its messages' |
 | G0 | virpipe, no kernel code: `vtest-bridge` for FreeBSD and its `rc.d` script, `tests/gl/glread.c` (draws known colours offscreen, reads them back), the page built with the renderer | `test-virpipe.sh` (headless Chromium, software WebGL2): with `GALLIUM_DRIVER=virpipe`, `EGL_PLATFORM=surfaceless eglinfo -B` names virgl and `glread` passes; the renderer is requested at that first use | before it no `virgl.wasm` request was made; with the forwarder stopped `eglinfo` does not name virgl; `glread` told to expect another colour fails |
 | G1 | `kwvirtio`; `kwgpu` attach only (features, config, capset info) | `test-kwvirtio.sh`: the boot log has `kwgpu0` on `kwvirtio0` with `VERSION_1` and `VIRGL` negotiated, `num_capsets` 2, capset 1 (version 1, 308 bytes) and 2 (version 2, 1408 bytes); the renderer was not fetched; a save and restore with the device attached passes and the restored kernel reads the config again | with `gpu` and no `gl` `VIRGL` is not offered and `kwgpu` does not attach; without `gpu` there is no `kwvirtio0` |
-| G2 | the render node: buffers, contexts, `mmap`, fences, limits; `tests/kwgputest.c`; the libdrm patch | `test-kwgpu.sh`: surfaceless `eglinfo -B` names virgl with no `GALLIUM_DRIVER`; `glread` passes; `kwgputest` gets the stated errno for each bad handle, offset, box, size and over-limit request; after the last close the host's device has no resource and no context, the wired total is back at its start and a snapshot is accepted | `nobody` cannot open the node; a snapshot taken while `glread` holds its context is refused and names virtio-gpu; with the node removed `eglinfo` names llvmpipe and the name check fails |
+| G2 | the render node: buffers, contexts, `mmap`, fences, limits; `tests/kwgputest.c`; the node's PCI identity (`kwgpu_pci.c`, checked by `test-kwgpu-mesa.sh`) | `test-kwgpu.sh`: surfaceless `eglinfo -B` names virgl with no `GALLIUM_DRIVER`; `glread` passes; `kwgputest` gets the stated errno for each bad handle, offset, box, size and over-limit request; after the last close the host's device has no resource and no context, the wired total is back at its start and a snapshot is accepted | `nobody` cannot open the node; a snapshot taken while `glread` holds its context is refused and names virtio-gpu; with the node removed `eglinfo` names llvmpipe and the name check fails |
 | G3 | dmabuf files and the two PRIME ioctls; the fork's `--dmabuf virtgpu` on FreeBSD; `rc.d/wlandr`; the page's resolver | `test-display.sh`, GL case: a short `glmark2-es2-wayland` scene shows in a wland window with the expected picture; the page counts commits that name a resource, and link bytes per frame are the messages'; frames per second recorded here beside llvmpipe's and virpipe's | without `--dmabuf` the same run sends each frame's bytes over the link; `PRIME_FD_TO_HANDLE` of a memfd is refused; importing one dmabuf twice returns one handle |
 | G4 | the Settings switch, the Pause and closing texts, GTK 4 | `test-session.sh` cases: with `gtk4-demo` open a save is refused and the page says to close the GL apps; after it exits the save is accepted; after the resume a new `gtk4-demo` draws through virgl; a hidden tab with it open retries, gives up and the machine runs on; a machine that ran no GL program saves and never requested the renderer | the same `gtk4-demo` run with `GSK_RENDERER=cairo` (in the test only) is saved while open, so the refusal is the GPU's; with the switch off there is no node |
 
@@ -2089,7 +2109,7 @@ manifest at the loader's default path, `/usr/share/vulkan/icd.d/kw_icd.json`
 `/usr/local` is the writable layer, so the image's copy stays outside
 it). Programs need the loader, `pkg install vulkan-loader` (unkernel's
 Debian guests need `libvulkan1`). A `kwvk` package in our signed
-repository (§3.13, part G, as libdrm is) was the alternative: it costs a
+repository (§3.13, part G, as xwayland-satellite is) was the alternative: it costs a
 package build per ICD change and an install step, and buys nothing while
 the image is rebuilt with each deploy. The owner may still choose it.
 
@@ -2206,12 +2226,13 @@ FreeBSD forces it.
   handled as section 3.5 says (the database dropped when the user's
   package list still equals the old image's, else a `pkg upgrade` note).
   The build installs from repositories named as the guest's are
-  (`FreeBSD-ports`, and `unkernel` for our libdrm), so `pkg upgrade` under
-  CONSERVATIVE_UPGRADE keeps libdrm from ours. The image's
+  (`FreeBSD-ports`, and `unkernel` for our xwayland-satellite), so
+  `pkg upgrade` under CONSERVATIVE_UPGRADE keeps it from ours. The image's
   `/usr/local/etc/pkg.conf` sets AUTOCLEAN, so kwdata leaves it in the lower.
 - **Packages.** `pkg dejavu foot xwayland-satellite mesa-dri libglvnd
-  vulkan-loader mesa-demos vulkan-tools xeyes` and our `libdrm`: 136
-  packages, 2651 MiB installed, of which llvm19 is 1790 MiB (888 MiB
+  vulkan-loader mesa-demos vulkan-tools xeyes` (FreeBSD's libdrm comes
+  with Mesa): 136 packages, 2651 MiB installed, of which llvm19 is 1790
+  MiB (888 MiB
   static libraries; Mesa needs only `libLLVM.so.19.1`, 111 MiB). FreeBSD's
   port does not split llvm19 as Debian does; the image ships it whole,
   since reads are lazy, the database stays truthful and `pkg check -s`
@@ -2341,8 +2362,9 @@ FreeBSD forces it.
   `scripts/test-blob.sh` runs the upload path against the store with a
   small object under `test/`. The image carries FreeBSD's official
   packages, GPL ones among them, whose corresponding source is the public
-  ports tree and its distfiles, and our libdrm, whose source is the
-  port's distfile with `distro/patches/libdrm` (`scripts/mklibdrm.sh`).
+  ports tree and its distfiles, and our xwayland-satellite, whose source
+  is the port's distfile and the crates its `Cargo.lock` pins, with
+  `distro/patches/xwayland-satellite` (`scripts/mksatellite.sh`).
   Blob answers `Range: bytes=N-M` and
   `bytes=N-` with 206 and the right bytes, cross-origin and without a
   preflight (Range is CORS-safelisted; its OPTIONS answers 405, so the

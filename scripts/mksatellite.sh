@@ -13,8 +13,8 @@
 # by cargo as Cargo.lock pins them), linked by clang against the sysroot
 # of the world mkworld.sh built and the X libraries of FreeBSD's packages
 # in DEPS, and replaces the program in the official package, which is
-# repacked one port epoch above it (as scripts/mklibdrm.sh does libdrm)
-# with the annotation kw-xwayland-satellite. Its needed libraries must be
+# repacked one port epoch above it with the annotation
+# kw-xwayland-satellite. Its needed libraries must be
 # the official one's and libxcb-xfixes (the patch's request).
 #   sh mksatellite.sh OFFICIAL.pkg PATCHDIR DEPS OUTDIR
 #       -> OUTDIR/xwayland-satellite-<version>.pkg

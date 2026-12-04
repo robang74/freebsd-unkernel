@@ -7,10 +7,12 @@
 # distro/patches/xwayland-satellite, which sets XFixes' client disconnect
 # mode on satellite's X connection, so that an Xwayland run with
 # -terminate exits once its last X client has gone and takes its GPU
-# context with it (PLAN.md section 3.13, "X clients"). The program is
+# context with it (PLAN.md section 3.13, "X clients"), and has satellite
+# exit cleanly when Xwayland closes its X connection. The program is
 # cross-built from the port's distfile and patches plus ours with the build
-# host's Rust (std built for the target with -Z build-std; crates fetched
-# by cargo as Cargo.lock pins them), linked by clang against the sysroot
+# host's Rust (std built for the target with -Z build-std; crates as
+# Cargo.lock pins them, from the registry cache only: cargo runs --frozen
+# and fetches nothing, TODO.md), linked by clang against the sysroot
 # of the world mkworld.sh built and the X libraries of FreeBSD's packages
 # in DEPS, and replaces the program in the official package, which is
 # repacked one port epoch above it with the annotation
@@ -72,7 +74,7 @@ exec $LLVM/clang --target=${TARGET}16.0 --sysroot=$SR -fuse-ld=lld \
     -fstack-protector-strong -L$B/sysroot/usr/local/lib "\$@"
 EOC
 chmod 755 "$B/cc"
-# The registry cache outlives the work directory: one fetch per crate.
+# The registry cache outlives the work directory; cargo reads it offline.
 # Source paths in the program (panic messages) name no build host
 # directory.
 RUSTFLAGS="--remap-path-prefix=$W/satellite/cargo/registry/src=/cargo \
@@ -88,7 +90,7 @@ PKG_CONFIG_SYSROOT_DIR=$B/sysroot \
 PKG_CONFIG_LIBDIR=$B/sysroot/usr/local/libdata/pkgconfig:$B/sysroot/usr/local/share/pkgconfig \
 LIBCLANG_PATH=/usr/local/llvm23/lib \
 BINDGEN_EXTRA_CLANG_ARGS="--target=${TARGET}16.0 --sysroot=$SR -I$B/sysroot/usr/local/include" \
-    cargo build --manifest-path "$B/src/Cargo.toml" --release --locked \
+    cargo build --manifest-path "$B/src/Cargo.toml" --release --frozen \
     -Z build-std=std,panic_unwind --target $TARGET
 
 # Repack the official package with our program in it.
@@ -101,13 +103,18 @@ $LLVM/llvm-strip -o "$B/pkg/$BIN" "$B/target/$TARGET/release/xwayland-satellite"
 needed "$B/pkg/$BIN" > "$B/needed.ours"
 cmp -s "$B/needed.official" "$B/needed.ours" ||
     { echo "mksatellite: needed libraries differ:" >&2; diff "$B/needed.official" "$B/needed.ours" >&2; exit 1; }
-# One port epoch above the official package (0.8.3_1 -> 0.8.3_1,1), so
-# that no FreeBSD xwayland-satellite of that epoch replaces it
-# (scripts/test-pkgrepo-pref.sh).
+# One port epoch above the official package, so that no FreeBSD
+# xwayland-satellite of that epoch replaces it
+# (scripts/test-pkgrepo-pref.sh), and REV port revisions above it, so
+# that `pkg upgrade` takes a build with changed patches: 0.8.3_1 becomes
+# 0.8.3_2,1. Raise REV when distro/patches/xwayland-satellite changes.
+REV=1
 base=${ver%%,*}
 epoch=0
 case $ver in *,*) epoch=${ver#*,};; esac
-new=$base,$(( epoch + 1 ))
+rev=0
+case $base in *_*) rev=${base##*_}; base=${base%_*};; esac
+new=${base}_$(( rev + REV )),$(( epoch + 1 ))
 sed "s/\"version\":\"$ver\"/\"version\":\"$new\"/; s/\"annotations\":{/&\"kw-xwayland-satellite\":\"distro\/patches\/xwayland-satellite\",/" \
     "$B/pkg/+MANIFEST" > "$B/manifest"
 grep -q "\"version\":\"$new\".*kw-xwayland-satellite" "$B/manifest" ||

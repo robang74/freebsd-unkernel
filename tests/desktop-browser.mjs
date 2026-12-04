@@ -205,6 +205,13 @@ try {
 		    "x && /renderer: virgl/ { n++ } END { print n + 0 }'; " +
 		    "i=0; while pgrep -x Xwayland > /dev/null && [ $i -lt 100 ]; do sleep 0.2; i=$((i + 1)); done; " +
 		    "pgrep -lx Xwayland; sysctl -n dev.kwgpu.0.files", /^0 [1-9]\d*\n0$/);
+	// Satellite follows Xwayland out with status 0 and no panic (its
+	// stderr and the relay's goes to syslog through daemon(8)).
+	await expectGuest("satellite exits", "i=0; while pgrep -x xwayland-satellite > /dev/null && [ $i -lt 50 ]; do " +
+	    "sleep 0.2; i=$((i + 1)); done; pgrep -lx xwayland-satellite; " +
+	    "grep -hE 'xwayland-satellite(\\[[0-9]+\\]: .*panicked| exited \\(code [1-9])' /var/log/messages; echo done",
+	    /^0 done$/);
+	console.log(await guest("grep -h 'xwayland-satellite exited' /var/log/messages"));
 	ok("X11 GL client, Xwayland exits with it");
 	// Synced: a session that does not resume loses what only its memory held.
 	await expectGuest("mark", "pkill -x foot; echo kept-on-desktop > /root/distro-mark && sync && echo synced", /^0 synced$/);

@@ -1270,7 +1270,10 @@ Our machine is one user of it.
   xwayland-satellite (`distro/patches/xwayland-satellite`, built by
   `scripts/mksatellite.sh` into our package repository, part G) sets
   XFixes' client disconnect mode to terminate on it, as mutter does, so
-  that it does not count. FreeBSD's package lacks the patch; with it
+  that it does not count, and exits (status 0) as soon as Xwayland
+  closes its X connection, without waiting for Xwayland's own exit
+  (unpatched, the selection handler that reacquires the XSETTINGS owner
+  panics on the closed connection). FreeBSD's package lacks the patches; with it
   Xwayland stays until the session ends. An idle Xwayland would hold
   glamor's virgl context, whose objects in the host's renderer refuse a
   snapshot; while any X app runs, GL or not, and for those 5 s after
@@ -1760,10 +1763,12 @@ What follows from it:
   holds xwayland-satellite with `distro/patches/xwayland-satellite` (the
   X client path above). pkg resolves a dependency by version, not by
   repository priority (the priority decides only a named `pkg install`),
-  so ours is one port epoch above FreeBSD's (`0.8.3_1` becomes
-  `0.8.3_1,1`) and outranks every later FreeBSD release at FreeBSD's
-  epoch; `scripts/test-pkgrepo-pref.sh`, run by `mkpkgrepo.sh`, checks
-  that a dependent package takes ours over a stand-in for FreeBSD's next
+  so ours is one port epoch above FreeBSD's and outranks every later
+  FreeBSD release at FreeBSD's epoch; its port revision is FreeBSD's
+  plus `REV` in `mksatellite.sh`, raised when our patches change so that
+  `pkg upgrade` takes the new build (`0.8.3_1` becomes `0.8.3_2,1`);
+  `scripts/test-pkgrepo-pref.sh`, run by `mkpkgrepo.sh`, checks that a
+  dependent package takes ours over a stand-in for FreeBSD's next
   release. Either way the repository wins for every name its catalog
   lists, so its catalog lists only our builds and is signed with a key of
   ours whose public half is in the image (pkg checks it as it checks

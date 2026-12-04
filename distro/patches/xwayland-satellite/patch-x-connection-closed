@@ -1,0 +1,68 @@
+--- src/lib.rs.orig
++++ src/lib.rs
+@@ -226,7 +226,13 @@
+     info!("Systemd support disabled.");
+ 
+     loop {
+-        xstate.handle_events(&mut server_state);
++        if !xstate.handle_events(&mut server_state) {
++            // Xwayland is exiting. Satellite does not wait for its exit
++            // status: after a KillClient of this connection Xwayland
++            // stays up.
++            info!("Xwayland closed the X connection");
++            return None;
++        }
+ 
+         display.dispatch_clients(&mut *server_state).unwrap();
+         server_state.run();
+--- src/xstate/mod.rs.orig
++++ src/xstate/mod.rs
+@@ -373,7 +373,9 @@
+             .unwrap();
+     }
+ 
+-    pub fn handle_events(&mut self, server_state: &mut super::RealServerState) {
++    /// Handles the events queued on the X connection. Returns false once
++    /// Xwayland has closed it (an I/O error: Xwayland is exiting).
++    pub fn handle_events(&mut self, server_state: &mut super::RealServerState) -> bool {
+         macro_rules! unwrap_or_skip_bad_window_cont {
+             ($err:expr) => {
+                 unwrap_or_skip_bad_window!($err, continue)
+@@ -381,7 +383,13 @@
+         }
+ 
+         let mut ignored_windows = Vec::new();
+-        while let Some(event) = self.connection.poll_for_event().unwrap() {
++        loop {
++            let event = match self.connection.poll_for_event() {
++                Ok(Some(event)) => event,
++                Ok(None) => return true,
++                Err(xcb::Error::Connection(xcb::ConnError::Connection)) => return false,
++                Err(e) => panic!("X11 error: {e:?}"),
++            };
+             trace!("x11 event: {event:?}");
+ 
+             if self.handle_selection_event(&event, server_state) {
+--- src/xstate/settings.rs.orig
++++ src/xstate/settings.rs
+@@ -12,12 +12,17 @@
+                 time: x::CURRENT_TIME,
+             })
+             .unwrap();
+-        let reply = self
++        let reply = match self
+             .connection
+             .wait_for_reply(self.connection.send_request(&x::GetSelectionOwner {
+                 selection: self.atoms.xsettings,
+-            }))
+-            .unwrap();
++            })) {
++            Ok(reply) => reply,
++            // Xwayland closed the connection (it is exiting, which also
++            // took the window): satellite exits from handle_events.
++            Err(xcb::Error::Connection(xcb::ConnError::Connection)) => return,
++            Err(e) => panic!("GetSelectionOwner: {e:?}"),
++        };
+ 
+         if reply.owner() != self.settings.window {
+             warn!(

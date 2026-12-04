@@ -792,10 +792,13 @@
   test's former-libdrm part and `test-distro.sh`'s `libdrm-former` check
   together.
 - [Medium] `scripts/mksatellite.sh` cargo runs the build scripts and
-  proc-macros of every crate in xwayland-satellite's `Cargo.lock` (and
-  fetches them from crates.io) as the build host's user, who has sudo and
-  later hands `pkg repo` the signing key: a malicious crate at a pinned
-  version could stay on the host and take the key at the next signing.
+  proc-macros of every crate in xwayland-satellite's `Cargo.lock` (from
+  its registry cache, `--frozen`; a satellite whose crates, or a Rust
+  toolchain whose std's crates for `-Z build-std`, are not there yet
+  fails until they are fetched by hand) as the build host's user,
+  who has sudo and later hands `pkg repo` the signing key: a malicious
+  crate at a pinned version could stay on the host and take the key at
+  the next signing.
   Poudriere runs the same code in a jail with no network or root. Build
   in a jail (or as a user without sudo), offline from the port's own
   vendored crates (`make extract patch` with `WRKDIRPREFIX`, then `cargo
@@ -805,6 +808,23 @@
   package's provenance (`built_by`, `port_git_hash`, `ports_top_*`
   annotations), which describe FreeBSD's build, not ours: drop them or
   record our commit.
+- [Medium] `scripts/mksatellite.sh` the package's version changes only
+  when someone raises `REV` with the patches: a rebuild with changed
+  patches, flags, toolchain or dependencies at the same `REV` keeps the
+  version, and guests that have the package never get it (`pkg upgrade`
+  compares versions, not contents). Fix: record a digest of
+  `distro/patches/xwayland-satellite` and `mksatellite.sh` in the
+  `kw-xwayland-satellite` annotation and have `mkpkgrepo.sh` fail when it
+  differs from the published catalog's at the same version.
+- [Low] `distro/patches/xwayland-satellite` satellite exits cleanly when
+  Xwayland closes its X connection only on the `-terminate` path (no X
+  client left: the XSETTINGS reacquire, then `handle_events`). Should
+  Xwayland go while X clients still have windows, the events for them
+  reach handlers whose replies still panic on the closed connection
+  (`UnmapNotify`'s `wait_for_reply().unwrap()`, `unwrap_or_skip_bad_window!`
+  on any error but BadWindow, `RealConnection`'s requests). Fix: have
+  the macro skip on `xcb::Error::Connection` too and drop the plain
+  unwraps on replies in the event path.
 - [Low] `scripts/pkgrepo-verify.ts` does not check the package against the
   catalog's `sum` (pkg's own encoding; the build host's pkg and the guest's
   do), ignores pax long names, and does not require `groups` to be empty.

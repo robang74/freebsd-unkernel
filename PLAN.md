@@ -2404,7 +2404,7 @@ channels off, and through them at 8000 Hz U8 mono (sound, then silence),
 at the guest's pace;
 without host audio `/dev/dsp` still drains on the clock.
 
-### 3.17 Files from the host: Transfers
+### 3.17 Files to and from the host: Transfers
 
 The page puts host files into the guest as unkernel's page does
 (`web/src/drop.ts`, `upload.ts`, `transfers.ts` there): files dropped
@@ -2424,7 +2424,9 @@ bytes are sent; a failed or cancelled upload removes its temporary file
 (on SIGHUP, which Cancel sends), and the files of uploads cut short by the
 machine stopping are removed before a kernel's first upload (no upload
 outlives its kernel: pipe sessions are not detachable). A file system
-without hard links fails the upload. Folders are not copied. A paste is
+without hard links fails the upload. Folders are not copied. Names also
+lose the bidirectional controls (U+061C, U+200E, U+200F, U+202A to U+202E,
+U+2066 to U+2069), so a shown name reads as it is. A paste is
 files only when its text is just their names (macOS adds them); text that
 comes with a picture of itself (a spreadsheet's copy) stays text.
 
@@ -2440,7 +2442,53 @@ cancelled, so the browser never opens a dropped file over the running
 machine. What the guest prints (the path, an error) is shown as text only.
 Unlike unkernel's page, a drop on a terminal does not go to its shell's
 directory (that needs the shell's cwd, which unkernel reads from `/proc`),
-and the panel has no saves to the host or clipboard section (TODO.md).
+and the panel has no clipboard section (TODO.md).
+
+The other way, the guest's `download FILE...` saves each file on the
+computer the page runs on, through a host command, as unkernel's page has
+its `open` and `xdg-open`:
+
+- **Host commands.** unkernel's (`js/core/commands.ts`, `vm.addCommand()`)
+  are used as they are: a guest process that runs NAME is kwcmd, which
+  connects to host port 1020 and relays its arguments, stdio and exit
+  status in kwtty's frames. kwcmd is unkernel's `guest/src/kwcmd.c` ported
+  as kwtty is (`guest/kwcmd/kwcmd.c`, the changes under `__FreeBSD__`);
+  `mkdistro.sh` builds it the same way and installs it as
+  `/usr/bin/kwbox`, the path where the SDK runs `kwbox cmd sync NAME...`
+  as root through kwtty, and the port's kwbox has only that `cmd` tool.
+  Its links are in `/var/run/kw/bin` (FreeBSD has no `/run`, and the root
+  is read-only; sync uses them only as root's own directories), first on
+  the PATH of kwtty's sessions (`kwtty.c`), of
+  logins (the image's `login.conf` default class) and of root's
+  `.profile`, which sets its own. The page adds its commands once user
+  space runs (`web/src/main.ts`): `kw-download`, `open` and `xdg-open`.
+  Port 1020 takes any local user (TODO.md, vsock), so no command does
+  anything without the user's click.
+- **Questions.** What a guest's command asks for waits in one question
+  over the terminals (`web/src/ask.ts`, `#ask`): one at a time in the
+  order asked, the guest's words as text only, gone when its guest process
+  is (Ctrl-C, the kernel stopping), answered by a click only; its buttons
+  wait 600 ms, so a double click does not answer the next one too.
+- **download.** `distro/usr/bin/download` runs `kwbox cmd run kw-download
+  NAME SIZE < FILE` for each readable regular file (NAME its last
+  component; no PATH needed), and exits 1 if any was not saved. The page's
+  `kw-download` (`web/src/download.ts`) takes one file at a time (the
+  others wait with their stdin unread), refuses a SIZE over 256 MiB at
+  once, reads stdin into a Blob a MiB at a time (without SIZE, from a
+  pipe, up to 256 MiB), checks that it got SIZE bytes, then asks "Save
+  this file from the guest (SIZE)?" with NAME on its own line. Save hands the Blob (`application/octet-stream`) to the
+  browser as a download named NAME in that click, and the command exits
+  0; Discard, Cancel in the panel or the guest process ending drop it, and
+  it exits 1 with a line on stderr. NAME is made a plain name as an
+  upload's is (no `/`, control or bidirectional characters, at most 200
+  bytes); the browser sanitizes it further and picks where it goes. The
+  Transfers panel lists it in Now (its bytes, then waiting for Save) and in
+  Recent (saved, discarded, or the error in red).
+- **open.** unkernel's `web/src/open.ts`, without its preview: an http or
+  https URL opens in a new tab (noopener, noreferrer) once the user clicks
+  Open tab; the guest's own address is refused, as this page has no
+  preview of the guest's servers.
+
 The test is `scripts/test-transfers.sh`.
 
 ## 4. Phases

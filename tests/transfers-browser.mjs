@@ -13,8 +13,16 @@
 // are neither followed nor entered; a file larger than the free space of
 // ~/Downloads (a 1 MiB tmpfs) fails with the reason and leaves nothing; the
 // panel lists them, the failure in red.
+// The other way (web/src/download.ts, the guest's `download`): the host
+// commands are linked and first on a login shell's PATH; `download FILE`
+// asks "Save NAME (SIZE)?" and Save gives the browser a download of the
+// file's bytes under its name (exit 0); Discard exits 1 with a line; a
+// non-root user's file saves too; a hostile name from kw-download itself
+// (no size: a pipe) arrives as one plain name; a size over the cap is
+// refused before any byte; the guest's `open` asks before a tab opens.
 //   node tests/transfers-browser.mjs URL SHOTS-PREFIX  (PW: playwright-core's directory)
 import { createHash, randomBytes } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 
 const { chromium } = createRequire(`${process.env.PW}/`)("playwright-core");
@@ -158,6 +166,104 @@ try {
 		fail("panel", `${shown} recent`);
 	else
 		ok("panel");
+	await page.keyboard.press("Escape");
+
+	// Save to host. The host commands are linked once kwtty answers, first
+	// on a login shell's PATH (root's .profile sets its own).
+	await page.waitForFunction(() => globalThis.fbsd.kernel()?.commands.has("kw-download"), null, { timeout: 120_000 });
+	const where = (await sh("sh -lc 'command -v kw-download; command -v open'")).trim();
+	if (where !== "/var/run/kw/bin/kw-download\n/var/run/kw/bin/open")
+		fail("download path", where);
+	else
+		ok("download path");
+
+	// A guest command (as `user`), not waited for: its result, later.
+	const start = (script, user = "root") =>
+		page.evaluate(([s, u]) => globalThis.fbsd.kernel().exec("sh", ["-lc", s], { user: u }), [script, user]);
+	const question = async () => {
+		await page.waitForSelector("#ask:not([hidden])", { timeout: 60_000 });
+		return page.evaluate(() => document.querySelector("#ask p").textContent.trim());
+	};
+	// Save: the browser's download, its name and bytes.
+	async function save() {
+		const [dl] = await Promise.all([page.waitForEvent("download", { timeout: 30_000 }), page.click("#ask-ok")]);
+		return { name: dl.suggestedFilename(), data: await readFile(await dl.path()) };
+	}
+
+	await sh("dd if=/dev/random of=/root/out.bin bs=1k count=300 2>/dev/null");
+	const outSha = await guestSha("/root/out.bin");
+	let run = start("cd /root && download out.bin");
+	let q = await question();
+	let got = await save();
+	let r = await run;
+	if (!/\(300 KB\)\? out\.bin$/.test(q))
+		fail("download", `asked: ${q}`);
+	else if (got.name !== "out.bin" || sha(got.data) !== outSha)
+		fail("download", `saved ${got.name}, ${got.data.length} bytes`);
+	else if (r.exitCode !== 0)
+		fail("download", `exit ${r.exitCode}: ${r.stderr}`);
+	else
+		ok("download");
+
+	run = start("download /root/out.bin");
+	await question();
+	await page.click("#ask-no");
+	r = await run;
+	if (r.exitCode !== 1 || !/discarded/.test(r.stderr))
+		fail("discard", `exit ${r.exitCode}: ${r.stderr}`);
+	else
+		ok("discard");
+
+	await sh("pw useradd -n kwtest -m -s /bin/sh");
+	run = start("cd && printf 'from kwtest\\n' > note.txt && download note.txt", "kwtest");
+	q = await question();
+	got = await save();
+	r = await run;
+	if (got.name !== "note.txt" || got.data.toString() !== "from kwtest\n" || r.exitCode !== 0)
+		fail("download user", `${got.name}: ${JSON.stringify(got.data.toString())}, exit ${r.exitCode}: ${r.stderr}`);
+	else
+		ok("download user");
+
+	// kw-download itself, from a pipe (no size), with a hostile name: "/",
+	// an escape and a right-to-left override, as one plain name.
+	run = start("jot 2000 | kw-download \"$(printf '../x\\033y\\342\\200\\256fdp.txt')\"");
+	q = await question();
+	got = await save();
+	r = await run;
+	const jot = await sh("jot 2000");
+	if (/[/\u0000-\u001f\u202e]/.test(got.name) || !got.name.endsWith("x_y_fdp.txt") || /[\u001b\u202e]/.test(q))
+		fail("download name", `saved ${JSON.stringify(got.name)}, asked ${JSON.stringify(q)}`);
+	else if (got.data.toString() !== jot || r.exitCode !== 0)
+		fail("download name", `${got.data.length} bytes, exit ${r.exitCode}: ${r.stderr}`);
+	else
+		ok("download name");
+
+	// Over the cap: refused at once, nothing asked.
+	r = await start("kw-download big.bin 99999999999 < /dev/null");
+	const asking = await page.evaluate(() => !document.getElementById("ask").hidden);
+	if (r.exitCode !== 1 || !/larger than/.test(r.stderr) || asking)
+		fail("download cap", `exit ${r.exitCode}: ${r.stderr}, asking ${asking}`);
+	else
+		ok("download cap");
+
+	// The guest's open: asks first; Cancel opens nothing.
+	run = start("open https://example.com/x");
+	q = await question();
+	await page.click("#ask-no");
+	r = await run;
+	if (!q.includes("https://example.com/x") || r.exitCode !== 1 || ctx.pages().length !== 1)
+		fail("open", `asked ${JSON.stringify(q)}, exit ${r.exitCode}: ${r.stderr}, ${ctx.pages().length} pages`);
+	else
+		ok("open");
+
+	await page.click("#transfers-open");
+	await page.screenshot({ path: `${shots}-saved.png` });
+	const rows = await page.evaluate(() => [...document.querySelectorAll("#tr-recent li")].map((li) => li.textContent));
+	// Newest first: the refused one, three saved and one discarded, the uploads.
+	if (rows.length !== 10 || !/larger than/.test(rows[0]) || !/saved/.test(rows[1]) || !/discarded/.test(rows[3]))
+		fail("saved panel", rows.join(" | "));
+	else
+		ok("saved panel");
 } catch (e) {
 	fail("transfers", e?.stack ?? e);
 }

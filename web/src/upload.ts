@@ -65,22 +65,30 @@ done
 pwd=$(pwd)
 printf '%s' "\${pwd%/}/$f"`;
 
-/** A host file's name as one path component of the guest. */
-export function guestName(name: string): string {
-	// No separators or control characters (a newline would split a uri-list or a pasted line).
-	let s = name.replace(/[/\u0000-\u001f\u007f]/g, "_").trim();
+/** A file's name as one plain path component, either way (download.ts has the guest's for the host). */
+export function safeName(name: string): string {
+	// No separators or control characters (a newline would split a
+	// uri-list or a pasted line), and no bidirectional controls (a shown
+	// name reads as it is: no "photo<RLO>gnp.exe" shown as "photoexe.png").
+	let s = name.replace(/[/\u0000-\u001f\u007f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "_").trim();
 	if (s === "" || s === "." || s === "..")
 		s = "file";
-	// Not a temporary file's name: cleanStale() removes those.
-	if (/^\.upload\..{6}$/.test(s))
-		s = `_${s}`;
-	if (new TextEncoder().encode(s).length <= NAME_MAX)
+	const enc = new TextEncoder();
+	if (enc.encode(s).length <= NAME_MAX)
 		return s;
+	// The stem cut in one pass (a guest's name may be 64 KiB): encodeInto
+	// stops before a character that does not fit, so none is split.
 	const dot = s.lastIndexOf("."), ext = dot > 0 && s.length - dot <= 16 ? s.slice(dot) : "";
-	let stem = ext ? s.slice(0, dot) : s;
-	while (new TextEncoder().encode(stem + ext).length > NAME_MAX)
-		stem = [...stem].slice(0, -1).join("");
-	return stem + ext;
+	const stem = ext ? s.slice(0, dot) : s;
+	const { read } = enc.encodeInto(stem, new Uint8Array(NAME_MAX - enc.encode(ext).length));
+	return stem.slice(0, read) + ext;
+}
+
+/** A host file's name as one path component of the guest. */
+export function guestName(name: string): string {
+	const s = safeName(name);
+	// Not a temporary file's name: cleanStale() removes those.
+	return /^\.upload\..{6}$/.test(s) ? `_${s}` : s;
 }
 
 /** Remove the temporary files of uploads cut short (see the top): before a kernel's first upload. */

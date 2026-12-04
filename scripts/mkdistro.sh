@@ -138,6 +138,7 @@ sudo pkg -o ABI=FreeBSD:16:aarch64 -o REPOS_DIR="$P/repos" \
 # rc.d/kwlibdrm, the boot's reminder to switch to our libdrm,
 # rc.d/wlandr and the program it runs for X clients (/usr/libexec/wlandr-x11,
 # with the Xwayland it runs, /usr/libexec/wlandr-xwayland),
+# download (the page's host command kw-download for each file),
 # adduser.conf (a new user joins video, which reaches the relay and the GPU),
 # and the motd template (rc.d/motd writes /var/run/motd, which login(1) shows).
 (cd "$B/overlay" && find . -type f) | while read -r f; do
@@ -146,7 +147,8 @@ sudo pkg -o ABI=FreeBSD:16:aarch64 -o REPOS_DIR="$P/repos" \
 done
 sudo chmod 555 "$R/etc/rc.d/kwdata" "$R/etc/rc.d/kwfirstrun" "$R/etc/rc.d/kwlibdrm" "$R/etc/rc.d/kwtty" \
     "$R/etc/rc.d/wlandr" "$R/usr/libexec/kwfirstrun" \
-    "$R/usr/libexec/wlandr-x11" "$R/usr/libexec/wlandr-xwayland/Xwayland"
+    "$R/usr/libexec/wlandr-x11" "$R/usr/libexec/wlandr-xwayland/Xwayland" \
+    "$R/usr/bin/download"
 sudo install -o root -g wheel -m 555 "$B/wlandr" "$R/usr/libexec/wlandr"
 # The console's login (getty, login(1)) gets what kwtty gives its sessions
 # (account_env()): XDG_RUNTIME_DIR, the user's own (`$` is the user's
@@ -158,7 +160,17 @@ LC=$R/etc/login.conf
 grep -q '^	:setenv=BLOCKSIZE=K:\\$' "$LC"
 sudo sed -i '' 's|^	:setenv=BLOCKSIZE=K:\\$|	:setenv=BLOCKSIZE=K,XDG_RUNTIME_DIR=/var/run/xdg/$,WAYLAND_DISPLAY=/var/run/wayland/wayland-0,DISPLAY=\\c0:\\|' "$LC"
 grep -q 'WAYLAND_DISPLAY=/var/run/wayland/wayland-0' "$LC"
+# The page's host commands (kwcmd's links in /var/run/kw/bin) come first on
+# a login's PATH, as on kwtty's (kwtty.c PATH_FMT); root's .profile sets
+# its own, so it gets them too (seeded into a data disk's /root once).
+grep -q '^	:path=/sbin /bin /usr/sbin /usr/bin /usr/local/sbin /usr/local/bin ~/bin:\\$' "$LC"
+sudo sed -i '' 's|^	:path=/sbin /bin /usr/sbin /usr/bin /usr/local/sbin /usr/local/bin ~/bin:|	:path=/var/run/kw/bin /sbin /bin /usr/sbin /usr/bin /usr/local/sbin /usr/local/bin ~/bin:|' "$LC"
+grep -q '^	:path=/var/run/kw/bin /sbin /bin /usr/sbin /usr/bin /usr/local/sbin /usr/local/bin ~/bin:' "$LC"
 sudo cap_mkdb "$LC"
+RP=$R/root/.profile
+grep -q '^PATH=/sbin:/bin:' "$RP"
+sudo sed -i '' 's|^PATH=/sbin:/bin:|PATH=/var/run/kw/bin:/sbin:/bin:|' "$RP"
+grep -q '^PATH=/var/run/kw/bin:/sbin:/bin:' "$RP"
 # pam_xdg's `linger`: the end of the console's last session leaves
 # /var/run/xdg/root while root has processes (the relay always), instead
 # of removing it under root's sessions from kwtty (which has no PAM).
@@ -175,6 +187,13 @@ T=$W/obj$W/src/arm64.aarch64/tmp
     "$B/guest/kwtty/kwtty.c" -lutil
 sudo install -s -o root -g wheel -m 555 "$B/guest/kwtty/kwtty" \
     "$R/usr/libexec/kwtty"
+# kwcmd (guest/kwcmd), the page's host commands, the same way, as the
+# /usr/bin/kwbox the SDK runs `kwbox cmd sync` with.
+"$T/usr/bin/cc" -target aarch64-unknown-freebsd16.0 --sysroot="$T" \
+    -B"$T/usr/bin" -O2 -Wall -Werror -o "$B/guest/kwcmd/kwcmd" \
+    "$B/guest/kwcmd/kwcmd.c"
+sudo install -s -o root -g wheel -m 555 "$B/guest/kwcmd/kwcmd" \
+    "$R/usr/bin/kwbox"
 # Guest Vulkan's ICD, the same way, with the warnings and visibility of
 # unkernel's vk/icd/build.sh; -z defs makes a source file added upstream
 # fail here rather than leave an undefined symbol.

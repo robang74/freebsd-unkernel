@@ -65,6 +65,10 @@
 <main>
 	<div id="terms"><div id="display" class="term display" role="tabpanel" aria-labelledby="tab-display" tabindex="-1"></div></div>
 	<div id="notice" role="status" hidden><span id="notice-text"></span><button id="notice-action" type="button" hidden></button></div>
+	<div id="ask" role="alertdialog" aria-labelledby="ask-text" hidden>
+		<p><span id="ask-text"></span> <code id="ask-detail" hidden></code></p>
+		<button id="ask-ok" type="button"></button><button id="ask-no" type="button"></button>
+	</div>
 	<div id="suspended" hidden>
 		<h2>Suspended</h2>
 		<p>This session (<span id="suspended-size"></span>) is saved in this
@@ -112,7 +116,9 @@
 	<h2 id="transfers-title">Transfers</h2>
 	<p class="hint">Files dropped on the page, pasted, or sent from here are copied into
 	<code>~/Downloads</code> of the guest (root's: <code>/root/Downloads</code>); a name
-	that is taken gets a number, nothing is replaced. Folders are not copied.</p>
+	that is taken gets a number, nothing is replaced. Folders are not copied.
+	In the guest, <code>download FILE...</code> saves files on this computer, each
+	once you click Save.</p>
 	<p id="tr-empty" class="hint">Nothing copied yet.</p>
 	<h3 id="tr-now-head" hidden>Now</h3>
 	<ul id="tr-now" class="tr-list"></ul>

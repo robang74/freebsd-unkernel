@@ -46,6 +46,9 @@ import { ConsoleRouter } from "../../unkernel/js/core/console.ts";
 import { probeWebGl2 } from "../../unkernel/js/core/gl.ts";
 import { setupSystemPanel } from "./system-panel.ts";
 import { setupTransfers, uploadFiles } from "./transfers.ts";
+import { setupAsk } from "./ask.ts";
+import { DOWNLOAD_COMMAND, downloadCommand } from "./download.ts";
+import { openUrl } from "./open.ts";
 import { createTerminals, DISPLAY } from "./terminals.ts";
 import { APPLE, installShortcuts, PREFIX } from "./keys.ts";
 import { attachWayland, type Wayland } from "./wayland.ts";
@@ -573,6 +576,17 @@ async function boot(resume = false, note = "") {
 	terminals.update();
 	if (!WAYLAND_OFF)
 		wayland = startDisplay(vm);
+	// The guest's download, open and xdg-open (download.ts, open.ts): host
+	// commands, linked in the guest through kwtty once user space runs.
+	{
+		const k = vm;
+		void userSpace.promise.then(() => Promise.all(
+		    ([[DOWNLOAD_COMMAND, downloadCommand], ["open", openUrl], ["xdg-open", openUrl]] as const).map(([name, fn]) =>
+			k.addCommand(name, fn, { timeout: 120_000 }).catch((e: unknown) => {
+				if (gen === bootGen)
+					klogAdd(`[page] the guest's ${name}: ${(e as Error)?.message ?? e}`);
+			}))), () => undefined);
+	}
 	if (!inputHooked) {
 		inputHooked = true;
 		term.onData((d) => {
@@ -1090,6 +1104,7 @@ $("klog-open").addEventListener("click", () => {
 });
 klogDialog.addEventListener("close", () => terminals.focus());
 setupSystemPanel(() => vm, () => terminals.focus());
+setupAsk(() => terminals.focus());
 setupTransfers({
 	// Not while paused or saving: the machine runs nothing then.
 	vm: () => (vm !== null && up && !busy && !saving && release === null ? vm : null),

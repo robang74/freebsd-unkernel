@@ -2,10 +2,13 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com>
 #
-# Files from the host into the guest's ~/Downloads (web/src/transfers.ts):
-# serves the page with Vite and runs tests/transfers-browser.mjs in
-# headless Chromium (drops, a hostile name, no overwrite, a paste, names
-# the guest took, no room, the panel).
+# Files from the host into the guest's ~/Downloads (web/src/transfers.ts)
+# and from the guest to the host (web/src/download.ts, the guest's
+# `download`): serves the page with Vite and runs
+# tests/transfers-browser.mjs in headless Chromium (drops, a hostile name,
+# no overwrite, a paste, names the guest took, no room, the panel; the host
+# commands' PATH, Save, Discard, a non-root user, a hostile name, the cap,
+# `open`, the panel).
 #   scripts/test-transfers.sh   (KB_NAME: the kernel build; PW: playwright-core)
 set -eu
 TOP=$(cd "$(dirname "$0")/.." && pwd)
@@ -33,7 +36,9 @@ PW=$PW timeout 900 node "$TOP/tests/transfers-browser.mjs" \
 
 fail=0
 for want in 'boot ok' 'drop ok' 'hostile name ok' 'no overwrite ok' 'paste ok' 'text paste ok' \
-    'taken names ok' 'no room ok' 'panel ok' 'transfers-browser: PASS'; do
+    'taken names ok' 'no room ok' 'panel ok' 'download path ok' 'download ok' 'discard ok' \
+    'download user ok' 'download name ok' 'download cap ok' 'open ok' 'saved panel ok' \
+    'transfers-browser: PASS'; do
 	if ! grep -aqF -- "$want" "$LOG"; then
 		echo "FAIL: missing: $want"
 		fail=1

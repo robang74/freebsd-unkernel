@@ -2,7 +2,8 @@
 // Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com>
 //
 // Files from the host into the guest's ~/Downloads (upload.ts), as
-// unkernel's page has it (web/src/drop.ts, transfers.ts, Transfers.tsx):
+// unkernel's page has it (web/src/drop.ts, transfers.ts, Transfers.tsx),
+// and the record of both ways (download.ts saves the guest's files):
 // - files dropped anywhere on the page but a Wayland app's surface (wland's
 //   drag and drop bridge has those: the app gets them as text/uri-list once
 //   uploadFiles() put them in the guest, wayland.ts) and a file input;
@@ -15,8 +16,10 @@
 // ones, shown in the Transfers panel (#transfers: Now with a bar, the rate
 // and Cancel; Recent with where each went, errors in red; Clear and Send
 // files...) and on its button (#transfers-open: the share done while one
-// runs, then a tick or "!" until the panel is opened). Names and messages
-// the guest prints are shown as text only, and cut to SHOWN characters.
+// runs, then a tick or "!" until the panel is opened). A download is in Now
+// while its bytes come and while it waits for Save, then in Recent as
+// saved, discarded or failed. Names and messages the guest prints are shown
+// as text only, and cut to SHOWN characters.
 import type { KernelHandle } from "../../unkernel/js/core/instance.ts";
 import { bytes } from "./system-panel.ts";
 import { cleanStale, uploadFile } from "./upload.ts";
@@ -38,12 +41,16 @@ export interface TransfersHooks {
 	log(line: string): void;
 }
 
-interface Transfer {
+export interface Transfer {
 	name: string;
+	/** From the guest to the host (download.ts). */
+	out: boolean;
+	/** 0: not known yet (a download from a pipe). */
 	total: number;
 	done: number;
 	started: number;
-	state: "active" | "done" | "failed" | "cancelled";
+	/** "asking": a download waits for Save or Discard. */
+	state: "active" | "asking" | "done" | "failed" | "cancelled" | "discarded";
 	/** Where it went (finished), or why it failed. */
 	where?: string;
 	error?: string;
@@ -58,7 +65,8 @@ let drawTimer: ReturnType<typeof setTimeout> | undefined;
 const cleaned = new WeakMap<KernelHandle, Promise<void>>();
 
 const $ = (id: string) => document.getElementById(id)!;
-const cut = (s: string) => (s.length > SHOWN ? `${s.slice(0, SHOWN)}...` : s);
+export const cut = (s: string) => (s.length > SHOWN ? `${s.slice(0, SHOWN)}...` : s);
+const running = (t: Transfer) => t.state === "active" || t.state === "asking";
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string): HTMLElementTagNameMap[K] {
 	const e = document.createElement(tag);
@@ -71,23 +79,32 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: s
 function item(t: Transfer): HTMLElement {
 	const row = el("li", `tr-item ${t.state}`);
 	row.append(el("span", "tr-name", t.name));
-	if (t.state === "active") {
-		const bar = el("progress", "tr-bar");
-		bar.max = Math.max(t.total, 1);
-		bar.value = t.done;
-		const s = (performance.now() - t.started) / 1000;
-		const rate = s > 0.5 ? `, ${bytes(t.done / s)}/s` : "";
+	if (running(t)) {
 		const cancel = el("button", "tr-cancel", "Cancel");
 		cancel.type = "button";
 		cancel.addEventListener("click", () => t.abort.abort());
-		row.append(bar, el("span", "hint", `${bytes(t.done)} of ${bytes(t.total)}${rate}`), cancel);
+		if (t.state === "asking") {
+			row.append(el("span", "hint", `${bytes(t.total)}, waiting for Save or Discard over the terminals`), cancel);
+			return row;
+		}
+		const bar = el("progress", "tr-bar");
+		// A download from a pipe: no total, a bar without a value.
+		if (t.total) {
+			bar.max = t.total;
+			bar.value = t.done;
+		}
+		const s = (performance.now() - t.started) / 1000;
+		const rate = s > 0.5 ? `, ${bytes(t.done / s)}/s` : "";
+		row.append(bar, el("span", "hint", `${bytes(t.done)}${t.total ? ` of ${bytes(t.total)}` : ""}${rate}`), cancel);
 	} else {
 		if (t.where)
 			row.append(el("code", "tr-where", t.where));
 		if (t.error)
 			row.append(el("span", "tr-error", t.error));
-		else if (t.state === "cancelled")
-			row.append(el("span", "hint", "cancelled"));
+		else if (t.state === "done" && t.out)
+			row.append(el("span", "hint", `${bytes(t.total)}, saved on this computer`));
+		else if (t.state !== "done")
+			row.append(el("span", "hint", t.state));
 	}
 	return row;
 }
@@ -95,8 +112,8 @@ function item(t: Transfer): HTMLElement {
 function draw(): void {
 	clearTimeout(drawTimer);
 	drawTimer = undefined;
-	const active = list.filter((t) => t.state === "active");
-	const ended = list.filter((t) => t.state !== "active").reverse();
+	const active = list.filter(running);
+	const ended = list.filter((t) => !running(t)).reverse();
 	$("tr-now").replaceChildren(...active.map(item));
 	$("tr-recent").replaceChildren(...ended.map(item));
 	$("tr-now-head").hidden = !active.length;
@@ -116,8 +133,26 @@ function draw(): void {
 	badge.hidden = !badge.textContent;
 }
 
-function drawSoon(): void {
+/** Redraw shortly (bytes moved). */
+export function drawSoon(): void {
 	drawTimer ??= setTimeout(draw, DRAW_MS);
+}
+
+/** A transfer starts: in Now from here. */
+export function begin(name: string, total: number, out: boolean): Transfer {
+	const t: Transfer = { name, out, total, done: 0, started: performance.now(), state: "active", abort: new AbortController() };
+	list.push(t);
+	seen = false;
+	draw();
+	return t;
+}
+
+/** `t` changed its state: shown as it is, and Recent keeps the last RECENT. */
+export function update(t: Transfer): void {
+	const ended = list.filter((x) => !running(x));
+	if (!running(t) && ended.length > RECENT)
+		list.splice(list.indexOf(ended[0]!), 1);
+	draw();
 }
 
 /** Put `files` into ~/Downloads in the guest; resolves the absolute paths of those that got there. */
@@ -129,14 +164,7 @@ export async function uploadFiles(files: readonly File[]): Promise<string[]> {
 		hooks.notify("Files can be copied in once the system is running");
 		return [];
 	}
-	const t: Transfer = {
-		name: files.length === 1 ? files[0]!.name : `${files.length} files`,
-		total: files.reduce((n, f) => n + f.size, 0), done: 0,
-		started: performance.now(), state: "active", abort: new AbortController(),
-	};
-	list.push(t);
-	seen = false;
-	draw();
+	const t = begin(files.length === 1 ? files[0]!.name : `${files.length} files`, files.reduce((n, f) => n + f.size, 0), false);
 	const paths: string[] = [];
 	let failed: Error | null = null;
 	if (!cleaned.has(vm))
@@ -172,10 +200,7 @@ export async function uploadFiles(files: readonly File[]): Promise<string[]> {
 	}
 	if (paths.length)
 		hooks.log(`[page] transfer: ${paths.join(", ")}`);
-	const ended = list.filter((x) => x.state !== "active");
-	if (ended.length > RECENT)
-		list.splice(list.indexOf(ended[0]!), 1);
-	draw();
+	update(t);
 	return paths;
 }
 
@@ -237,7 +262,7 @@ export function setupTransfers(h: TransfersHooks): void {
 	});
 	$("tr-clear").addEventListener("click", () => {
 		for (let i = list.length - 1; i >= 0; i--)
-			if (list[i]!.state !== "active")
+			if (!running(list[i]!))
 				list.splice(i, 1);
 		draw();
 	});

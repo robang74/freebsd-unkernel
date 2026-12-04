@@ -239,9 +239,30 @@
   would need the terminal's foreground process and cwd from
   `kern.proc` (procstat). Dragged text or links on a terminal are not
   pasted either.
-- [Low] `web/src/transfers.ts` the Transfers panel has no saves to the
-  host (unkernel's `wayland/copyout.ts`, `readPaths()`) and no Clipboard
-  section.
+- [Low] `web/src/transfers.ts` the Transfers panel has no Clipboard
+  section, and a Wayland app's copied files are not saved to the host
+  (unkernel's `wayland/copyout.ts`, `readPaths()`).
+- [Low] `distro/` (host commands' PATH) a data disk seeded before the image
+  put `/var/run/kw/bin` in root's `.profile` keeps the old one, so root's
+  shells there find `open` and `xdg-open` only by path until `.profile` is
+  edited or the disk reset (`download` runs kwbox by path and works);
+  csh's `.cshrc` (root's sets `path`) is not changed either.
+- [Low] `web/src/ask.ts` the question is under any open modal dialog (the
+  Transfers panel says to answer it over the terminals); the Transfers
+  button's share shows 0% while a download from a pipe (no size) runs.
+- [Medium] unkernel `js/core/commands.ts` `serve()` gathers ARG and ENV
+  frames without a limit and waits for START without a deadline: any local
+  user can connect to port 1020 (served from boot, since the page adds its
+  commands) and grow the page's memory until the tab dies. Cap their count
+  and bytes and reset the connection over it (an unkernel change).
+- [Medium] `web/src/download.ts` a question has no deadline: a download
+  waiting for Save holds up to 256 MiB in the page (one at a time) until it
+  is answered or its guest process ends.
+- [Low] `web/src/main.ts` the host commands are added once per boot (120 s
+  for kwtty); a failure is only a kernel log line, and `download` then
+  exits 127 until the next boot.
+- [Low] `web/src/download.ts` revokes the saved Blob's URL after 60 s; a
+  browser that asks where to save may need longer.
 - [Low] `tests/transfers-browser.mjs` drops on a Wayland app's surface
   (wland's bridge, `web/src/wayland.ts`) and on the Display tab around
   the apps are not tested; a drop on foot in `tests/wlapps-browser.mjs`
@@ -325,6 +346,8 @@
   permissions. Decide: document it, or have the host accept only
   privileged source ports (< 1024, which bind(2) already guards) for its
   ports below 1024, or a policy sysctl.
+  The page's host commands (`download`, `open`) serve any user, and
+  each acts only on the user's click.
   Left open by the owner while root is the image's only user; the fix
   then is that connect(2) to a host port below 1024 needs
   `PRIV_NETINET_RESERVEDPORT` (PLAN.md section 3.13).

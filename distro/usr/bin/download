@@ -1,0 +1,24 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-2-Clause
+# Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com>
+#
+# download FILE...: save each FILE on the computer the page runs on (a
+# browser download, once the user clicks Save there). Each is the page's
+# host command kw-download (web/src/download.ts) with the file on its
+# stdin, its name (the last component) and its size; run through kwbox, so
+# it needs nothing on PATH. Exits 0 when every file was saved, else 1.
+if [ $# -eq 0 ]; then
+	echo "usage: download FILE..." >&2
+	exit 2
+fi
+st=0
+for f; do
+	if [ ! -f "$f" ] || [ ! -r "$f" ]; then
+		echo "download: $f: not a readable file" >&2
+		st=1
+		continue
+	fi
+	size=$(stat -f %z -- "$f") || { st=1; continue; }
+	/usr/bin/kwbox cmd run kw-download "${f##*/}" "$size" < "$f" || st=1
+done
+exit $st

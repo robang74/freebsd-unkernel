@@ -208,8 +208,14 @@
 #define DEFAULT_USER	"user"
 #endif
 /* A login shell's PATH (kw-path.sh), for programs started directly: the
- * host's commands (kwcmd), ~/.local/bin, the system's, the kw shims. */
-#define PATH_FMT	"PATH=/run/kw/bin:%s/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/lib/kw/bin"
+ * host's commands (kwcmd; FreeBSD has no /run, the root is read-only),
+ * ~/.local/bin, the system's, the kw shims. */
+#ifdef __FreeBSD__
+#define KWCMD_DIR	"/var/run/kw/bin"
+#else
+#define KWCMD_DIR	"/run/kw/bin"
+#endif
+#define PATH_FMT	"PATH=" KWCMD_DIR ":%s/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/lib/kw/bin"
 
 #define HDR		4
 #define OUT_MAX		16384		/* pty output per DATA frame */
@@ -1923,7 +1929,7 @@ static void __attribute__((noreturn)) session(int s)
 
 		/* PATH: a login shell's (/etc/profile, then kw-path.sh), so that
 		 * programs started directly find the host's commands in
-		 * /run/kw/bin (kwcmd), /usr/local/bin, ~/.local/bin and the shims
+		 * KWCMD_DIR (kwcmd), /usr/local/bin, ~/.local/bin and the shims
 		 * in /usr/lib/kw/bin. */
 		if (account_env(&a, d) || asprintf(&term, "TERM=%s", o.term) < 0)
 			refuse(s, "out of memory");

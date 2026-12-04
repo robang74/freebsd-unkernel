@@ -232,6 +232,19 @@ main {
 #notice[hidden] { display: none; }
 #notice button { flex: none; padding: 4px 14px; color: var(--panel-text); background: var(--raised); border-color: var(--line); }
 #notice button[hidden] { display: none; }
+/* A guest's question (ask.ts), over the terminals, above the notice. */
+#ask {
+	position: absolute; left: 50%; top: 16px; transform: translateX(-50%); z-index: 6;
+	display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px;
+	width: max-content; max-width: calc(100% - 32px);
+	padding: 8px 8px 8px 14px; border: 1px solid var(--line); border-radius: 8px;
+	background: var(--panel); color: var(--panel-text); box-shadow: var(--shadow);
+	font-size: 13px; line-height: 1.4;
+}
+#ask[hidden], #ask code[hidden] { display: none; }
+#ask p { margin: 0; flex: 1 1 200px; max-height: 40vh; overflow: auto; overflow-wrap: anywhere; }
+#ask code { display: block; color: var(--panel-text); }
+#ask button { flex: none; padding: 4px 14px; color: var(--panel-text); background: var(--raised); border-color: var(--line); }
 code { font: 12px var(--mono); color: var(--text); }
 footer {
 	padding: 6px 16px;

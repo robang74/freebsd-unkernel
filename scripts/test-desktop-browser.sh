@@ -93,7 +93,8 @@ if [ -n "${FOOT_ONLY:-}" ]; then
 	    'lazy reads, no preflight ok' 'desktop-browser: PASS'
 else
 	set -- 'desktop boot ok' 'pkg info foot ok' 'foot window (' \
-	    'lazy reads, no preflight ok' 'desktop resume (' \
+	    'lazy reads, no preflight ok' \
+	    'X11 GL client, Xwayland exits with it ok' 'desktop resume (' \
 	    'plain load resumes desktop (' 'reboot stays on desktop ok' \
 	    'minimal boots cold, data disk kept ok' \
 	    'minimal setting drops a desktop session ok' 'settings desktop ok' \

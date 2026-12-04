@@ -136,7 +136,8 @@ sudo pkg -o ABI=FreeBSD:16:aarch64 -o REPOS_DIR="$P/repos" \
 # the pkg repositories and our repository's key, rc.d/kwdata, the writable layer, rc.d/kwtty,
 # kwfirstrun (rc.d and /usr/libexec), the instant-boot copy's new identity,
 # rc.d/kwlibdrm, the boot's reminder to switch to our libdrm,
-# rc.d/wlandr and the program it runs for X clients (/usr/libexec/wlandr-x11),
+# rc.d/wlandr and the program it runs for X clients (/usr/libexec/wlandr-x11,
+# with the Xwayland it runs, /usr/libexec/wlandr-xwayland),
 # adduser.conf (a new user joins video, which reaches the relay and the GPU),
 # and the motd template (rc.d/motd writes /var/run/motd, which login(1) shows).
 (cd "$B/overlay" && find . -type f) | while read -r f; do
@@ -145,7 +146,7 @@ sudo pkg -o ABI=FreeBSD:16:aarch64 -o REPOS_DIR="$P/repos" \
 done
 sudo chmod 555 "$R/etc/rc.d/kwdata" "$R/etc/rc.d/kwfirstrun" "$R/etc/rc.d/kwlibdrm" "$R/etc/rc.d/kwtty" \
     "$R/etc/rc.d/wlandr" "$R/usr/libexec/kwfirstrun" \
-    "$R/usr/libexec/wlandr-x11"
+    "$R/usr/libexec/wlandr-x11" "$R/usr/libexec/wlandr-xwayland/Xwayland"
 sudo install -o root -g wheel -m 555 "$B/wlandr" "$R/usr/libexec/wlandr"
 # The console's login (getty, login(1)) gets what kwtty gives its sessions
 # (account_env()): XDG_RUNTIME_DIR, the user's own (`$` is the user's

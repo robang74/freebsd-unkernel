@@ -10,9 +10,9 @@
 # the result comes back as one tar of the repository's directory. The test
 # copies it into the guest and installs from it with no network, so its
 # runs are repeatable; run this again to move to the catalog's current
-# packages. It stands in for FreeBSD's mirrors, libdrm included: ours
-# comes from our own repository (scripts/mkpkgrepo.sh), as on the live
-# site.
+# packages. It stands in for FreeBSD's mirrors, libdrm and
+# xwayland-satellite included: ours come from our own repository
+# (scripts/mkpkgrepo.sh), as on the live site.
 #   scripts/mkpkgcache.sh [PACKAGE ...]  -> .../pkgcache/repo.tar
 # Environment: KB_HOST, KB_SSH_KEY as for kbuild.sh (scripts/local.env).
 set -eu

@@ -12,6 +12,9 @@
 //     and foot opens a window in the Display tab;
 //   * the image is read lazily (a small part of it served), with no
 //     preflight;
+//   * eglinfo gets virgl on the X11 platform, through Xwayland, which
+//     exits 5 s after its last client (taking its GPU context, which would
+//     refuse the Pause below), and again from the Xwayland it starts anew;
 //   * Pause and a reload resume it, and so does a reload without
 //     ?distro=: a visitor who never chose an image follows the saved
 //     session, and a Reboot in that tab stays on it;
@@ -195,6 +198,14 @@ try {
 	if (process.env.FOOT_ONLY)
 		throw new Stop();
 
+	// X through Xwayland, on virgl; Xwayland gone after its client, its
+	// context too (the Pause below fails with it), and started again.
+	for (const what of ["X11 GL client", "X11 GL client again"])
+		await expectGuest(what, "eglinfo -B 2>&1 | awk '/^[^ ]+ platform:/ { x = /^X11/ } " +
+		    "x && /renderer: virgl/ { n++ } END { print n + 0 }'; " +
+		    "i=0; while pgrep -x Xwayland > /dev/null && [ $i -lt 100 ]; do sleep 0.2; i=$((i + 1)); done; " +
+		    "pgrep -lx Xwayland; sysctl -n dev.kwgpu.0.files", /^0 [1-9]\d*\n0$/);
+	ok("X11 GL client, Xwayland exits with it");
 	// Synced: a session that does not resume loses what only its memory held.
 	await expectGuest("mark", "pkill -x foot; echo kept-on-desktop > /root/distro-mark && sync && echo synced", /^0 synced$/);
 	await page.click("#suspend");

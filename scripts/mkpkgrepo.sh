@@ -5,15 +5,18 @@
 # Our package repository (PLAN.md section 3.13, part G), served beside the
 # boot page (scripts/deploy-pages.sh; the dev server for the tests) for the
 # image's distro/etc/pkg/unkernel.conf, whose priority is above
-# FreeBSD-ports': pkg takes libdrm from it and everything else from
-# FreeBSD's mirrors. The priority decides what `pkg install NAME` takes;
-# for a dependency (Mesa's libdrm) pkg takes the highest version, which
-# is why ours is one port epoch up. Either way a name its catalog lists
-# comes from it, so the catalog lists libdrm alone.
-# On the build host FreeBSD's current libdrm for the image's ABI is fetched,
-# scripts/mklibdrm.sh rebuilds it with distro/patches/libdrm one port
-# epoch up, and `pkg repo --hash` makes the catalog (the package's file
-# name carries its hash, so two deploys' packages never share a name).
+# FreeBSD-ports': pkg takes libdrm and xwayland-satellite from it and
+# everything else from FreeBSD's mirrors. The priority decides what `pkg
+# install NAME` takes; for a dependency (Mesa's libdrm) pkg takes the
+# highest version, which is why ours are one port epoch up. Either way a
+# name its catalog lists comes from it, so the catalog lists those two
+# alone.
+# On the build host FreeBSD's current packages for the image's ABI are
+# fetched, scripts/mklibdrm.sh rebuilds libdrm with distro/patches/libdrm
+# and scripts/mksatellite.sh xwayland-satellite with
+# distro/patches/xwayland-satellite, each one port epoch up, and `pkg repo
+# --hash` makes the catalog (a package's file name carries its hash, so
+# two deploys' packages never share a name).
 # The catalog is signed with the RSA key at PKG_SIGNING_KEY (default
 # ~/.config/freebsd-unkernel/pkg-signing.key on this machine; made here,
 # mode 0600, when it and the public half are both absent; never in git).
@@ -21,15 +24,15 @@
 # written there; the build host is trusted with it while pkg runs (TODO.md). Its public half, distro/usr/share/keys/unkernel/pkg.pub,
 # is in the image; a key whose public half differs is refused. The build
 # host's pkg then checks the result as a guest would (the image's entry
-# with a file:// url): the signature, one package, libdrm, ours, fetched
-# with its checksum; here scripts/pkgrepo-verify.ts checks it as
+# with a file:// url): the signature, the two packages, ours, fetched
+# with their checksums; here scripts/pkgrepo-verify.ts checks it as
 # deploy-pages.sh does before publishing it, and
-# scripts/test-libdrm-pref.sh that pkg would take it over FreeBSD's next
-# libdrm release.
+# scripts/test-pkgrepo-pref.sh that pkg would take them over FreeBSD's
+# next releases.
 #   scripts/mkpkgrepo.sh   -> .../pkgrepo/pkg/FreeBSD:16:aarch64/
 # Environment: KB_HOST, KB_SSH_KEY as for kbuild.sh, PKG_SIGNING_KEY
 # (scripts/local.env). Needs mkworld.sh's world and the build host's
-# /usr/ports at the catalog's libdrm version (mklibdrm.sh).
+# /usr/ports at the catalog's versions (mklibdrm.sh, mksatellite.sh).
 set -eu
 TOP=$(cd "$(dirname "$0")/.." && pwd)
 W=/Volumes/Optaine/fbsd-unkernel
@@ -57,18 +60,21 @@ case $(stat -f %Lp "$KEY") in 400|600) ;; *) die "$KEY is readable by others: ch
 [ "$(openssl rsa -in "$KEY" -pubout 2>/dev/null)" = "$(cat "$PUB")" ] ||
     die "$KEY is not the private half of $PUB"
 
-$SSH "$KB_HOST" mkdir -p fbsd-unkernel/libdrm
+$SSH "$KB_HOST" mkdir -p fbsd-unkernel/libdrm fbsd-unkernel/satellite
 rsync -a -e "$SSH" "$TOP/scripts/mklibdrm.sh" "$KB_HOST:fbsd-unkernel/libdrm/"
 rsync -a --delete -e "$SSH" "$TOP/distro/patches/libdrm/" \
     "$KB_HOST:fbsd-unkernel/libdrm/patches/"
+rsync -a -e "$SSH" "$TOP/scripts/mksatellite.sh" "$KB_HOST:fbsd-unkernel/satellite/"
+rsync -a --delete -e "$SSH" "$TOP/distro/patches/xwayland-satellite/" \
+    "$KB_HOST:fbsd-unkernel/satellite/patches/"
 
 # The build host's shell is tcsh: scripts go through sh -s.
-# 1. libdrm, FreeBSD's and ours.
+# 1. libdrm and xwayland-satellite, FreeBSD's and ours.
 if ! $SSH "$KB_HOST" sh -s > "$LOG" 2>&1 <<'EOT'
 set -eu
 B=$HOME/fbsd-unkernel/pkgrepo
 sudo rm -rf "$B"
-mkdir -p "$B/repos" "$B/official" "$B/repo/All"
+mkdir -p "$B/repos" "$B/official" "$B/satdeps" "$B/repo/All"
 sudo mkdir -p "$B/db" "$B/cache"
 cat > "$B/repos/FreeBSD.conf" <<'EOR'
 FreeBSD-ports: {
@@ -82,18 +88,30 @@ EOR
 P="sudo pkg-static -o ABI=FreeBSD:16:aarch64 -o IGNORE_OSVERSION=yes \
     -o PKG_DBDIR=$B/db -o PKG_CACHEDIR=$B/cache -o REPOS_DIR=$B/repos"
 $P update -f
-$P fetch -y -o "$B/official" libdrm
-sudo chown -R "$(id -u)" "$B/official"
-f=$(find "$B/official" -name 'libdrm-[0-9]*.pkg')
-[ "$(echo "$f" | wc -w)" -eq 1 ] || { echo "mkpkgrepo: not one libdrm package: $f" >&2; exit 1; }
+$P fetch -y -o "$B/official" libdrm xwayland-satellite
+# What satellite links with, for mksatellite.sh.
+$P fetch -y -d -o "$B/satdeps" libxcb xcb-util-cursor
+sudo chown -R "$(id -u)" "$B/official" "$B/satdeps"
+official() {
+	f=$(find "$B/official" -name "$1-[0-9]*.pkg")
+	[ "$(echo "$f" | wc -w)" -eq 1 ] || { echo "mkpkgrepo: not one $1 package: $f" >&2; exit 1; }
+	echo "$f"
+}
+f=$(official libdrm)
 sh "$HOME/fbsd-unkernel/libdrm/mklibdrm.sh" "$f" \
     "$HOME/fbsd-unkernel/libdrm/patches" "$B/repo/All"
-[ "$(find "$B/repo" -type f | wc -l)" -eq 1 ] ||
-    { echo "mkpkgrepo: the repository has more than libdrm" >&2; exit 1; }
+f=$(official xwayland-satellite)
+d=$(find "$B/satdeps" -name 'libxcb-[0-9]*.pkg')
+[ "$(echo "$d" | wc -w)" -eq 1 ] || { echo "mkpkgrepo: not one libxcb package: $d" >&2; exit 1; }
+d=$(dirname "$d")
+sh "$HOME/fbsd-unkernel/satellite/mksatellite.sh" "$f" \
+    "$HOME/fbsd-unkernel/satellite/patches" "$d" "$B/repo/All"
+[ "$(find "$B/repo" -type f | wc -l)" -eq 2 ] ||
+    { echo "mkpkgrepo: the repository is not libdrm and xwayland-satellite" >&2; exit 1; }
 EOT
 then
 	tail -5 "$LOG" >&2
-	die "building libdrm failed ($LOG)"
+	die "building the packages failed ($LOG)"
 fi
 # 2. The catalog, signed: the key is pkg repo's stdin (no core file).
 $SSH "$KB_HOST" sh -c "'ulimit -c 0 && exec pkg-static repo --hash fbsd-unkernel/pkgrepo/repo rsa:/dev/stdin'" \
@@ -113,11 +131,13 @@ V="sudo pkg-static -o ABI=FreeBSD:16:aarch64 -o IGNORE_OSVERSION=yes \
 # pkg update succeeds after dropping a repository whose signature fails:
 # the catalog must be there afterwards.
 $V update -f
-[ "$($V rquery -r unkernel %n)" = libdrm ] ||
-    { echo "mkpkgrepo: the catalog is not libdrm alone" >&2; exit 1; }
+[ "$($V rquery -r unkernel %n | sort | tr '\n' ' ')" = "libdrm xwayland-satellite " ] ||
+    { echo "mkpkgrepo: the catalog is not libdrm and xwayland-satellite alone" >&2; exit 1; }
 $V rquery -r unkernel %At libdrm | grep -qx kwgpu-libdrm ||
     { echo "mkpkgrepo: the catalog's libdrm is not ours" >&2; exit 1; }
-$V fetch -y -r unkernel -o "$B/vout" libdrm
+$V rquery -r unkernel %At xwayland-satellite | grep -qx kw-xwayland-satellite ||
+    { echo "mkpkgrepo: the catalog's xwayland-satellite is not ours" >&2; exit 1; }
+$V fetch -y -r unkernel -o "$B/vout" libdrm xwayland-satellite
 echo "mkpkgrepo: pkg accepts it"
 EOT
 then
@@ -131,7 +151,7 @@ rm -rf "$NEW"
 mkdir -p "$NEW"
 rsync -a --delete -e "$SSH" "$KB_HOST:fbsd-unkernel/pkgrepo/repo/" "$NEW/"
 node "$TOP/scripts/pkgrepo-verify.ts" "$NEW" "$PUB"
-sh "$TOP/scripts/test-libdrm-pref.sh" "$NEW" >> "$LOG" 2>&1 ||
-    die "pkg would take FreeBSD's next libdrm over ours ($W/logs/test-libdrm-pref.log)"
+sh "$TOP/scripts/test-pkgrepo-pref.sh" "$NEW" >> "$LOG" 2>&1 ||
+    die "pkg would take FreeBSD's next release over ours ($W/logs/test-pkgrepo-pref.log)"
 rm -rf "$OUT"
 mv "$NEW" "$OUT"

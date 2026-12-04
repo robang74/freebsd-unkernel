@@ -4,13 +4,14 @@
 // Check our package repository (scripts/mkpkgrepo.sh) before it is
 // published (scripts/deploy-pages.sh): DIR holds exactly meta, meta.conf,
 // the two catalog archives pkg reads (data.pkg, packagesite.pkg) and the
-// one package they list; each archive's signature verifies with PUBKEY, the
+// packages they list; each archive's signature verifies with PUBKEY, the
 // image's key (pkg's "pubkey" scheme: RSA with SHA-256 over the SHA-256, in
-// hex, of the archive's catalog file); both catalogs list libdrm alone,
-// annotated kwgpu-libdrm (scripts/mklibdrm.sh), at a path under
-// All/Hashed/ that is the package file, of the listed size. The package's
-// checksum is pkg's own encoding: mkpkgrepo.sh has the build host's pkg
-// fetch it, and a guest's pkg checks it.
+// hex, of the archive's catalog file); both catalogs list libdrm and
+// xwayland-satellite alone, annotated kwgpu-libdrm (scripts/mklibdrm.sh)
+// and kw-xwayland-satellite (scripts/mksatellite.sh), each at a path
+// under All/Hashed/ that is the package file, of the listed size. A
+// package's checksum is pkg's own encoding: mkpkgrepo.sh has the build
+// host's pkg fetch it, and a guest's pkg checks it.
 //   node scripts/pkgrepo-verify.ts DIR PUBKEY   -> exit 1 naming the failure
 import { createHash, createPublicKey, verify } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -69,30 +70,39 @@ function catalog(archive: string, name: string): string {
 }
 
 type Pkg = { name?: unknown; repopath?: unknown; pkgsize?: unknown; annotations?: Record<string, unknown> };
-function one(list: Pkg[], what: string): Pkg {
-	if (list.length !== 1 || list[0].name !== "libdrm")
-		die(`${what} lists ${list.map((p) => String(p.name)).join(", ") || "nothing"}, not libdrm alone`);
-	if (list[0].annotations?.["kwgpu-libdrm"] === undefined)
-		die(`${what}: libdrm is not ours (no kwgpu-libdrm annotation)`);
-	return list[0];
+// The packages the catalogs list, and each one's annotation.
+const ours = new Map([["libdrm", "kwgpu-libdrm"], ["xwayland-satellite", "kw-xwayland-satellite"]]);
+function each(list: Pkg[], what: string): Map<string, Pkg> {
+	const names = list.map((p) => String(p.name));
+	if (names.length !== ours.size || names.some((n) => !ours.has(n)) || new Set(names).size !== names.length)
+		die(`${what} lists ${names.join(", ") || "nothing"}, not ${[...ours.keys()].join(" and ")}`);
+	for (const p of list)
+		if (p.annotations?.[ours.get(String(p.name))!] === undefined)
+			die(`${what}: ${String(p.name)} is not ours (no ${ours.get(String(p.name))} annotation)`);
+	return new Map(list.map((p) => [String(p.name), p]));
 }
 
 const conf = readFileSync(join(dir, "meta.conf"), "utf8");
 if (!/^data = "data";$/m.test(conf) || !/^manifests_archive = "packagesite";$/m.test(conf) ||
     !/^packing_format = "tzst";$/m.test(conf))
 	die("meta.conf names other catalog files than data.pkg and packagesite.pkg");
-const data = one((JSON.parse(catalog("data.pkg", "data")) as { packages: Pkg[] }).packages ?? [], "data.pkg");
-const site = one(catalog("packagesite.pkg", "packagesite.yaml").split("\n").filter((l) => l)
+const data = each((JSON.parse(catalog("data.pkg", "data")) as { packages: Pkg[] }).packages ?? [], "data.pkg");
+const site = each(catalog("packagesite.pkg", "packagesite.yaml").split("\n").filter((l) => l)
     .map((l) => JSON.parse(l) as Pkg), "packagesite.pkg");
-const path = data.repopath;
-if (typeof path !== "string" || !/^All\/Hashed\/libdrm-[^/]+\.pkg$/.test(path) || site.repopath !== path)
-	die(`the catalogs' package path is not one file in All/Hashed: ${String(path)}`);
-const st = statSync(join(dir, path), { throwIfNoEntry: false });
-if (!st?.isFile() || st.size !== data.pkgsize)
-	die(`${path} is not a file of ${String(data.pkgsize)} bytes`);
+const paths: string[] = [];
+for (const [name, d] of data) {
+	const path = d.repopath;
+	if (typeof path !== "string" || !path.startsWith(`All/Hashed/${name}-`) ||
+	    !/^All\/Hashed\/[^/]+\.pkg$/.test(path) || site.get(name)!.repopath !== path)
+		die(`the catalogs' ${name} path is not one file in All/Hashed: ${String(path)}`);
+	const st = statSync(join(dir, path), { throwIfNoEntry: false });
+	if (!st?.isFile() || st.size !== d.pkgsize)
+		die(`${path} is not a file of ${String(d.pkgsize)} bytes`);
+	paths.push(path);
+}
 
 // Nothing else is published.
-const want = new Set(["meta", "meta.conf", "data.pkg", "packagesite.pkg", path]);
+const want = new Set(["meta", "meta.conf", "data.pkg", "packagesite.pkg", ...paths]);
 const have = (readdirSync(dir, { recursive: true, withFileTypes: true }))
     .filter((e) => !e.isDirectory())
     .map((e) => join(e.parentPath, e.name).slice(dir.replace(/\/$/, "").length + 1));
@@ -101,4 +111,4 @@ for (const f of have)
 		die(`${f} is not part of the repository`);
 if (have.length !== want.size)
 	die(`missing: ${[...want].filter((f) => !have.includes(f)).join(", ")}`);
-console.log(`pkgrepo-verify: ${path}, signed with ${pubFile}: ok`);
+console.log(`pkgrepo-verify: ${paths.join(", ")}, signed with ${pubFile}: ok`);

@@ -21,9 +21,10 @@
 # Vulkan (another) its translator, which ship in a directory named by
 # their hash (gl-<hash>/virgl.mjs, virgl.wasm and kwvk-naga.wasm, from
 # scripts/mkvirgl.sh; build.json records the unkernel
-# commit it was built from, which must be public), and our libdrm, which
-# guests take from our package repository at pkg/FreeBSD:16:aarch64/
-# (scripts/mkpkgrepo.sh; the image's /etc/pkg/unkernel.conf). The deploy
+# commit it was built from, which must be public), and our libdrm and
+# xwayland-satellite, which guests take from our package repository at
+# pkg/FreeBSD:16:aarch64/ (scripts/mkpkgrepo.sh; the image's
+# /etc/pkg/unkernel.conf). The deploy
 # refuses a repository that scripts/pkgrepo-verify.ts does not accept
 # with the image's key, and an image whose unkernel.conf names another site.
 # The previous deploy's files stay on the site for one more deploy
@@ -53,7 +54,10 @@
 # web/vite.config.ts). The desktop image's packages (GPL ones among them) are
 # FreeBSD's official packages, whose source is the public ports tree and
 # its distfiles; our libdrm's is distro/patches/libdrm and
-# scripts/mklibdrm.sh over the port's distfile.
+# scripts/mklibdrm.sh over the port's distfile, and our
+# xwayland-satellite's (MPL 2.0) distro/patches/xwayland-satellite and
+# scripts/mksatellite.sh over the port's distfile and the crates its
+# Cargo.lock pins.
 #   DESKTOP=0 scripts/deploy-pages.sh
 # deploys without the desktop image (no `desktop` in distros).
 #   DEPLOY_DRY_RUN=1 scripts/deploy-pages.sh

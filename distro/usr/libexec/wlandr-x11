@@ -10,10 +10,11 @@
 # program in place, with no relay restart. Without it, this exits 127 and
 # the relay refuses the waiting clients (the next one tries again).
 # xwayland-satellite finds Xwayland on PATH, which rc(8) does not give
-# /usr/local/bin.
+# /usr/local/bin; ahead of it, the Xwayland that exits when idle
+# (/usr/libexec/wlandr-xwayland/Xwayland).
 
 satellite=/usr/local/bin/xwayland-satellite
-PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin
+PATH=/usr/libexec/wlandr-xwayland:/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin
 export PATH
 
 if [ ! -x "${satellite}" ]; then

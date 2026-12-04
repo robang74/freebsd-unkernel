@@ -87,7 +87,7 @@ cmp -s "$B/syms.official" "$B/syms.ours" ||
 # One port epoch above the official package (2.4.134,1 -> 2.4.134,2):
 # pkg resolves a dependency by version, not by repository priority, so
 # ours must outrank every libdrm FreeBSD-ports will offer at its epoch
-# (scripts/test-libdrm-pref.sh), not only the one it offers now.
+# (scripts/test-pkgrepo-pref.sh), not only the one it offers now.
 base=${ver%%,*}
 epoch=0
 case $ver in *,*) epoch=${ver#*,};; esac

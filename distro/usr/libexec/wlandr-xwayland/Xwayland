@@ -1,0 +1,23 @@
+#!/bin/sh
+#
+# SPDX-License-Identifier: BSD-2-Clause
+#
+# Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com>
+#
+# The Xwayland that /usr/libexec/wlandr-x11 puts first on
+# xwayland-satellite's PATH (satellite passes Xwayland no arguments of
+# ours): the package's, with -terminate 5, so that it exits, and
+# satellite with it, 5 s after its last X client leaves; the relay starts
+# both again for the next client. Satellite's own X connection would
+# keep Xwayland running; our package of satellite marks it with XFixes'
+# client disconnect mode so that it does not count
+# (distro/patches/xwayland-satellite). With FreeBSD's package Xwayland
+# stays until the session ends.
+# An idle Xwayland keeps glamor's virgl context, which has objects in the
+# host's renderer, so the page could not suspend (snapshot: virtio-gpu
+# contexts in flight) after any X client, even eglinfo's probe of the X11
+# platform. The delay must be at least 3 s: the relay takes a satellite
+# that exits sooner for a failed start and refuses the X clients waiting
+# (wland server/src/xwayland.zig).
+
+exec /usr/local/bin/Xwayland "$@" -terminate 5

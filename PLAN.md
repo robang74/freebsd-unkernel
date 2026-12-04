@@ -1260,7 +1260,24 @@ Our machine is one user of it.
   `/usr/local/bin/xwayland-satellite` with `/usr/local/bin` on PATH
   (where satellite looks for Xwayland; rc(8)'s PATH lacks it). Before `pkg install xwayland-satellite` it exits 127 and
   the relay refuses the waiting clients, so installing it needs no relay
-  restart and closes no app.
+  restart and closes no app. `wlandr-x11` puts
+  `/usr/libexec/wlandr-xwayland` first on PATH, whose `Xwayland` runs the
+  package's with `-terminate 5` (satellite passes Xwayland no arguments
+  of ours): it exits, and satellite with it, 5 s after its last X
+  client leaves, and the next client starts both again. Satellite's own
+  window-manager connection would keep it running: our package of
+  xwayland-satellite (`distro/patches/xwayland-satellite`, built by
+  `scripts/mksatellite.sh` into our package repository, part G) sets
+  XFixes' client disconnect mode to terminate on it, as mutter does, so
+  that it does not count. FreeBSD's package lacks the patch; with it
+  Xwayland stays until the session ends. An idle Xwayland would hold
+  glamor's virgl context, whose objects in the host's renderer refuse a
+  snapshot; while any X app runs, GL or not, and for those 5 s after
+  the last, Suspend is refused for it.
+  X server state (xrdb resources, xset and setxkbmap settings) lasts
+  only as long as one server. The delay is at least the relay's 3 s
+  window in which a satellite that exits counts as a failed start (its
+  waiting X clients refused).
 - **Environment.** kwtty adds `XDG_RUNTIME_DIR=/var/run/xdg/<user>` to the
   environment it builds for every session and `vm.exec` (`account_env()`),
   `WAYLAND_DISPLAY=/var/run/wayland/wayland-0` and `DISPLAY=:0`; the
@@ -1727,14 +1744,25 @@ What follows from it:
   pkg resolves a dependency by version, not by repository priority (the
   priority decides only a named `pkg install`), so ours is one port epoch
   above FreeBSD's (`2.4.134,1` becomes `2.4.134,2`) and outranks every
-  later FreeBSD release at FreeBSD's epoch; `scripts/test-libdrm-pref.sh`,
+  later FreeBSD release at FreeBSD's epoch; `scripts/test-pkgrepo-pref.sh`,
   run by `mkpkgrepo.sh`, checks that a dependent package takes ours over a
   stand-in for FreeBSD's next release. Either way the repository wins for
-  every name its catalog lists, so its catalog lists libdrm alone and is signed with
+  every name its catalog lists, so its catalog lists only our builds
+  (libdrm, and xwayland-satellite below) and is signed with
   a key of ours whose public half is in the image (pkg checks it as it
   checks FreeBSD's); the guest trusts it no further than the page that
-  served its kernel. *Built:* `scripts/mkpkgrepo.sh` fetches FreeBSD's
-  libdrm on the build host, `mklibdrm.sh` rebuilds it, and `pkg repo
+  served its kernel. The same repository carries xwayland-satellite with
+  `distro/patches/xwayland-satellite` (the X client path above):
+  `scripts/mksatellite.sh` builds it on the build host with the host's
+  Rust (std for aarch64 built by `-Z build-std`, crates as the port's
+  `Cargo.lock` pins them), links it against the world's sysroot and
+  FreeBSD's aarch64 X libraries, and repacks the official package with
+  it, one port epoch up (`0.8.3_1` becomes `0.8.3_1,1`) and annotated
+  `kw-xwayland-satellite`; its needed libraries are the official one's
+  plus `libxcb-xfixes` (the patch's request). *Built:*
+  `scripts/mkpkgrepo.sh` fetches FreeBSD's libdrm and xwayland-satellite
+  on the build host, `mklibdrm.sh` and `mksatellite.sh` rebuild them,
+  and `pkg repo
   --hash` signs the catalog with our RSA key (the private half on the
   owner's machine at `PKG_SIGNING_KEY`, default
   `~/.config/freebsd-unkernel/pkg-signing.key`, mode 0600, outside git;

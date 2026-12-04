@@ -1047,9 +1047,10 @@ match boot cold.
 **Security.**
 
 - A snapshot is kernel memory: who supplies one has the kernel's rights
-  over the host's imports. The page restores only its own record and the
-  deploy's artifact, checked against the hash in `build.json`; it never
-  loads one from a file.
+  over the host's imports. The page restores its own record, the
+  deploy's artifact (checked against the hash in `build.json`) and, on
+  the share host, an opened share (section 3.18), which is untrusted: the
+  host withstands any snapshot. It never loads one from a file.
 - The shipped snapshot is public, and so is the random state in it. Every
   restore, before any thread is unparked, reseeds random(4) and the
   kernel's arc4random from the host, steps the seed generation word in
@@ -2512,6 +2513,716 @@ its `open` and `xdg-open`:
   preview of the guest's servers.
 
 The test is `scripts/test-transfers.sh`.
+
+### 3.18 Sharing a machine by link
+
+A signed-in user turns the running machine into a link. Whoever opens the
+link gets that machine: its data disk, its processes and its terminal
+tabs, continuing from where it was saved, in a place of its own that never
+touches the opener's own machine. Graphical windows are not carried
+(*Out of scope*).
+
+The numbers and service facts cited as "research N" are item N of
+`/Volumes/Optaine/fbsd-unkernel/design/share-research.md` (vendor
+documentation read 2026-12-03). What that file does not cover, and
+everything about Cloudflare R2, is marked provisional and listed under
+*Provisional values* with the test that settles it.
+
+The design is four constructions; the rest follows from them.
+
+1. **A share is a Pause whose record travels.** Pause already produces
+   everything a resume needs: the encoded snapshot and its description
+   (section 3.12, *save and resume*), on a data disk the host sealed. A
+   share uploads that record and the data disk's blocks. Opening one is
+   instant boot's restore (section 3.12): a disk made from shipped blocks,
+   `adoptDisks`, `kwfirstrun`, the reseed. No second save or restore path
+   exists.
+2. **A build is a directory named by its hash, and a share runs in it.** A
+   snapshot resumes only on the kernel that took it, and the page's
+   JavaScript, the renderer and the root image belong to that kernel as
+   much. Every deploy publishes its whole tree to the public store as
+   `builds/<build>/`; the site serves any kept tree at `/b/<build>/`. A
+   share names its build and opens there, on the bytes that saved it. No
+   rule about compatibility between a page and an older kernel is needed,
+   and no old Vercel deployment is.
+3. **Opened shares live on another origin.** A share is kernel memory
+   chosen by a stranger, run by a page that may be years old. It opens on
+   a second host name of the same Vercel project, the *share host*. The
+   browser keeps that origin's storage and cookies apart from the site's,
+   so "an opened share cannot touch my machine or my account" is the
+   same-origin policy and not a naming rule that every build must have
+   got right.
+4. **The server is a registry.** It knows who shared, how many bytes,
+   which build and until when, and it signs short-lived URLs. The bundle
+   is encrypted in the sharer's browser with a key that exists only in the
+   link's fragment; the server, the bucket and the database never hold
+   it.
+
+**What exists today.** The page saves and resumes a machine in the
+browser's own storage (`web/src/session.ts`, IndexedDB
+`fbsd-unkernel:session`; the data disk in OPFS, `fbsd-kwdata`) and starts
+first visits from the deploy's snapshot (`web/src/instant.ts`). It
+restores a snapshot from those two sources only (section 3.12,
+*Security*). The site is static, on GitHub Pages, without response
+headers of its own; there is no server, no account and no way to move a
+machine to another browser. unkernel's page has no sharing either, so
+there is nothing to mirror beyond the snapshot machinery.
+
+#### The bundle
+
+A share is three encrypted objects, or object series, under `s/<id>/` in
+a private R2 bucket. `<id>` is 128 random bits in base64url.
+
+| Object | Plain content | Size |
+| --- | --- | --- |
+| `m` | the manifest, JSON | under 1 MiB |
+| `k0`, `k1`, ... | gzip of the encoded snapshot (`encodeSnapshot()`) | 8 MiB for an idle machine (section 3.12: 69 MiB encoded) |
+| `d0`, `d1`, ... | gzip of the data disk as kwsparse | the disk's non-zero blocks, compressed |
+
+The data disk's base is a blank disk, so its kwsparse image
+(`OpfsDisk.exportParts()`, `unkernel/js/core/opfs-disk.ts`: the blocks
+that are not all zeros) is already the difference from the base. The root
+image and the Desktop image are not in the bundle: the build names them.
+The snapshot and the disk are separate streams so that a fresh boot
+(below) fetches the manifest and the disk alone.
+
+The manifest holds, all of it encrypted:
+
+- `v` (the format, 1), the share's id, the time, the sharer's optional
+  title;
+- the pins: the build id, the kernel's fingerprint and SHA-256, the root
+  image's name, SHA-256 and image id, the Desktop image's when the machine
+  ran on it, the unkernel commit. The page that opens the share compares
+  them with its own `build.json` and refuses a difference; the SDK's
+  fingerprint check stays the last guard;
+- the session's `SessionMeta` as Pause writes it: memory size, image,
+  network, GPU, the terminal tabs' numbers and session ids, the tab shown,
+  the console's last 64 KiB;
+- for each of the two streams: plain length, compressed length, chunk
+  count, and for the disk its size and block count.
+
+**Terminals.** A tab comes back as it does after Pause: the page attaches
+to its kwtty session and kwtty replays that session's last 64 KiB; the
+console shows its saved screen. The page's own scroll buffer beyond that
+is not in a saved record and is not in a share.
+
+**Encryption.** The key `K` is 32 random bytes. HKDF-SHA-256 with the
+share's id as salt derives one AES-256-GCM key per stream (`m`, `k`,
+`d`). A stream is cut into chunks of 1 MiB of plain bytes; chunk `i` is
+sealed with the nonce `i` (96 bits, big-endian) and one byte of
+associated data that is 1 on the stream's last chunk and 0 otherwise. A
+part is 64 sealed chunks, 64 MiB and 1 KiB, the last part shorter. A key
+seals one export only, so a nonce never meets two plaintexts: a part's
+sealed bytes are kept until its upload succeeds and a retry sends the
+same bytes; an export that starts over makes a new id and key.
+
+The reader takes the chunk counts from the manifest and so knows each
+chunk's index and which is last. A chunk moved, dropped, repeated, cut
+off or taken from another share fails its tag; bytes after the last chunk
+are refused. Nothing is usable before its stream's last chunk has
+verified: the disk's header is marked complete and the session record
+written only then. No whole-file hash is added: the tags already bind
+every byte to the key.
+
+Chunks are far smaller than parts because WebCrypto seals a buffer whole:
+the reader decrypts a part as its bytes arrive and holds one chunk. Parts
+are 64 MiB, as the Desktop image's are, so a failed transfer repeats
+little and uploads run three at a time. Both sizes are in the manifest.
+Range is not needed: a part is read whole. A part whose download breaks
+is asked for again from the chunk reached (`Range: bytes=N-`); an answer
+without the range is read from its start and skipped to there.
+
+**The link** is `https://<share host>/s/<id>#<K in base64url>`. Browsers
+do not send the fragment and carry it across the redirect below. Both
+hosts send `Referrer-Policy: no-referrer` and load no third-party
+script.
+
+#### Builds: a share runs on the build that saved it
+
+**The build id** is the first 16 hex digits of a SHA-256 over the sorted
+`sha256 path` lines of the build's tree. The tree is `index.html` and
+the files `build.json` lists as `shipped` (`scripts/pages-carry.ts`),
+without the package repository under `pkg/`, which belongs to the site
+and not to a build. `build.json` is part of the tree but not of the
+hash: the deploy writes the id into it as `build`, with `previous`, the
+id of the build it replaces. The tree can be served from any path: the
+page resolves every file against its own URL (`web/src/main.ts`
+`images()`; vite's `base: "./"`).
+
+**The store.** The deploy uploads the tree as `builds/<build>/...` to the
+public Vercel Blob store that holds the Desktop image, with a variant of
+`deploy/blob/publish.ts` and the token handling of `deploy/blob/env.ts`.
+A tree is 70 MB (kernel 5, root image 53, shipped snapshot 8, page and
+renderer 4), so a hundred kept builds cost under 0.20 USD a month
+(research 4) and no file is shared between trees: removing a build is
+removing a prefix. Blob and not R2 for three reasons: the publisher, the
+token rules and the page's pin on this store (`FBSD_IMAGE_STORE`) exist;
+the Desktop parts that a build names are there, so one cleanup walks one
+store; and a public R2 bucket needs a domain in a Cloudflare zone
+(believed; not in the research) and a second write credential on the
+Mac. What R2 would save is transfer, and
+a kept build's transfer is small beside a bundle's. Names are content
+hashes, so a later move of this store to R2, with the Desktop image, is a
+change of one base URL.
+
+**The path.** On the share host `/b/<build>/<path>` is a rewrite to
+`<store>/builds/<build>/<path>`, and `/b/<build>/` to its `index.html`.
+The browser sees one origin, so the page, its module workers
+(`new Worker(new URL(...), import.meta.url)` in `unkernel/js/web/`) and
+the renderer that loads `virgl.wasm` from beside itself work unchanged.
+That is why old bundles are served under a path and not from `blob:`
+URLs: a module worker's relative imports and a file found "beside
+itself" do not resolve from a `blob:` URL, and a `blob:` page would run
+the old code in the origin of whatever page made it. *Provisional:* that
+Vercel's headers, Range and cache hold through a rewrite to Blob (part
+S0); if not, each deploy carries the kept trees as static files under
+`b/<build>/`, as `pages-carry.ts` carries the previous deploy today.
+
+**Which builds are kept.** A share is created only on the site's current
+or previous build (the function reads both from its own `build.json`);
+any other tab is told to reload. `deploy/blob/prune.ts` deletes a
+`builds/<id>/` prefix only when `<id>` is neither of those two, is not in
+`GET /api/builds/live` (the builds with a share that has not expired) and
+was published more than a day ago; it deletes a Desktop part only when no
+kept tree's `build.json` names it; and it deletes nothing when it cannot
+fetch the list. Creation and pruning cannot race: the builds that accept
+new shares are always kept. This is the cleanup TODO.md asks for under
+*Blob store*, with the live shares added to its roots.
+
+**When the build is gone.** `GET /s/<id>` on the share host looks the
+share up and redirects to `/b/<build>/?share=<id>`. When the build is
+retired (below) or its `build.json` no longer answers from the store, it
+redirects to the current build with `&fresh=1`, and the share opens as a
+**fresh boot of the current build on the shared data disk**: the files,
+`/etc`, the installed packages, no running programs, no terminals, under
+a notice that stays ("Opened without its running programs: the build that
+saved this machine is no longer served"). A data disk meeting a newer
+image is what every returning visitor's does after a deploy (section
+3.5). The current page reads an older bundle's manifest and disk stream
+for this; that is the one place a newer page reads an older format, and
+`v` is there for it.
+
+**Retiring a build.** Setting `build.retired_at` (in the database
+console) sends every share on that build down the fresh path and lets
+prune remove it. It is the answer to a security bug found in an old page
+or kernel, and the reason a share that never expires does not oblige the
+site to serve a known-bad build for ever.
+
+**Failure mode.** A never-expiring share keeps 70 MB in the store for as
+long as it lives. A tree deleted by mistake, or a store lost, costs its
+shares their running programs, not their files.
+
+**Source.** A kept build keeps distributing its kernel, so its source
+commits must stay public for as long: the deploy's check (below) also
+requires a tag `site-<build>` on the kernel, unkernel and wland commits
+in their public repositories, so a later rebase of a branch cannot
+orphan them.
+
+#### The share host
+
+The Vercel project has two domains: the site (`freebsd.deglitch.com`,
+unchanged, so every visitor's data disk and saved session stay where they
+are) and the share host. They serve the same deployment and differ by
+routing: the share host answers `/` (the list of opened shares), `/s/`,
+`/b/`, `/api/share/v1/` and the privacy page, and nothing else; the site
+answers everything but `/s/` and `/b/`, which it redirects. Sign-in, its
+cookie and the sharer's API exist on the site only.
+
+The page learns which machine it runs from one value: `?share=<id>`
+gives the *profile* `<id>`, and every stored name derives from it (data
+disk `fbsd-kwdata-s-<id>`, its Web Lock, the session database
+`fbsd-unkernel:session:<id>`, a record in `fbsd-unkernel:profiles`). No
+profile is the visitor's own machine, with the names it has today. A
+page on the share host without a profile goes to the list instead of
+booting, so the site's default names are never created there.
+
+What the split costs: a second host name, which the relay must accept
+(below); a machine on the share host cannot be shared onward, since there
+is no sign-in there; and *Keep as my machine* downloads the link again
+instead of renaming a directory. What it buys is under *Security*.
+Shares opened in one browser still share the share host's origin with
+each other; one host name per build would separate those too, at the
+price of wildcard DNS and certificates, and is not done.
+
+The share host should be outside the site's registrable domain (the
+project's `*.vercel.app` name costs nothing; a domain of its own reads
+better): a sibling such as `share.deglitch.com` is same-site, so
+`SameSite=Lax` does not keep the cookie off its requests and it can set
+cookies for the parent domain. Whatever the name, the session cookie is
+host-only with the `__Host-` prefix and every state-changing route
+checks `Origin`.
+
+#### Sharing
+
+The top bar's Share button exists on the site, on a deployed build, in
+the tab that holds the data disk.
+
+1. **The dialog** shows the account (or "Sign in with GitHub / Google"),
+   the usage ("2 of 5 shares, 1.2 of 5 GiB"), an estimate of the size, a
+   title field, the expiry (1 day, 7 days, 30 days, Never; 30 days
+   chosen) and the warning, which is not collapsible: the link carries
+   the whole machine: its memory, with anything typed into it (passwords,
+   tokens, keys an agent holds), the whole data disk with its ssh keys,
+   histories and the remains of deleted files not yet overwritten;
+   anyone with the link can read and run it; deleting the share stops new
+   opens and does not recall copies; open windows are not carried.
+2. **Sign-in** runs in a popup, since a redirect would unload the
+   machine. The opener cannot be reached under COOP, so the popup's last
+   page says "done" on a `BroadcastChannel` and closes. Where the popup
+   is blocked the dialog offers Pause and a redirect; the machine resumes
+   on return.
+3. **Create.** `POST /api/shares` reserves a slot and returns the id, or
+   refuses (five shares, the store's cap, a stale build) before anything
+   is paused.
+4. **Pause.** The page calls `vm.snapshot({ commit, hold })` as Pause
+   does, with Pause's refusals (a stopped process, an open GL
+   application) and its commit: the session record is written first, so
+   a tab that dies during a share resumes as a paused machine. The
+   ten-minute limit of a hold does not run during a share.
+5. **Export and upload.** With the kernel held and the disk sealed, the
+   page streams the snapshot, then `exportParts()` of the disk, through
+   gzip (`CompressionStream`) and the sealing above into parts. For each
+   part it asks `POST /api/shares/<id>/parts` with the part's exact size
+   and PUTs it to the URL returned, three in flight, each tried three
+   times. The manifest goes last. `POST .../complete` makes the share
+   ready.
+6. **The link** is shown with Copy, and the machine continues by itself.
+   The key is kept in the browser's `localStorage` beside the id, so My
+   shares can show the link again in this browser; elsewhere it shows the
+   share without its link.
+
+Cancel, an upload that fails or a refused Pause deletes the share and
+lets the machine go on, as a failed Pause does. A tab closed mid-upload
+leaves a pending share, which counts against the quota until My shares
+or the daily job removes it; nobody can open it.
+
+**My shares** (in the dialog) lists each share with its title as this
+browser knows it, size, date, expiry and state, with Copy link and
+Delete. There is no delete secret: the account that made a share is the
+one authority over it, and a second secret would be one more thing to
+leak.
+
+#### Opening
+
+1. `https://<share host>/s/<id>#K` redirects to the share's build, or to
+   the current one for a fresh boot. The fragment follows.
+2. That page finds no profile `<id>` and asks `GET /api/share/v1/<id>`
+   for the signed URLs. It fetches and decrypts the manifest, checks the
+   pins, and shows the **preview card**: title, when it was saved, image
+   and memory, number of terminals, bytes to download and bytes of
+   storage needed, the expiry; that it was saved by someone else, runs
+   apart from the visitor's own machine, starts running its programs at
+   once, and has its network off until connected. Every string from the
+   manifest is shown as text. A link without its key, or with a wrong
+   one, fails here with "The link is incomplete". The buttons are Open,
+   Keep as my machine and Cancel.
+3. **Open** checks `navigator.storage.estimate()` against the bytes
+   needed and refuses with both numbers when they do not fit. Then it
+   reads the disk parts, one ahead, through decryption and
+   `DecompressionStream` into a kwsparse stream that formats the
+   profile's OPFS disk in the data worker; then the snapshot parts into
+   a Blob. The declared lengths bound what is written: a stream that
+   inflates past its manifest's length is dropped. The profile's record
+   is written last. A profile cut off before that is erased at the next
+   visit and the download starts again.
+4. **Restore**, as instant boot: `createKernelOn({ restore, adoptDisks:
+   true, ... })` with the memory, image and devices the manifest names,
+   on the root image of this build and the disk just made (a new disk has
+   write generation 0, which `adoptDisks` requires). The kernel reseeds
+   as on every restore. The page shows the saved console screen, holds
+   input and runs `/usr/libexec/kwfirstrun`, then attaches the tabs and
+   removes the fragment from the address bar.
+5. **kwfirstrun** gains two steps, harmless where there is nothing to
+   do: it removes saved entropy files, and when `/etc/ssh/ssh_host_*`
+   exist it replaces them (`ssh-keygen -A`) and restarts a running sshd.
+   The sharer and every other opener hold the old host keys; after this
+   step nobody else holds this machine's. The disk carries no marker as
+   the instant template does: the profile's record has `firstrun:
+   pending` until kwfirstrun exits 0, and while it is pending the page
+   runs kwfirstrun after any start of that profile, with input and the
+   network held.
+6. **The network** device is there when the snapshot had one, as a
+   restore requires, but the page gives it a relay that is held: every
+   connection fails as it does when the relay is unreachable. The top bar
+   says "Network off" with Connect; Connect releases it for this
+   profile from then on. An opened link therefore cannot report that it
+   was opened, or use the relay, before a click.
+7. From the guest's first write the profile is an ordinary machine on
+   the share host: Pause and resume on its own record, on its build
+   while that is served, cold on the current build afterwards. The top
+   bar carries a "Shared machine" mark that guest output cannot cover.
+   The share host's front page lists the profiles in this browser with
+   their sizes, Open and Delete. Opening the same link again offers
+   Continue or Start again from the link.
+
+A restore the SDK refuses (not enough memory in this browser, a device
+it lacks) offers the fresh boot on the disk already downloaded.
+
+**Keep as my machine** makes the share the visitor's own machine on the
+site. The share host cannot write the site's storage, so the button
+navigates to `https://freebsd.deglitch.com/#keep=<id>.<K>`, and the
+site's page, the current build, asks on its own card: what is replaced
+(the visitor's data disk, its size, and a saved session), a box to tick,
+and a button that waits 600 ms as `ask.ts` does. It needs the data
+disk's lock. It then erases the disk, installs the bundle as the default
+profile and restores it when the share's build is the current one, or
+boots fresh on its disk otherwise, with kwfirstrun and the held network
+as above. It starts from the link's state: changes made in a profile on
+the share host are not carried, and both cards say so. Nothing happens
+on the site without that confirmation, whoever made the link.
+
+#### The server
+
+Vercel Functions in `web/api/`, thin entries over handlers in
+`web/server/` that take their database, bucket and clock as arguments so
+the tests run them without Vercel. Requests are small JSON; no bundle
+byte passes through a function (research 8).
+
+| Route | Host | Who | Does |
+| --- | --- | --- | --- |
+| `/api/auth/*` | site | anyone | Better Auth's handler: GitHub and Google sign-in, session, sign-out, delete account |
+| `GET /api/shares` | site | user | the user's shares and usage |
+| `POST /api/shares` | site | user | `{ build, expiry, format }`: a pending share; returns its id |
+| `POST /api/shares/<id>/parts` | site | owner | `{ stream, index, size }`: reserves `size`, returns a presigned PUT |
+| `POST /api/shares/<id>/complete` | site | owner | checks the bucket against the reservations; ready |
+| `DELETE /api/shares/<id>` | site | owner | deletes the objects, then the row |
+| `GET /api/builds/live` | site | anyone | ids of builds with a live share, for prune |
+| `GET /s/<id>` | share | anyone | redirect to the build, or to the current one with `fresh=1` |
+| `GET /api/share/v1/<id>` | both | anyone | state, build, expiry, size, and presigned GETs for every object, valid 1 h |
+| `GET /api/cron/expire` | site | Vercel Cron (`CRON_SECRET`) | the daily cleanup |
+
+The open route is the one interface an old page uses against a newer
+server, hence the version in its path; its answer only grows.
+
+**Sign-in.** Better Auth (pinned; 1.7.29 at research 9) with the GitHub
+and Google providers, `baseURL` the site, no other trusted origin, its
+rate limiter on, on a `pg` Pool over Neon's pooled `DATABASE_URL`
+(research 10, 13). Accounts link only when the provider vouches for the
+e-mail address (research 11: the default; `trustedProviders` stays
+empty). A sign-in that yields no verified address is refused and none is
+made up, since a made-up address could collide with a real one. The
+Google provider is configured only when its credentials are set, so the
+site can run with GitHub alone while Google's verification is pending.
+
+**Storage.** One private R2 bucket. The functions sign S3 requests
+(SigV4) with a key scoped to that bucket and held only in Vercel's
+environment: presigned PUT for `s/<id>/<stream><index>` with
+`Content-Length` among the signed headers, so the object can only be the
+size reserved; presigned GET valid one hour; list and delete from the
+server. Signing is arithmetic, so the open route costs one database read.
+The bucket's CORS rule allows GET and PUT from the two origins.
+
+**Schema** (Neon Postgres, beside Better Auth's `user`, `session`,
+`account` and `verification`; applied with `psql` from a committed
+`schema.sql`, the connection string in a mode-0600 file outside the
+tree, as the Blob token is kept):
+
+```sql
+create table build (
+    id          text primary key,       -- 16 hex digits
+    first_share timestamptz not null default now(),
+    retired_at  timestamptz             -- set: its shares open fresh
+);
+create table share (
+    id          text primary key,       -- 128 random bits, base64url
+    user_id     text not null references "user"(id),
+    build_id    text not null references build(id),
+    format      int  not null,
+    status      text not null check
+                (status in ('pending', 'ready', 'deleting', 'removed')),
+    snap_parts  int  not null default 0,
+    disk_parts  int  not null default 0,
+    bytes       bigint not null default 0,  -- reserved; stored once ready
+    expiry      text not null check
+                (expiry in ('1d', '7d', '30d', 'never')),
+    created_at  timestamptz not null default now(),
+    expires_at  timestamptz,            -- null: never, or still pending
+    removed_why text
+);
+create index share_user on share (user_id);
+create table share_block (user_id text primary key, why text not null);
+create table setting (key text primary key, value text not null);
+```
+
+**Quota.** Each check runs in one transaction under
+`pg_advisory_xact_lock` on the user. A user's live shares are the rows
+that are pending, deleting, or ready and not expired. Create refuses a
+sixth, a blocked user, a build that is not the site's current or
+previous one, and a total over the store's cap. A part is accepted only
+as the next index of its stream, at most 64 MiB and 1 KiB, and only
+while the user's `bytes` over all live shares, plus this part, stay
+within 5 GiB; it adds its size to `bytes`. Complete lists `s/<id>/` in
+the bucket and requires exactly the objects reserved, their sizes
+summing to `bytes`; anything else leaves the share pending and says
+what differs. It sets `expires_at` from the expiry chosen. So the quota
+counts bytes the bucket holds, and the signature keeps an upload from
+exceeding its reservation in the first place. The store's cap (`setting`
+`store_cap_bytes`, 1 TB to start) is checked at create only: it can be
+overshot by what the shares being uploaded at that moment may still add,
+5 GiB each.
+
+**Cleanup.** The daily job marks ready shares past `expires_at` and
+pending ones older than 24 h as deleting; deletes the objects and then
+the row of every deleting share; deletes the objects of removed shares
+and keeps their rows, so the link answers "removed"; and deletes any
+object under `s/` older than a day whose id has no row. Each step can be
+repeated, and a run that hits the function's time limit (research 8)
+goes on the next day. The open route checks `expires_at` itself, so a
+share closes on time whenever the job runs.
+
+R2 lifecycle rules do not take this over. A rule deletes by prefix and
+age, so expiry classes would go into object names and be kept in step
+with `expires_at`; a rule cannot cover a Never share's abandoned upload,
+a delete that failed half way or a takedown; and a wrong rule deletes
+live data silently. The job is needed for those anyway and deletes cost
+nothing, so the registry stays the only place that says when a share
+ends.
+
+**Takedown, blocking and switches** are rows changed in Neon's console,
+with no admin route to defend: `status = 'removed'` closes a share at
+its next open and the job (run by hand from Vercel's dashboard) deletes
+its objects; a `share_block` row stops a user from creating; `setting`
+rows `create` and `open` turn each off for everyone with a plain
+message; `build.retired_at` retires a build.
+
+#### The site on Vercel
+
+The site is a Vercel project under the host name it had on GitHub Pages,
+so the origin, and with it every visitor's stored machine, is the same.
+
+- **Deploy.** `scripts/deploy-site.sh` is `deploy-pages.sh` with another
+  last step. It keeps every check: the kernel, unkernel and wland
+  commits public and their trees clean, with the `site-<build>` tags,
+  the package repository verified, the instant artifact matched
+  to the kernel and root, the Desktop image's base. It then computes the
+  build id, publishes the tree to `builds/<build>/`, carries the previous
+  build's files (`pages-carry.ts`, taking them from the store's
+  `builds/<previous>/`), and runs `vercel build` and `vercel deploy
+  --prebuilt --prod` on the Mac. The kernel is never built by Vercel.
+- **Headers.** The generated `vercel.json` sets, on every path of both
+  hosts, `Cross-Origin-Opener-Policy: same-origin`,
+  `Cross-Origin-Embedder-Policy: require-corp`, `Referrer-Policy:
+  no-referrer`, `X-Content-Type-Options: nosniff` and `X-Frame-Options:
+  DENY`; `build.json` and `index.html` are `no-cache` and hashed names
+  immutable. It also holds the host-conditional routes, the `/b/`
+  rewrite and the cron entry.
+- **Cross-origin isolation** is what SharedArrayBuffer, and so SMP,
+  needs; a static host that sets no response headers cannot give it. The
+  development server sends both headers (`web/vite.config.ts`
+  `isolation`), so the page is known to run isolated. What each
+  cross-origin load needs:
+
+  | Load | Under `require-corp` |
+  | --- | --- |
+  | Desktop parts from Blob | `fetch` in CORS mode; Blob answers `Access-Control-Allow-Origin: *` (section 3.15). No change |
+  | bundle parts from R2 | CORS mode; the bucket's CORS rule names both origins, and answers the PUT's preflight |
+  | the Wisp WebSocket | not subject to COEP; the relay checks `Origin` |
+  | kernel, root, snapshot, `gl-<hash>/`, workers | same origin, beside the page or through `/b/`. A worker's script needs the COEP header on its own response, which "every path" gives |
+  | sign-in popup | COOP cuts `window.opener`; the flow uses a `BroadcastChannel` |
+  | account pictures | not loaded |
+
+- **Relay.** `deploy/wisp` accepts the site's origin; it must accept the
+  share host's too. The relay already takes a list (`WISP_ORIGINS`);
+  `nginx.conf` compares with one string and becomes a `map` (the TODO.md
+  item under *Wisp relay*).
+- **Secrets.** `BETTER_AUTH_SECRET`, the two OAuth client secrets,
+  `DATABASE_URL`, the R2 key and `CRON_SECRET` are Sensitive variables
+  of the Production environment and exist nowhere else: not in the
+  repository, `scripts/local.env`, an argument list or a log. The static
+  tree is built on the Mac, which has none of them, so no page file can
+  contain one. Preview deployments get no production credential.
+  Deployment Protection keeps generated deployment URLs from being a
+  second public origin of the API.
+- **Privacy page.** `/privacy.html`, linked from the page's footer,
+  which Google's verification requires of the home page (research 14).
+  It says what is kept: the provider's account id, name and verified
+  e-mail address; sessions with the address and browser they came from;
+  for each share its owner, size, build and dates; bundles that the site
+  cannot read; the hosts' request logs. It says how long, how to delete
+  a share or the account (which deletes its shares), and where to report
+  a share.
+
+#### Abuse and budget
+
+Only signed-in accounts create shares, so every bundle has an owner who
+can be blocked, and the quota bounds what an account can store. The site
+cannot inspect a bundle; a report must come with the link or its id, and
+takedown is by id.
+
+Downloads cost nothing on R2, which is why bundles are there: 10 TB of
+opens a month would be over 500 USD on Blob (research 4: 0.05 USD per
+GB). Storage is bounded by the store's cap. What an open costs on Vercel
+is one function call, plus the kept build's files through the rewrite,
+which the CDN caches. Vercel's WAF limits requests per address (research
+7): sign-in routes, share creation and part requests, and the open
+routes, each with a rule of its own. Spend Management on the project is
+the last stop; the `create` and `open` switches are there to be used
+before it pauses the whole site.
+
+#### Failures
+
+| Case | What happens |
+| --- | --- |
+| build retired or missing | fresh boot of the current build on the shared disk, with the notice |
+| store at its cap; sharing switched off | Create is refused before Pause; the machine is untouched |
+| Pause refused | as Pause: the reason is shown, the share deleted |
+| a part's upload fails three times; Cancel | the share is deleted, the machine continues |
+| tab closed during an upload | the machine is a paused session; the pending share goes after 24 h or by Delete |
+| server, database or bucket down | sharer: as a failed upload. Opener: an error and Retry; a partial profile is erased |
+| link expired, deleted or removed | a page that says which; a profile already in this browser still opens from the list |
+| key missing or wrong | "The link is incomplete", before any download |
+| not enough storage | refused before the download with both numbers; a quota error part way erases the partial profile. The visitor's own machine is on another origin |
+| tab closed during a download | the next visit starts the download again |
+| restore refused | fresh boot on the downloaded disk is offered |
+| kwfirstrun fails | input and network stay held; the page says so and runs it again at the next start |
+
+#### Security
+
+**What is protected:** the opener's own machine (data disk, saved
+session) and account; the opener's browser and address; the sharer's
+bundle from everyone without the link; the site's budget.
+
+**A hostile share.** The sharer chooses every byte of kernel memory and
+disk, and holds the key, so encryption protects nothing here.
+
+- Section 3.12 lets the page restore a snapshot from its own storage or
+  the deploy only. A share is a third, untrusted source, and that
+  section's rule becomes: the host withstands any snapshot.
+  `decodeSnapshot()`, each device's restore, the kwsparse reader and the
+  manifest parser take hostile input; part S2 reviews them as such and
+  adds a test that feeds them damaged input. Lengths are bounded by the
+  manifest and the manifest by fixed limits (memory at most the largest
+  setting, the disk at most the data disk's size).
+- After the restore the guest is hostile, which the host's imports
+  already assume of any guest. What each reaches: *open a URL* and
+  *download a file* act only on a click in a question that shows the
+  guest's words as text (section 3.17); the *relay* is held until
+  Connect, and then has the limits it has for everyone; the *GPU* and
+  *audio* paths are the ones any web page reaches through WebGL and
+  WebAudio, plus the renderer's wasm, which is confined to the page;
+  the clipboard reaches the guest only when the user pastes.
+- What a hostile guest has that a hostile web page lacks is our
+  origin's name and storage. So it gets an origin with nothing in it:
+  on the share host there is no cookie, no account route and none of
+  the visitor's own machine. A bug in a page years old, in a build an
+  attacker picked for it, reaches the other shares opened in that
+  browser and stops there. Retiring the build removes even that.
+- It can draw anything inside a terminal or a window. The "Shared
+  machine" mark and the page's own dialogs are outside what the guest
+  draws.
+- *Keep as my machine* brings a share into the site's origin: only
+  after the site's own confirmation, only on the current build, as
+  hostile a guest as a script the user downloads and runs.
+
+**A leaked link** gives everything, and read access only: nobody but
+the owner's account can write `s/<id>/`, and a ready share's objects are
+never rewritten. The answers are the expiry, Delete, and keeping the key
+out of every request, log and referrer. A leaked presigned URL, or the
+id alone, gives ciphertext for an hour. Deleting a share does not stop
+URLs already signed; they end within the hour, with the objects gone
+sooner.
+
+**The operator and the hosts.** Vercel, Neon and Cloudflare hold
+ciphertext and the registry. The site serves the code that handles the
+key, so encryption does not protect a share from the site itself.
+
+**Tokens.** As under *Secrets*. The R2 key can read and write one bucket
+of ciphertext; the Blob token stays on the Mac under the rules of
+section 3.15; no token reaches a page.
+
+**Accounts.** Linking follows the provider's verified address only.
+Whoever controls that address at either provider controls the account,
+which can list, create and delete shares and cannot read one: the
+server has no keys.
+
+**Cross-site requests.** The cookie is `HttpOnly`, `Secure`,
+`SameSite=Lax`, host-only. Every route that changes state takes JSON by
+POST or DELETE and requires `Origin` to be the site exactly, as Better
+Auth does for its own (research 12). The API sends no CORS headers. No
+page can be framed.
+
+**Left open, on purpose:** a recipient who is given a link is given the
+sharer's secrets, which only the warning addresses; the processes of a
+restored share keep the address layout and stack canaries the sharer
+knows (the list in section 3.12, with no inbound network path to use
+them through); a share cannot be recalled from someone who opened it.
+
+#### Host changes in unkernel
+
+Local commits on the fork, as `adoptDisks` was (section 3.9):
+
+1. `OpfsDisk` formats from a kwsparse *stream*. `format()` is already
+   `beginFormat()`, `putBlocks()` in batches of 256 and
+   `completeFormat()`; today the image must be decoded whole in memory
+   (`importDataDisk()`), which a disk of several GiB cannot be.
+2. A held network: the Wisp backend (`js/core/net-wisp.ts`), which dials
+   at the first connection, takes `held` and refuses until a release
+   message crosses to the worker.
+3. The review and the damaged-input test of the restore path, above.
+
+#### Provisional values
+
+| Value | Settled by | If it fails |
+| --- | --- | --- |
+| headers from `vercel.json` reach static files, functions and rewritten responses; `crossOriginIsolated` is true on both hosts | S0, a test deploy | kept trees as static files under `b/` in each deployment |
+| a rewrite to Blob answers Range with 206, is cached, and keeps `application/wasm` and `text/javascript` | S0 | the same |
+| Vercel serves the 53 MB root image as a static file | S0 | `build.json` names it in the store, which `distro.ts` already accepts |
+| R2 refuses a presigned PUT whose length differs from the signed one; its CORS rule covers presigned GET, PUT and the preflight; Range works | `scripts/test-r2.sh` on a test bucket | sizes are enforced at Complete alone (an oversize object lives until then or the daily job); Range is only an optimisation |
+| `exportParts()` of a multi-GiB disk stays out of the JS heap in Chromium, Firefox and Safari | S5, a 3 GiB disk | a two-pass streaming export in unkernel |
+| 64 MiB parts, 1 MiB chunks, three uploads at once; an idle share near 8 MiB | S5, timed at 100 MiB and 3 GiB | other constants; they are in the manifest |
+| Better Auth takes a `__Host-` cookie name and yields GitHub's verified address | S3 | another provider setting, or refuse such sign-ins |
+| `vercel build` on the Mac needs no Sensitive variable; Deployment Protection covers generated URLs | S1 | build on Vercel from a prepared tree; an `Origin`/`Host` check in every route (present anyway) |
+| WAF limits, the 24 h for pending shares, the 1 TB cap | the first weeks' logs | changed in place |
+
+#### Parts
+
+Each is one reviewed commit with its test; the last column is the case
+that must fail, or differ, to show the test reaches the code. Node tests
+run the handlers against a local PostgreSQL and a local S3 server
+(MinIO), so the signing is exercised without a cloud secret.
+
+| Part | Content | Exit test | Must fail or differ |
+| --- | --- | --- | --- |
+| S0 | the experiments above, on a throwaway Vercel project and R2 bucket | `test-site-spike.sh`, `test-r2.sh`: each row of the table answered and recorded here | a response without the two headers is not isolated; a PUT one byte longer than signed is refused |
+| S1 | `deploy-site.sh`, the build id, `builds/<build>/`, `vercel.json`, relay origins, privacy page; DNS | `test-site.sh`: a dry run's tree hashes to its `build`; the live site is isolated, starts instantly and boots Desktop; `/b/<build>/` on the share host boots the same build | an unpushed kernel commit, a missing tag and a tree whose hash differs from `build` each stop the deploy; the relay refuses a third origin |
+| S2 | unkernel: streamed format, held network, restore-path review | unkernel's tests: a 1 GiB kwsparse stream formats a disk in bounded memory; a held relay refuses until released; damaged snapshots and images are refused with a reason | the whole-image import of the same stream exceeds the memory bound; an unheld relay connects |
+| S3 | schema, sign-in, the share routes, the daily job | `test-share-api.sh`: ten concurrent creates leave five; parts past 5 GiB are refused; Complete refuses a missing and an extra object; an expired share answers 410 and the job removes its objects and an orphan | without the advisory lock more than five are created; a request with another `Origin`, or to the share host, is refused; an unverified address does not link |
+| S4 | `web/src/bundle.ts`: streams, sealing, manifest | `tests/bundle-logic.ts` (Node): a round trip of 200 MiB in bounded memory | swapped chunks, a dropped last chunk, a chunk of another share, a wrong key, extra bytes and a stream inflating past its length each fail |
+| S5 | profiles; the Share dialog, sign-in popup, upload, My shares | `test-share.sh` (Chromium, two local origins): a machine with a file, a shell variable in a tab and a `sleep` is shared and the link shown; Cancel mid-upload leaves no row or object after the job | a share over the quota is refused before Pause; the session record exists while the upload runs |
+| S6 | opening: preview, download, restore, kwfirstrun, held network, the list | the same test goes on at the share origin: the file, the variable, the tab's replay and the `sleep` ending on guest time; two openers differ in hostuuid, ssh host key and `kern.arandom`; `fetch` fails until Connect | without kwfirstrun the host key is the sharer's; the site origin's data disk and session are byte-identical after; too little storage is refused before the download |
+| S7 | the fresh path, retiring, Keep as my machine, `prune.ts` | a retired build's share opens with the notice, its file there and no process; Keep replaces the site's disk only after the confirmation; prune's dry run keeps a build with a live share and the Desktop parts it names | with the share expired prune lists the build; prune with the list unreachable deletes nothing |
+
+#### Out of scope
+
+- **Windows.** Wayland and X applications are not carried, as after any
+  Pause (section 3.13, *Snapshots*), and a machine with an open GL
+  application cannot be shared at all. Restoring windows is a separate
+  project.
+- Sharing onward from the share host, resuming a download across a page
+  load, changing a share's expiry, a share protected by a password
+  beyond its link, and showing who shared.
+
+#### Owner decisions
+
+*Decided:*
+
+1. Opened shares run on a second host name outside the site's
+   registrable domain (the domain itself is still to be chosen).
+2. Builds are kept on the public Blob store, moving to R2 together with
+   the Desktop image if that move is made.
+3. Keep as my machine replaces the visitor's machine on the site from
+   the link's state, after the site's own confirmation.
+4. A never-expiring share keeps its build; the owner may retire any
+   build, and its shares then open fresh. Shares nobody opens have no
+   automatic end.
+5. Takedown, blocking, switches and retiring are done in the database
+   console; there is no admin route in the first version.
+6. The deploy requires a public `site-<build>` tag on each source
+   commit; pushing them is the owner's step.
+7. Sign-in launches with GitHub alone; Google follows once its
+   verification is through.
+8. The store's cap is 1 TB; Vercel's spend limit and the WAF rates are
+   set at S0.
 
 ## 4. Phases
 

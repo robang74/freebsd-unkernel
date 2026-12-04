@@ -763,6 +763,23 @@
   `pkg repo` on the build host, then here RSA over the SHA-256 hex of
   `data` and `packagesite.yaml` and the two tzst archives repacked with
   `signature` (the inverse of `scripts/pkgrepo-verify.ts`'s `catalog()`).
+- [Medium] Packages: retire our patched packages so the guest runs
+  FreeBSD's own, and the repository, its signing key and the epoch
+  games above go with them.
+  - libdrm: stock libdrm assumes every DRM node is on PCI (it reads
+    `hw.dri.N.busid`, then asks `/dev/pci` with `PCIOCGETCONF`). Have
+    `sys/wasm/dev/kwgpu` give the answer a virtio-gpu on a VM would:
+    `hw.dri.0.busid = pci:0000:00:01.0` and a minimal `/dev/pci` that
+    lists one device, vendor 0x1af4 device 0x1050. First confirm in
+    `xf86drm.c` that these are all its FreeBSD path asks. Then drop
+    `distro/patches/libdrm`, `scripts/mklibdrm.sh` and `rc.d/kwlibdrm`.
+  - xwayland-satellite: offer `distro/patches/xwayland-satellite` (the
+    XFixes disconnect mode TERMINATE) upstream. Separately, the root cause
+    is that Suspend refuses while any GPU context exists, even an idle
+    one: a Suspend that saves an idle context and rebuilds it on resume
+    would let Xwayland stay up, cover other long-lived GL programs too,
+    and make the patch unnecessary. Drop `scripts/mksatellite.sh` when
+    either lands.
 - [Medium] `scripts/mksatellite.sh` cargo runs the build scripts and
   proc-macros of every crate in xwayland-satellite's `Cargo.lock` (and
   fetches them from crates.io) as the build host's user, who has sudo and

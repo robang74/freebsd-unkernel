@@ -392,16 +392,28 @@
 
 ## Snapshots (PLAN.md section 3.12)
 
-- [High] `unkernel/js/core/gl-gpu.ts` `blocker()` / the guest's
-  virtio-gpu DRM: once a GL client has run and exited, the Desktop
-  session cannot be saved. After `eglinfo -B` (virgl on the page) returns,
-  Suspend is refused with "snapshot: virtio-gpu contexts in flight (a
-  program holds them)", and the 60 s wait for Paused times out
-  (`AFTER_FOOT='eglinfo -B' scripts/test-desktop-browser.sh`, without
-  FOOT_ONLY; it passes without AFTER_FOOT). Either the guest does not
-  destroy the client's context when its file closes, or the host keeps a
-  destroyed context in `#submitted`; find which, and make the test run
-  a GL client before it suspends.
+- [High] `distro/usr/libexec/wlandr-x11` (Xwayland under
+  xwayland-satellite): once any X11 client has run, the Desktop session
+  cannot be saved until Xwayland exits, which it never does. Suspend is
+  refused with "snapshot: virtio-gpu contexts in flight (a program holds
+  them)" (`AFTER_FOOT='eglinfo -B' scripts/test-desktop-browser.sh`:
+  eglinfo's X11 probe makes the relay start satellite and Xwayland).
+  Xwayland's glamor holds a virgl context that submitted (host
+  `VirglGpuBackend.blocker()`); kwgpu and the host are right: killing
+  Xwayland closes its DRM file, kwgpu sends CTX_DESTROY, satellite exits,
+  dev.kwgpu.0.files drops to 0 and the relay restarts both for the next
+  client. `-terminate` cannot be used as is: satellite 0.8.3 panics on
+  arguments it does not know ("Unrecognized argument"), and with it
+  added through a PATH wrapper for Xwayland, Xwayland 24.1 still never
+  exits, since satellite's -wm connection counts as a client (satellite
+  does not set XFixes' client disconnect mode). Options: patch satellite
+  to call XFixesSetClientDisconnectMode(Terminate) on its connections and
+  run Xwayland with `-terminate 5` (at least the relay's 3 s
+  failed-start window); or have wlandr-x11 end satellite once Xwayland
+  has had no client on /tmp/.X11-unix/X0 for a few seconds (sockstat);
+  or run Xwayland without glamor (no virgl for X GL apps). Branch
+  `wip/xwayland-terminate` has the wrapper and a test step (an X11 GL
+  client, then Xwayland and its context gone, then X again) that fails.
 - [Medium] `sys/sys/kpark.h` each park point repeats its loop's sleep
   channel and lock by hand (`KPARK_MSLEEP(chan, lock, ...)` followed by
   `msleep(chan, lock, ...)`), and nothing checks that the two match: a

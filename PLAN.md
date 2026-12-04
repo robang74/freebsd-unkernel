@@ -2744,13 +2744,16 @@ Shares opened in one browser still share the share host's origin with
 each other; one host name per build would separate those too, at the
 price of wildcard DNS and certificates, and is not done.
 
-The share host should be outside the site's registrable domain (the
-project's `*.vercel.app` name costs nothing; a domain of its own reads
-better): a sibling such as `share.deglitch.com` is same-site, so
-`SameSite=Lax` does not keep the cookie off its requests and it can set
-cookies for the parent domain. Whatever the name, the session cookie is
-host-only with the `__Host-` prefix and every state-changing route
-checks `Origin`.
+The share host is `freebsd-vms.deglitch.com`. It has its own origin, so
+storage (OPFS, IndexedDB) and host-only cookies stay apart from the
+site's, but it is same-site with `freebsd.deglitch.com`: `SameSite=Lax`
+does not keep the session cookie off its requests, and a page on it can
+set cookies for all of `deglitch.com`. Three rules close that, and each
+is a test in S3: the session cookie is host-only with the `__Host-`
+prefix (a cookie set for the parent domain cannot shadow it); every
+state-changing route checks `Origin`; and nothing on `deglitch.com`
+relies on a domain-wide cookie. A domain outside `deglitch.com` would
+not depend on these rules; the owner chose the shorter name.
 
 #### Sharing
 
@@ -3206,8 +3209,9 @@ run the handlers against a local PostgreSQL and a local S3 server
 
 *Decided:*
 
-1. Opened shares run on a second host name outside the site's
-   registrable domain (the domain itself is still to be chosen).
+1. Opened shares run on a second host name, `freebsd-vms.deglitch.com`
+   (same-site with the site; the three rules under *The share host*
+   hold for it).
 2. Builds are kept on the public Blob store, moving to R2 together with
    the Desktop image if that move is made.
 3. Keep as my machine replaces the visitor's machine on the site from

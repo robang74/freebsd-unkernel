@@ -11,7 +11,7 @@
 import assert from "node:assert/strict";
 import { checkMeta, GPU_DEFAULT, gpuBlocker, gpuOn, resumePlan, savedTerminals, ScreenTail, sessionMeta } from "../web/src/session.ts";
 import { instantFits, instantManifest, type InstantManifest } from "../web/src/instant.ts";
-import { chooseDistro, distroImages, imageUrl } from "../web/src/distro.ts";
+import { chooseDistro, distroImages, imageUrl, resumeRoot, rootRecord, rootTag, sameRoot, savedRoot } from "../web/src/distro.ts";
 import { AutoSuspend, AUTO_SUSPEND_DELAY_S, AUTO_SUSPEND_HOLD_MS, AUTO_SUSPEND_SAVE_FAILURES, AUTO_SUSPEND_TRIES, autoSuspendBlocker, autoSuspendChoice,
     autoSuspendDelay, LEAVE_OFFER_MS, LEAVE_STAYED_MS, Pause, SuspendSaveError, wantLeavePrompt, type SuspendFacts } from "../web/src/autosuspend.ts";
 import type { KernelSnapshot } from "../unkernel/js/core/snapshot.ts";
@@ -524,6 +524,55 @@ await check("pause: a save that fails leaves it running, and says why", async ()
 	await p.ok("stopped"); // stopped instead of held: nothing to continue
 	assert.equal(p.pause.state, "stopped");
 	assert.deepEqual(p.calls.notice, []);
+});
+
+// A saved session records its root image and resumes on it after a deploy
+// that changed the image, while the store has it; the record is pinned on
+// read as build.json is.
+await check("saved root", async () => {
+	const site = new URL("https://user.github.io/x/"), store = "https://abc123.public.blob.vercel-storage.com";
+	const K = 262144, part = (h: string, i: number, size: number) => ({ url: `${store}/desktop-${h}-${K}-${i}.part`, size });
+	const img = (h: string) => distroImages({ distros: [{ name: "desktop", url: part(h, 0, K).url, parts: [part(h, 0, K), part(h, 1, 3)], size: K + 3,
+	    prefetch: [[0, 10]] }] }, site, store).get("desktop")!;
+	const old = img("4258f96d92a72658"), now = img("16ce3bb83fb8c473");
+	const rec = rootRecord(old, site)!;
+	assert.deepEqual(rec, { url: part("4258f96d92a72658", 0, K).url, size: K + 3, parts: [part("4258f96d92a72658", 0, K), part("4258f96d92a72658", 1, 3)] });
+	const back = savedRoot(JSON.parse(JSON.stringify(rec)), site, store)!;
+	assert.equal(sameRoot(back, old), true);
+	assert.equal(sameRoot(back, now), false);
+	assert.equal(back.prefetch, undefined);
+	assert.equal(rootTag(back), "4258f96d");
+	// Through the session record.
+	const m = sessionMeta(snap, 1, { distro: "desktop", root: rec, net: false, gpu: true, screen: "", terminals: [], shown: 0 }, 7);
+	assert.deepEqual(checkMeta(JSON.parse(JSON.stringify(m)))?.root, rec);
+	assert.equal("root" in checkMeta(JSON.parse(JSON.stringify({ ...m, root: undefined })))!, false);
+	// An image beside the page by its name; one of unknown size not at all.
+	const min = distroImages({ distros: [{ name: "minimal", url: "minimal-0123abcd4567.uzip", size: 5 }] }, site, store).get("minimal")!;
+	assert.deepEqual(rootRecord(min, site), { url: "minimal-0123abcd4567.uzip", size: 5 });
+	assert.equal(sameRoot(savedRoot(rootRecord(min, site), site, store)!, min), true);
+	assert.equal(rootTag(min), "0123abcd");
+	assert.equal(rootRecord(distroImages({ files: { root: "m.uzip" } }, site, store).get("minimal")!, site), undefined);
+	// A record pointing elsewhere, or not adding up, is refused.
+	for (const bad of [null, 42, { ...rec, size: 0 }, { ...rec, url: "https://evil.example/d.uzip" },
+	    { ...rec, parts: [{ ...rec.parts![0], url: "https://evil.example/p" }, rec.parts![1]] }, { ...rec, size: K + 4 },
+	    { ...rec, url: rec.parts![1].url }, { url: "../minimal.uzip", size: 5 }, { url: "https://evil.example/m.uzip", size: 5 }])
+		assert.equal(savedRoot(bad, site, store), null, JSON.stringify(bad));
+	assert.equal(savedRoot(rec, site, ""), null);
+	assert.equal(checkMeta(JSON.parse(JSON.stringify({ ...m, root: "x" }))), null);
+	// The image a session resumes on.
+	const asked: string[] = [];
+	const gone = (set: boolean) => async (u: URL) => { asked.push(u.href); return set; };
+	assert.equal((await resumeRoot(undefined, now, "Desktop", site, store, gone(true)) as { root: unknown }).root, now);
+	assert.equal((await resumeRoot(rootRecord(now, site), now, "Desktop", site, store, gone(true)) as { root: unknown }).root, now);
+	assert.deepEqual(asked, []);
+	const r = await resumeRoot(rec, now, "Desktop", site, store, gone(false));
+	assert.equal(r.discard, undefined);
+	assert.equal(sameRoot((r as { root: typeof old }).root, old), true);
+	assert.deepEqual(asked, [part("4258f96d92a72658", 0, K).url]);
+	assert.deepEqual(await resumeRoot(rec, now, "Desktop", site, store, gone(true)),
+	    { discard: "it was saved on Desktop image 4258f96d, which this site no longer has (it has 16ce3bb8)" });
+	assert.deepEqual(await resumeRoot({ ...rec, size: 1 }, now, "Desktop", site, store, gone(false)),
+	    { discard: "it was saved on a Desktop image this page does not take" });
 });
 
 console.log(failed ? `session-logic: FAIL (${failed})` : "session-logic: PASS");

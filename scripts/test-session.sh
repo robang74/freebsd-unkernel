@@ -7,8 +7,9 @@
 # page in headless Chromium (tests/session-browser.mjs): closing asks and
 # staying offers Pause; Pause, reload (no question), resume quietly with
 # the terminal tabs attached and replayed; Pause and Continue in place; a
-# record of another kernel build, and one saved before a data disk write,
-# boot cold and delete the record.
+# deploy with another root image resumes on the record's own; a record
+# whose image is gone, one of another kernel build, and one saved before a
+# data disk write boot cold and delete the record.
 # Serves the page with scripts/web.sh on a port of its own.
 #   scripts/test-session.sh   -> PASS or FAIL; log in .../logs/test-session-*.log
 # PW names playwright-core's directory (with its cached Chromium); screenshots
@@ -44,6 +45,7 @@ for want in 'session-logic: PASS' 'leave question ok' 'pause (' 'other tab ok' \
     'paused no question ok' 'resume (' 'quiet resume ok' \
     'console screen ok' 'tab replay ok' 'tab variable ok' 'tmp file ok' \
     'pause continue (' 'key continues ok' \
+    'record root ok' 'other image resumes on its own ok' 'gone image boots cold ok' \
     'another build boots cold ok' 'written disk boots cold ok' \
     'failed resume keeps the record ok' \
     'session-browser: PASS'; do

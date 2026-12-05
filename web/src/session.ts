@@ -25,7 +25,7 @@
 //   the functions that store, so tests/session-logic.ts runs the decisions
 //   in Node.
 import { encodeSnapshot, decodeSnapshot, type KernelSnapshot } from "../../unkernel/js/core/snapshot.ts";
-import { distroLabel } from "./distro.ts";
+import { distroLabel, type RootRecord } from "./distro.ts";
 
 const DB = "fbsd-unkernel:session";
 /** The console's screen kept: its last characters, from a line start. */
@@ -61,6 +61,12 @@ export interface SessionMeta {
 	terminals: SavedTerminal[];
 	/** The tab shown at the save (0: the console). */
 	shown: number;
+	/**
+	 * The root image it ran on (distro.ts rootRecord()), so that a deploy
+	 * with another image resumes it on its own while the store has it;
+	 * read back through savedRoot(). None from an older page.
+	 */
+	root?: RootRecord;
 }
 
 /** This load's machine, as a record must match it. */
@@ -105,7 +111,7 @@ export function savedTerminals(open: readonly SavedTerminal[], ttys: readonly { 
 }
 
 /** Build the record for a snapshot (its encoded size is known once encoded). */
-export function sessionMeta(snap: KernelSnapshot, bytes: number, page: { distro: string; net: boolean; gpu: boolean; screen: string; terminals: readonly SavedTerminal[]; shown: number }, now = Date.now()): SessionMeta {
+export function sessionMeta(snap: KernelSnapshot, bytes: number, page: { distro: string; root?: RootRecord; net: boolean; gpu: boolean; screen: string; terminals: readonly SavedTerminal[]; shown: number }, now = Date.now()): SessionMeta {
 	const terminals = savedTerminals(page.terminals, snap.ttys);
 	return {
 		saved: now,
@@ -118,6 +124,7 @@ export function sessionMeta(snap: KernelSnapshot, bytes: number, page: { distro:
 		screen: page.screen,
 		terminals,
 		shown: terminals.some((t) => t.n === page.shown) ? page.shown : 0,
+		...(page.root ? { root: page.root } : {}),
 	};
 }
 
@@ -145,7 +152,10 @@ export function checkMeta(m: unknown): SessionMeta | null {
 	if ((r.gpu !== undefined && typeof r.gpu !== "boolean") ||
 	    (r.distro !== undefined && (typeof r.distro !== "string" || !/^[a-z0-9-]{1,32}$/.test(r.distro))))
 		return null;
-	return { ...(r as unknown as SessionMeta), distro: (r.distro as string | undefined) ?? "minimal", gpu: r.gpu === true, terminals };
+	if (r.root !== undefined && (!r.root || typeof r.root !== "object"))
+		return null;
+	const { root, ...rest } = r;
+	return { ...(rest as unknown as SessionMeta), ...(root ? { root: root as RootRecord } : {}), distro: (r.distro as string | undefined) ?? "minimal", gpu: r.gpu === true, terminals };
 }
 
 /** Why `m` cannot resume here (the record is then deleted), or null. */

@@ -57,7 +57,8 @@ import { clearSession, GPU_DEFAULT, gpuBlocker, gpuOn, loadSession, resumePlan, 
 import { AutoSuspend, AUTO_SUSPEND_DELAY_S, AUTO_SUSPEND_HOLD_MS, autoSuspendChoice, autoSuspendDelay, isMobile, LEAVE_OFFER_MS,
     LEAVE_STAYED_MS, Pause, SuspendSaveError, wantLeavePrompt, type SuspendFacts } from "./autosuspend.ts";
 import { instantFits, instantManifest, plainName, loadInstant, type BuildInfo } from "./instant.ts";
-import { chooseDistro, distroImages, DISTRO_DEFAULT, isDistro, type DistroImage, type DistroName } from "./distro.ts";
+import { chooseDistro, distroImages, distroLabel, DISTRO_DEFAULT, isDistro, resumeRoot, rootRecord, type DistroImage, type DistroName,
+    type RootRecord } from "./distro.ts";
 
 // A deployed site's build.json (scripts/deploy-pages.sh): its sources, the
 // kernel's and the root's file names (named by content hash), and the
@@ -195,6 +196,8 @@ let up = false;
 // The running kernel has the data disk, the network, and the GPU.
 let bootOwned = false;
 let bootDistro: DistroName = DISTRO_DEFAULT;
+// The root image the running kernel has, as a saved session records it.
+let bootRoot: RootRecord | undefined;
 // What this tab's last boot picked, for a boot that does not read the saved
 // session (a retry, Reboot, Reset, Settings): an image or GPU setting the
 // visitor never chose keeps following it (distro.ts chooseDistro(),
@@ -395,18 +398,31 @@ async function boot(resume = false, note = "") {
 		pageNote(pick.warn);
 	const distro = pick.name;
 	followDistro = distro;
-	const rootImage = distros.get(distro)!;
-	const root = rootImage.url;
+	let rootImage = distros.get(distro)!;
 	const gpu = gpuOn(settings.gpu, GPU_PARAM, GPU_WHY, saved?.gpu ?? followGpu);
 	followGpu = gpu;
 	if (diskOwned) {
-		const plan = resumePlan(saved, { owned, distro, memoryMiB: settings.mem, net, gpu });
+		let plan = resumePlan(saved, { owned, distro, memoryMiB: settings.mem, net, gpu });
+		// A session resumes on the image it ran on: a deploy that changed
+		// the image leaves the old one in the store (beside the page, for
+		// one more deploy) until it is deleted. A cold boot takes the
+		// deploy's.
+		let resumeOn = rootImage;
+		if (plan.resume) {
+			const r = await resumeRoot(saved!.root, rootImage, distroLabel(distro), new URL(location.href), __IMAGE_STORE__, imageGone);
+			if (r.discard !== undefined)
+				plan = { resume: false, discard: r.discard };
+			else
+				resumeOn = r.root;
+		}
 		if (plan.resume) {
 			meta = saved;
 			snap = await loadSession().catch((e: unknown) => {
 				pageNote(`The saved session could not be read (${(e as Error)?.message ?? e}); it was deleted.`);
 				return null;
 			});
+			if (snap)
+				rootImage = resumeOn;
 		}
 		if (!snap) {
 			if (plan.discard)
@@ -502,7 +518,7 @@ async function boot(resume = false, note = "") {
 			disks: [
 				// The size from build.json: Blob does not let the page read Content-Range.
 				{
-					kind: "http", url: root.href, readOnly: true, ...(rootImage.size ? { size: rootImage.size } : {}),
+					kind: "http", url: rootImage.url.href, readOnly: true, ...(rootImage.size ? { size: rootImage.size } : {}),
 					...(rootImage.parts ? { parts: rootImage.parts.map((p) => ({ url: p.url.href, size: p.size })) } : {}),
 					// The warm set: fetched up front, in a few large requests,
 					// on a cold boot only (a restore has its caches back).
@@ -530,12 +546,12 @@ async function boot(resume = false, note = "") {
 				klogAdd(m);
 				// unkernel's line for a failed request on disk 0, the root.
 				if (m.startsWith("[host] block: wda "))
-					checkRoot(root);
+					checkRoot(rootImage.url);
 			},
 		});
 	} catch (e) {
 		const why = (e as Error)?.message ?? String(e);
-		checkRoot(root);
+		checkRoot(rootImage.url);
 		if (instant && /\bsnapshot: /.test(why)) {
 			// Refused (another kernel build, another machine): boot cold,
 			// on a blank disk rather than the one made from the template,
@@ -569,6 +585,7 @@ async function boot(resume = false, note = "") {
 	}
 	bootOwned = owned;
 	bootDistro = distro;
+	bootRoot = rootRecord(rootImage, new URL(location.href));
 	bootNet = net;
 	bootGpu = gpu;
 	// A resize while the kernel downloaded and started is not lost.
@@ -687,7 +704,7 @@ function suspend(): Promise<"held" | "stopped"> {
 	const heldP = new Promise<"held">((r) => { held = () => r("held"); });
 	const p = k.snapshot({
 		commit: async (snap, signal) => {
-			meta = await saveSession(snap, { distro: bootDistro, net: bootNet, gpu: bootGpu, screen: screen.text(), terminals: terminals.saved(), shown: terminals.currentTerminal() }, signal);
+			meta = await saveSession(snap, { distro: bootDistro, root: bootRoot, net: bootNet, gpu: bootGpu, screen: screen.text(), terminals: terminals.saved(), shown: terminals.currentTerminal() }, signal);
 			// Given up after it was stored (the commit's timeout): the
 			// machine runs on past it, so it must not resume.
 			if (signal.aborted)
@@ -845,19 +862,28 @@ function noteFailure(text: string) {
 // not read yet. A failed read of the root (or a failed boot) asks the
 // server for the image; if it is gone, the site was updated: say so, offer
 // a reload, and stop offering Pause. A session saved now could not resume
-// anyway: the next load boots the new deploy's files, and the SDK refuses
-// a snapshot whose root image (its URLs are its identity) is another.
-// Another failure (offline) is left to the guest. The root's URL is the
-// page's for its life (build.json), whichever boot asked.
+// anyway: its image is the one gone (a resumed session may run on an
+// earlier deploy's, distro.ts resumeRoot()), and the next load deletes it.
+// Another failure (offline) is left to the guest. The URL asked about is
+// the running boot's root.
 let rootProbe = false;
 function checkRoot(root: URL) {
 	if (siteGone || rootProbe)
 		return;
 	rootProbe = true;
-	void fetch(root, { method: "HEAD", cache: "no-store" }).then((r) => {
-		if (r.status === 404 || r.status === 410)
+	void imageGone(root).then((gone) => {
+		if (gone)
 			siteUpdated();
-	}, () => {}).finally(() => { rootProbe = false; });
+	}).finally(() => { rootProbe = false; });
+}
+/** Whether the server says `url` is gone; false when it cannot be asked (offline, or no answer in 10 s). */
+async function imageGone(url: URL): Promise<boolean> {
+	try {
+		const r = await fetch(url, { method: "HEAD", cache: "no-store", signal: AbortSignal.timeout(10_000) });
+		return r.status === 404 || r.status === 410;
+	} catch {
+		return false;
+	}
 }
 function siteUpdated() {
 	siteGone = true;

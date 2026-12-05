@@ -2221,7 +2221,16 @@ FreeBSD forces it.
   changes apart (`/data/distros/desktop`) on the same data disk. A saved
   session records its image (`web/src/session.ts`), so a session saved on
   the other image than the one a choice or `?distro=` boots is not resumed
-  and the boot is cold, as for the memory, network and GPU. Instant boot
+  and the boot is cold, as for the memory, network and GPU. It also
+  records the image's URLs and size (`rootRecord()` in `distro.ts`), so a
+  deploy that rebuilt the image does not lose it: the page resumes on the
+  image the session ran on, pinned on read as `build.json`'s entries are,
+  unless the server answers 404 or 410 for it (an image beside the page is
+  carried one deploy; one on Blob stays until it is deleted). Only then
+  is the session deleted, with a note naming both images by hash. The next
+  cold boot takes the deploy's image. A deploy with another kernel still
+  loses the session (the snapshot is the kernel's memory); keeping builds
+  by hash (section 3.18) would lift that too. Instant boot
   stays minimal-only (`instantFits()`): it applies only to a data disk
   that does not exist yet, and a visitor who picks Desktop nearly always
   has one from the default boot.

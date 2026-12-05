@@ -8,9 +8,11 @@
 // record alone, reload: no question while paused, it resumes quietly, the
 // file is there, the tab is back with its variable and its replayed output,
 // the console shows its screen. Pause and Continue in place: a counter goes
-// on and the record is deleted. Then the cases that must boot cold and
-// delete the record: a record whose snapshot names another kernel build,
-// and one saved before the data disk was written (continued by a key).
+// on and the record is deleted. A deploy whose build.json names another
+// root image resumes on the record's. Then the cases that must boot cold
+// and delete the record: a record whose image answers 404, one whose
+// snapshot names another kernel build, and one saved before the data disk
+// was written (continued by a key).
 //   node tests/session-browser.mjs URL SHOTS-PREFIX  (PW: playwright-core's directory)
 import { createRequire } from "node:module";
 
@@ -183,6 +185,47 @@ try {
 	else
 		ok(`pause continue (${c1} ${c2} ${c3})`);
 	await page.keyboard.press("Control+c");
+
+	// A deploy with another image: the session resumes on the image it ran
+	// on while the server has it, and is deleted, with a note naming both,
+	// once that answers 404. build.json lists Minimal with its size (an
+	// image of unknown size is not recorded), then under another name.
+	const rootSize = await page.evaluate(async () => Number((await fetch("minimal.uzip", { method: "HEAD" })).headers.get("content-length")));
+	const deploy = async (url) => {
+		await page.unroute("**/build.json");
+		await page.route("**/build.json", async (r) => {
+			const res = await r.fetch();
+			const b = res.ok ? await res.json().catch(() => ({})) : {};
+			await r.fulfill({ status: 200, json: { ...b, distros: [{ name: "minimal", url, size: rootSize }] } });
+		});
+	};
+	await deploy("minimal.uzip");
+	await page.reload();
+	await waitStatus(/^Resumed in|booted in/);
+	const m5 = await pause("pause image");
+	if (m5.root?.url !== "minimal.uzip" || m5.root?.size !== rootSize)
+		fail("record root", JSON.stringify(m5.root));
+	else
+		ok("record root");
+	await deploy("minimal-feedfacefeedface.uzip");
+	await page.reload();
+	await waitStatus(/^Resumed in|booted in/);
+	if (!/^Resumed/.test(await status()))
+		fail("other image resumes on its own", `${await status()}; ${(await klog()).split("\n").filter((l) => l.startsWith("[page]")).join(" | ")}`);
+	else
+		ok("other image resumes on its own");
+	const m6 = await pause("pause image 2");
+	await page.evaluate((m) => window.__idb.put({ meta: { ...m, root: { ...m.root, url: "minimal-00000000deadbeef.uzip" } } }), m6);
+	await page.route("**/minimal-00000000deadbeef.uzip", (r) => r.fulfill({ status: 404, body: "" }));
+	await deploy("minimal.uzip");
+	await page.reload();
+	await waitStatus(/^Resumed in|booted in/);
+	if (/^Resumed/.test(await status()) || await record() || !/not resumed: .*image 00000000, which this site no longer has/.test(await klog()))
+		fail("gone image boots cold", `${await status()}; ${(await klog()).split("\n").filter((l) => l.startsWith("[page]")).join(" | ")}`);
+	else
+		ok("gone image boots cold");
+	await page.unroute("**/build.json");
+	await page.unroute("**/minimal-00000000deadbeef.uzip");
 
 	// Must fail: another kernel build (one hex digit of the snapshot's fingerprint changed).
 	const m2 = await pause("pause 2");

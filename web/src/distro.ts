@@ -180,3 +180,69 @@ export function chooseDistro(param: string | null, setting: DistroName | null, h
 		return { name: want, warn: null };
 	return { name: DISTRO_DEFAULT, warn: `${distroLabel(want)} is not on this site: booting Minimal` };
 }
+
+/**
+ * A root image as a saved session records it (session.ts): an image beside
+ * the page by its file name, one in the store by its URL. A later load
+ * reads it back with savedRoot(), which pins it as build.json's entries are.
+ */
+export interface RootRecord { url: string; size: number; parts?: Array<{ url: string; size: number }> }
+
+const recordUrl = (u: URL, page: URL): string => {
+	const name = u.pathname.slice(u.pathname.lastIndexOf("/") + 1);
+	return plainName(name) && new URL(name, page).href === u.href ? name : u.href;
+};
+
+/** `img` as a saved session records it; undefined for an image of unknown size (an older deploy's Minimal). */
+export function rootRecord(img: DistroImage, page: URL): RootRecord | undefined {
+	if (!img.size)
+		return undefined;
+	return { url: recordUrl(img.url, page), size: img.size,
+	    ...(img.parts ? { parts: img.parts.map((p) => ({ url: recordUrl(p.url, page), size: p.size })) } : {}) };
+}
+
+/** A saved session's root (rootRecord()) as an image this page accepts, else null. No warm set: a restore has its caches. */
+export function savedRoot(r: unknown, page: URL, store: string): DistroImage | null {
+	const o = r as Record<string, unknown> | null;
+	if (!o || typeof o !== "object" || !Number.isSafeInteger(o.size) || (o.size as number) <= 0)
+		return null;
+	const size = o.size as number;
+	if (o.parts === undefined) {
+		const url = imageUrl(o.url, page, store);
+		return url ? { url, size } : null;
+	}
+	const parts = imageParts(o.parts, size, page, store);
+	return parts && imageUrl(o.url, page, store)?.href === parts[0].url.href ? { url: parts[0].url, size, parts } : null;
+}
+
+/**
+ * The image a saved session resumes on: the one its record names (`rec`,
+ * rootRecord()), while the server has it (`gone` says it does not), else
+ * `discard` says why it cannot. A record of no image (an older page's)
+ * takes the deploy's, which the restore then checks.
+ */
+export async function resumeRoot(rec: unknown, deploy: DistroImage, label: string, page: URL, store: string,
+    gone: (url: URL) => Promise<boolean>): Promise<{ root: DistroImage; discard?: undefined } | { discard: string }> {
+	if (rec === undefined)
+		return { root: deploy };
+	const was = savedRoot(rec, page, store);
+	if (!was)
+		return { discard: `it was saved on a ${label} image this page does not take` };
+	if (sameRoot(was, deploy))
+		return { root: deploy };
+	if (await gone(was.url))
+		return { discard: `it was saved on ${label} image ${rootTag(was)}, which this site no longer has (it has ${rootTag(deploy)})` };
+	return { root: was };
+}
+
+/** Whether `a` and `b` are the same image: the same URLs and sizes. */
+export function sameRoot(a: DistroImage, b: DistroImage): boolean {
+	const list = (d: DistroImage) => (d.parts ?? [{ url: d.url, size: d.size ?? -1 }]).map((p) => `${p.url.href} ${p.size}`).join(" ");
+	return a.size === b.size && list(a) === list(b);
+}
+
+/** A short name for an image in a note: the hash in its file name, else the file name. */
+export function rootTag(img: DistroImage): string {
+	const name = img.url.pathname.slice(img.url.pathname.lastIndexOf("/") + 1);
+	return /-([0-9a-f]{8})[0-9a-f]*[-.]/.exec(name)?.[1] ?? name;
+}
